@@ -1,5 +1,5 @@
 import { Doc, Item, Layer, Page, Paint, fontCss, Effect } from './model';
-import { itemSub, matStr, subToD, isIdentity } from './geom';
+import { itemSub, matStr, subToD, isIdentity, subBounds } from './geom';
 import { buildFilter } from './effects';
 import { parseColor } from './color';
 
@@ -27,7 +27,7 @@ class Ctx {
     if (it.opacity < 1) a += ` opacity="${it.opacity}"`;
     if (it.blend && it.blend !== 'normal') a += ` style="mix-blend-mode:${it.blend}${extra}"`;
     else if (extra) a += ` style="${extra.slice(1)}"`;
-    const f = buildFilter('fx-' + it.id, it.fx);
+    const f = buildFilter('fx-' + it.id, it.fx, it.fx.some(e => e.on && e.type === 'pattern') ? localOrigin(it as any) : undefined);
     if (f) { this.defs.push(f); a += ` filter="url(#fx-${it.id})"`; }
     return a;
   }
@@ -84,7 +84,7 @@ class Ctx {
       if (!run) return;
       if (base && !this.o.outline) {
         const mid = 'mk-' + base.id;
-        this.defs.push(`<mask id="${mid}" maskUnits="userSpaceOnUse" x="-100000" y="-100000" width="200000" height="200000" style="mask-type:alpha" mask-type="alpha"><use href="#el-${base.id}"/></mask>`);
+        this.defs.push(`<mask id="${mid}" maskUnits="userSpaceOnUse" x="-100000" y="-100000" width="200000" height="200000" style="mask-type:alpha" mask-type="alpha">${this.maskShape(base as any)}</mask>`);
         out += `<g mask="url(#${mid})" data-clipgroup="1">${run}</g>`;
         out += this.strokeOverlay(base as any);
       } else out += run;
@@ -99,6 +99,22 @@ class Ctx {
     }
     flush();
     return out;
+  }
+  /** Geometry-only (white, no effects/opacity) copy of a clip base, used as its alpha mask. */
+  maskShape(it: any): string {
+    if (!it) return '';
+    if (it.items) return `<use href="#el-${it.id}"/>`; // a layer
+    const tr = isIdentity(it.m) ? '' : ` transform="${matStr(it.m)}"`;
+    switch (it.type as Item['type']) {
+      case 'path': {
+        const hasFill = it.fill.t !== 'none';
+        const st = it.stroke.t !== 'none' && it.sw > 0 ? ` stroke="#fff" stroke-width="${it.sw}" stroke-linejoin="${it.join}" stroke-linecap="${it.cap}"` : '';
+        return `<path${tr} d="${subToD(itemSub(it))}" fill="${hasFill ? '#fff' : 'none'}"${it.rule === 'evenodd' ? ' fill-rule="evenodd"' : ''}${hasFill ? '' : st}/>`;
+      }
+      case 'group': return it.visible ? `<g${tr}>${it.children.filter((c: Item) => c.visible && !c.clip).map((c: Item) => this.maskShape(c)).join('')}</g>` : '';
+      case 'image': return this.o.exportMode ? `<image${tr} width="${it.w}" height="${it.h}" preserveAspectRatio="none" href="${this.doc.assets[it.asset] || ''}"/>` : `<use${tr} href="#asset-${it.asset}" width="${it.w}" height="${it.h}"/>`;
+      default: return `<use href="#el-${it.id}"/>`;
+    }
   }
   /** Re-draws a clip base's outline above its clipped shading so shading never covers the line art. */
   strokeOverlay(it: Item): string {
@@ -117,6 +133,17 @@ class Ctx {
   }
 }
 
+/** Top-left of an item's own geometry (local space), used to anchor tiled textures. */
+function localOrigin(it: Item): { x: number; y: number } {
+  if (it.type === 'path') { const b = subBounds(itemSub(it)); return b ? { x: b.x, y: b.y } : { x: 0, y: 0 }; }
+  if (it.type === 'group') {
+    let x = Infinity, y = Infinity;
+    for (const c of it.children) { const o = localOrigin(c); const q = { x: c.m[0] * o.x + c.m[2] * o.y + c.m[4], y: c.m[1] * o.x + c.m[3] * o.y + c.m[5] }; x = Math.min(x, q.x); y = Math.min(y, q.y); }
+    return isFinite(x) ? { x, y } : { x: 0, y: 0 };
+  }
+  if (it.type === 'text') return { x: 0, y: 0 };
+  return { x: 0, y: 0 };
+}
 export function renderPage(doc: Doc, page: Page, o: RenderOpts = {}): { defs: string; body: string } {
   const c = new Ctx(doc, o);
   const body = o.only ? c.list(collectOnly(page, o.only)) : c.page(page);

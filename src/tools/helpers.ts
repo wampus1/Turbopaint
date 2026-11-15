@@ -2,6 +2,7 @@ import { store } from '../store';
 import { Item, cloneItem } from '../model';
 import { Pt, Rect } from '../geom';
 import { cursorUpdate } from '../canvas';
+import { clipRun } from '../ops';
 
 /** Remembers original item states so a drag can be re-applied from scratch every frame. */
 export class LiveEdit {
@@ -31,11 +32,18 @@ export function duplicateInPlace(ids: string[]): string[] {
   const out: string[] = [];
   for (const id of ids) {
     const f = store.find(id); if (!f) continue;
-    const c = cloneItem(f.item);
-    f.parent.splice(f.index + 1, 0, c);
-    out.push(c.id);
+    const run = clipRun(f.parent, f.index);
+    const copies = [f.item, ...run].map(x => cloneItem(x));
+    f.parent.splice(f.index + 1 + run.length, 0, ...copies);
+    out.push(copies[0].id);
   }
   return out;
+}
+/** With the "return to Select" preference on, switches back to the Select tool. */
+export function backToSelect(): boolean {
+  if (!store.prefs.returnToSelect || store.tool === 'select') return false;
+  store.setTool('select');
+  return true;
 }
 export function brushCursor(size: number, e: Pt | null, cls = 'ov-brush') {
   if (!e) return '';

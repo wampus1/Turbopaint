@@ -15,7 +15,9 @@ import { finishText } from '../tools/text';
 import { setNodeType, deleteSelectedNodes } from '../tools/direct';
 
 // Tool palette order mirrors the Scratch / TurboWarp paint editor, followed by the extra tools.
-const TOOL_ORDER = ['select', 'direct', 'brush', 'eraser', 'fill', 'text', 'line', 'ellipse', 'rect', 'polygon', 'star', 'pen', 'shade', 'gradient', 'knife', 'eyedropper', 'hand', 'zoom'];
+// Even-sized groups so the two-column grid never leaves a lone tool in a row.
+const TOOL_ORDER = ['select', 'direct', 'brush', 'eraser', 'fill', 'text', 'line', 'pen', 'rect', 'ellipse', 'polygon', 'star', 'shade', 'spray', 'gradient', 'blend', 'knife', 'eyedropper', 'hand', 'zoom'];
+const TOOL_SEP_BEFORE = new Set(['rect', 'shade', 'knife']);
 
 export function buildApp(root: HTMLElement) {
   registerToolCommands();
@@ -28,19 +30,19 @@ export function buildApp(root: HTMLElement) {
   const menus: Record<string, () => MenuItem[]> = {
     File: () => [c('file.new'), c('file.open'), c('file.save'), sep(), c('file.import'), sep(), c('file.export'),
       { label: 'Quick export PNG', sub: [c('file.export1k'), c('file.export2k'), c('file.export3k'), c('file.export4k')] }, c('file.exportSvg'), c('file.copyPng'), sep(), c('page.size'), c('page.new'), c('page.duplicate'), c('page.delete')],
-    Edit: () => [c('edit.undo'), c('edit.redo'), sep(), c('edit.cut'), c('edit.copy'), c('edit.paste'), c('edit.pasteInPlace'), c('edit.duplicate'), c('edit.delete'), sep(), c('edit.selectAll'), c('edit.deselect'), c('edit.invert'), c('edit.sameFill'), c('edit.sameStroke'), sep(), c('fx.copy'), c('fx.paste')],
+    Edit: () => [c('edit.undo'), c('edit.redo'), sep(), c('edit.cut'), c('edit.copy'), c('edit.paste'), c('edit.pasteInPlace'), c('edit.duplicate'), c('edit.delete'), sep(), c('edit.selectAll'), c('edit.deselect'), c('edit.invert'), c('edit.sameFill'), c('edit.sameStroke'), sep(), c('fx.copy'), c('fx.paste'), sep(), c('app.prefs')],
     Object: () => [c('obj.group'), c('obj.ungroup'), sep(), { label: 'Arrange', sub: [c('obj.front'), c('obj.forward'), c('obj.backward'), c('obj.back')] },
       { label: 'Align', sub: ['left', 'hcenter', 'right', 'top', 'vcenter', 'bottom'].map(k => c('align.' + k)).concat([sep(), c('align.distH'), c('align.distV'), c('align.center')]) },
       { label: 'Transform', sub: [c('obj.flipH'), c('obj.flipV'), c('obj.rotCW'), c('obj.rotCCW'), c('obj.bake')] },
       sep(), c('obj.repeat'), c('obj.radial'), sep(), c('obj.clip'), c('obj.clipGroup'), sep(), c('obj.lock'), c('obj.unlockAll'), c('obj.hide'), c('obj.showAll'), sep(), c('obj.rasterize'),
       { label: 'Layer', sub: [c('layer.new'), c('layer.duplicate'), c('layer.mergeDown'), c('layer.delete')] }],
     Path: () => [c('path.unite'), c('path.subtract'), c('path.intersect'), c('path.exclude'), c('path.divide'), sep(), c('path.compound'), c('path.break'), sep(), c('path.outline'), c('path.offset'), c('path.convert'), sep(), c('path.simplify'), c('path.smooth'), c('path.flatten'), c('path.roughen'), c('path.zigzag'), sep(), c('path.reverse'), c('path.close'), c('path.corner'), c('path.smoothPts')],
-    Shading: () => [c('shade.auto'), c('shade.gradient'), c('shade.cast'), sep(), c('shade.darker'), c('shade.lighter'), sep(), { label: 'Shade Brush tool', key: 'U', run: () => store.setTool('shade') }, { label: 'Draw inside selection', checked: store.opts.brushInside, run: () => run('shade.inside') }, sep(),
+    Shading: () => [c('shade.auto'), c('shade.gradient'), c('shade.cast'), c('shade.blend'), sep(), { label: 'Spray / Stipple tool', key: 'J', run: () => store.setTool('spray') }, { label: 'Blend tool', key: 'W', run: () => store.setTool('blend') }, sep(), c('shade.darker'), c('shade.lighter'), sep(), { label: 'Shade Brush tool', key: 'U', run: () => store.setTool('shade') }, { label: 'Draw inside selection', checked: store.opts.brushInside, run: () => run('shade.inside') }, sep(),
       ...(['innerShadow', 'bevel', 'dropShadow', 'longShadow', 'innerGlow'] as const).map(t => c('fx.' + t))],
-    Effects: () => [...['Shading', 'Light', 'Stylize', 'Color', 'Blur & Distort'].map(g => ({ label: g, sub: EFFECTS.filter(e => e.group === g).map(e => c('fx.' + e.type, e.label)) })), sep(), c('fx.clear'), c('fx.copy'), c('fx.paste')],
+    Effects: () => [...['Shading', 'Light', 'Texture', 'Stylize', 'Color', 'Blur & Distort'].map(g => ({ label: g, sub: EFFECTS.filter(e => e.group === g).map(e => c('fx.' + e.type, e.label)) })), sep(), c('fx.clear'), c('fx.copy'), c('fx.paste')],
     View: () => [c('view.zoomIn'), c('view.zoomOut'), c('view.fit'), c('view.actual'), c('view.selection'), sep(),
       { ...c('view.grid'), checked: store.prefs.showGrid }, { ...c('view.snapGrid'), checked: store.prefs.snapGrid }, { ...c('view.snapObj'), checked: store.prefs.snapObjects }, { ...c('view.snapPixel'), checked: store.prefs.snapPixel }, sep(),
-      { ...c('view.outline'), checked: store.prefs.outlineView }, { ...c('view.dim'), checked: store.prefs.dimOutside }, { ...c('view.panels'), checked: !store.prefs.dockCollapsed }, sep(),
+      { ...c('view.outline'), checked: store.prefs.outlineView }, { ...c('view.dim'), checked: store.prefs.dimOutside }, { ...c('view.panels'), checked: !store.prefs.dockCollapsed }, { ...c('pref.returnToSelect'), checked: store.prefs.returnToSelect }, sep(),
       { label: 'Theme', sub: [{ label: 'Dark', checked: store.prefs.theme === 'dark', run: () => setTheme('dark') }, { label: 'Light', checked: store.prefs.theme === 'light', run: () => setTheme('light') }] },
       { label: 'Accent', sub: (['red', 'purple', 'blue', 'green'] as const).map(a => ({ label: a[0].toUpperCase() + a.slice(1), checked: store.prefs.accent === a, run: () => { store.prefs.accent = a; store.savePrefs(); applyTheme(); } })) }],
     Help: () => [c('help.shortcuts'), c('help.palette'), sep(), { label: 'About TurboPaint', run: about }],
@@ -123,7 +125,7 @@ export function buildApp(root: HTMLElement) {
   for (const id of TOOL_ORDER) {
     const t = tools[id]; if (!t) continue;
     const b = h('button', { class: 'tool', 'data-tip': t.label, 'data-key': shortcutFor('tool.' + id), 'data-tip-side': 'right', html: t.icon, 'aria-label': t.label, onclick: () => store.setTool(id) });
-    if (id === 'pen' || id === 'hand') toolbox.append(h('div', { class: 'tool-sep' }));
+    if (TOOL_SEP_BEFORE.has(id)) toolbox.append(h('div', { class: 'tool-sep' }));
     toolBtns.set(id, b); toolbox.append(b);
   }
 
@@ -197,7 +199,7 @@ export function buildApp(root: HTMLElement) {
   const setTab = (t: typeof dockTab) => { dockTab = t; Object.entries(tabBtns).forEach(([k, b]) => b.classList.toggle('on', k === t)); dockBottomBody.innerHTML = ''; dockBottomBody.append(t === 'layers' ? layersEl : historyEl); if (t === 'history') renderHistory(); else renderLayers(); };
   const resizer = h('div', { class: 'dock-resizer' });
   const dockBottom = h('div', { class: 'dock-bottom' }, h('div', { class: 'dtabs' }, tabBtns.layers, tabBtns.history), dockBottomBody);
-  const dock = h('aside', { class: 'dock' }, h('div', { class: 'dock-top' }, h('div', { class: 'dtabs' }, h('button', { class: 'dtab on static', html: I.fx + '<span>Properties</span>' })), propsEl), resizer, dockBottom);
+  const dock = h('aside', { class: 'dock' }, h('div', { class: 'dock-top' }, h('div', { class: 'dtabs' }, h('button', { class: 'dtab on static', html: I.sliders + '<span>Properties</span>' })), propsEl), resizer, dockBottom);
   resizer.addEventListener('pointerdown', e => {
     resizer.setPointerCapture(e.pointerId);
     const startY = e.clientY, startH = dockBottom.getBoundingClientRect().height;
@@ -221,9 +223,9 @@ export function buildApp(root: HTMLElement) {
     const t = store.tool;
     const o = store.opts;
     const set = <K extends keyof typeof o>(k: K, v: (typeof o)[K]) => { o[k] = v; store.savePrefs(); requestOverlay(); };
-    const sizeCtl = (k: 'brushSize' | 'eraserSize' | 'shadeSize', icon: string) => {
+    const sizeCtl = (k: 'brushSize' | 'eraserSize' | 'shadeSize' | 'spraySize', icon: string) => {
       const n = numInput(o[k], v => { set(k, v); s.value = String(v); }, { min: 1, max: 500, width: '3.2rem' });
-      const s = slider(o[k], 1, 150, 1, v => { set(k, v); (n as any).set(v); });
+      const s = slider(o[k], 1, 150, 1, v => { set(k, v); (n as any).set(v); }, 'short');
       return h('div', { class: 'mgroup' }, h('span', { class: 'micon', html: icon }), n, s);
     };
     const symm = () => h('div', { class: 'mgroup' }, h('span', { class: 'micon', html: I.symmetry, 'data-tip': 'Symmetry', 'data-key': shortcutFor('brush.symmetry') }),
@@ -248,14 +250,28 @@ export function buildApp(root: HTMLElement) {
       case 'brush': kids = [sizeCtl('brushSize', I.brush),
         h('div', { class: 'mgroup' }, lbl('Smoothing'), slider(o.brushSmoothing, 0, 1, 0.05, v => set('brushSmoothing', v), 'short')),
         h('div', { class: 'mgroup' }, lbl('Taper'), slider(o.brushTaper, 0, 1, 0.05, v => set('brushTaper', v), 'short')),
-        h('div', { class: 'mgroup' }, checkbox(o.brushPressure, 'Pressure', v => set('brushPressure', v)), checkbox(o.brushMerge, 'Merge same colour', v => set('brushMerge', v)), checkbox(o.brushInside, 'Draw inside selection', v => set('brushInside', v))),
+        h('div', { class: 'mgroup' }, checkbox(o.brushPressure, 'Pressure', v => set('brushPressure', v)), checkbox(o.brushMerge, 'Merge colour', v => set('brushMerge', v)), checkbox(o.brushInside, 'Inside selection', v => set('brushInside', v))),
         symm()]; break;
       case 'eraser': kids = [sizeCtl('eraserSize', I.eraser), h('div', { class: 'mgroup' }, segmented(o.eraserMode, [{ v: 'shapes', l: 'Active layer' }, { v: 'all', l: 'All layers' }], v => set('eraserMode', v))), symm()]; break;
       case 'shade': kids = [sizeCtl('shadeSize', I.shade),
-        h('div', { class: 'mgroup' }, segmented(o.shadeMode, [{ v: 'shadow', l: 'Shadow' }, { v: 'light', l: 'Highlight' }], v => set('shadeMode', v)), h('span', { class: 'mhint' }, 'Alt swaps')),
+        h('div', { class: 'mgroup', 'data-tip': 'Hold Alt while painting to swap' }, segmented(o.shadeMode, [{ v: 'shadow', l: 'Shadow' }, { v: 'light', l: 'Light' }], v => set('shadeMode', v))),
         h('div', { class: 'mgroup' }, lbl('Strength'), slider(o.shadeAmount, 0.05, 1, 0.05, v => set('shadeAmount', v), 'short')),
-        h('div', { class: 'mgroup' }, lbl('Softness'), numInput(o.shadeSoft, v => set('shadeSoft', v), { min: 0, max: 40, width: '2.8rem' })),
-        h('div', { class: 'mgroup' }, lbl('Blend'), select(o.shadeBlend, [{ v: 'normal', l: 'Normal' }, { v: 'multiply', l: 'Multiply' }, { v: 'screen', l: 'Screen' }, { v: 'overlay', l: 'Overlay' }, { v: 'soft-light', l: 'Soft light' }], v => set('shadeBlend', v)))]; break;
+        h('div', { class: 'mgroup' }, lbl('Soft'), numInput(o.shadeSoft, v => set('shadeSoft', v), { min: 0, max: 40, width: '2.6rem' })),
+        h('div', { class: 'mgroup' }, (() => {
+          const btn = h('button', { class: 'mini-btn opt-btn', 'data-tip': 'Style, blend, across shapes, unified tone' }, 'Options', h('span', { class: 'paint-caret', html: I.chevronDown }));
+          btn.addEventListener('click', () => popover(btn, h('div', { class: 'opt-pop' },
+            h('div', { class: 'row' }, lbl('Style'), select(o.shadeStyle, [{ v: 'solid', l: 'Solid' }, { v: 'hatch', l: 'Hatched' }, { v: 'crosshatch', l: 'Cross-hatched' }, { v: 'dots', l: 'Dots' }, { v: 'stipple', l: 'Stipple' }], v => { set('shadeStyle', v); renderModeBar(); })),
+            h('div', { class: 'row' }, lbl('Blend'), select(o.shadeBlend, [{ v: 'normal', l: 'Normal' }, { v: 'multiply', l: 'Multiply' }, { v: 'screen', l: 'Screen' }, { v: 'overlay', l: 'Overlay' }, { v: 'soft-light', l: 'Soft light' }], v => set('shadeBlend', v))),
+            checkbox(o.shadeAcross, 'Across shapes: one stroke shades every shape it touches', v => { set('shadeAcross', v); renderModeBar(); }),
+            checkbox(o.shadeUnified, 'Unified tone: same shadow colour on every shape (multiply)', v => { set('shadeUnified', v); renderModeBar(); })), { cls: 'menu-pop' }));
+          return btn;
+        })(), o.shadeAcross ? h('span', { class: 'mtag' }, 'Across') : null, o.shadeUnified ? h('span', { class: 'mtag' }, 'Unified') : null, o.shadeStyle !== 'solid' ? h('span', { class: 'mtag' }, o.shadeStyle) : null)]; break;
+      case 'spray': kids = [sizeCtl('spraySize', I.spray),
+        h('div', { class: 'mgroup' }, lbl('Density'), numInput(o.sprayDensity, v => set('sprayDensity', v), { min: 1, max: 60, width: '2.8rem', precision: 0 })),
+        h('div', { class: 'mgroup' }, lbl('Dot'), numInput(o.sprayDot, v => set('sprayDot', v), { min: 0.3, max: 40, step: 0.5, width: '2.8rem' })),
+        h('div', { class: 'mgroup' }, lbl('Variation'), slider(o.sprayVar, 0, 1, 0.05, v => set('sprayVar', v), 'short')),
+        h('div', { class: 'mgroup' }, checkbox(o.sprayClip, 'Inside shape', v => set('sprayClip', v)), checkbox(o.sprayShade, 'Shade tone', v => set('sprayShade', v)))]; break;
+      case 'blend': kids = [h('div', { class: 'mgroup' }, lbl('Steps'), numInput(o.blendSteps, v => set('blendSteps', Math.max(1, Math.round(v))), { min: 1, max: 100, width: '2.8rem', precision: 0 }), slider(o.blendSteps, 1, 30, 1, v => set('blendSteps', v), 'short')), hintEl('Click a shape, then a second shape')]; break;
       case 'rect': kids = [h('div', { class: 'mgroup' }, lbl('Corner radius'), numInput(o.rectRadius, v => set('rectRadius', v), { min: 0, max: 1000, width: '3.2rem' }), slider(o.rectRadius, 0, 100, 1, v => set('rectRadius', v), 'short')), hintEl('Shift: square · Alt: from centre')]; break;
       case 'ellipse': kids = [hintEl('Shift: circle · Alt: from centre')]; break;
       case 'polygon': kids = [h('div', { class: 'mgroup' }, lbl('Sides'), numInput(o.polySides, v => set('polySides', Math.round(v)), { min: 3, max: 64, width: '2.8rem', precision: 0 }), slider(o.polySides, 3, 16, 1, v => set('polySides', v), 'short'))]; break;

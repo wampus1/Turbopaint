@@ -2,7 +2,8 @@ import { registerTool, PEvt, Tool } from './tool';
 import { store } from '../store';
 import { I } from '../ui/icons';
 import { hitTest, lastPointer, requestOverlay, zoomAt, zoomToRect } from '../canvas';
-import { label, fmt, sp, setCursor, rectScreen } from './helpers';
+import { label, fmt, sp, setCursor, rectScreen, backToSelect } from './helpers';
+import { blendShapes } from '../ops';
 import { Pt, P, snapAngle, ptsBounds, inv, ap, mul } from '../geom';
 import { newPath, PathItem, ShapeMeta, PNode, SubPath, NONE, Paint, solid, Item } from '../model';
 import { snapPoint, guidesSvg, clearGuides } from '../snap';
@@ -247,7 +248,8 @@ registerTool({
     }
     const id = hitTest(e.sx, e.sy, { deep: true });
     if (!id) {
-      if (e.x >= 0 && e.y >= 0 && e.x <= store.page.w && e.y <= store.page.h && e.ctrl) { store.page.bg = paintP.t === 'solid' ? paintP.c : null; store.commit('Background'); }
+      if (e.x >= 0 && e.y >= 0 && e.x <= store.page.w && e.y <= store.page.h && e.ctrl) { store.page.bg = paintP.t === 'solid' ? paintP.c : null; store.commit('Background'); return; }
+      backToSelect();
       return;
     }
     const it = store.get(id)!;
@@ -291,7 +293,9 @@ registerTool({
       if (Math.hypot(p1.x - e.sx, p1.y - e.sy) < 8) { gDrag = { id: t.id, start: e, cur: e, which: 'p1' }; return; }
       if (Math.hypot(p2.x - e.sx, p2.y - e.sy) < 8) { gDrag = { id: t.id, start: e, cur: e, which: 'p2' }; return; }
     }
-    const id = hitTest(e.sx, e.sy, { deep: true }) || t?.id || null;
+    const hit = hitTest(e.sx, e.sy, { deep: true });
+    if (!hit && store.prefs.returnToSelect) { store.deselect(); backToSelect(); return; }
+    const id = hit || t?.id || null;
     if (!id) return;
     const it = store.get(id); if (!it || it.type === 'group' || it.type === 'image') return;
     if (!store.selection.includes(id)) store.select([id]);
@@ -351,7 +355,8 @@ registerTool({
           return;
         }
       }
-    } else if (store.page.bg) c = store.page.bg;
+    } else if (!eyedropperCallback && backToSelect()) return;
+    else if (store.page.bg) c = store.page.bg;
     if (!c) return;
     if (eyedropperCallback) { eyedropperCallback(c, e); return; }
     if (e.alt) { store.selected().forEach(it => applyPaint(it, e.shift ? 'stroke' : 'fill', solid(c!))); store.commit('Apply colour'); }
@@ -380,3 +385,26 @@ registerTool({
   },
 });
 void lastPointer; void label;
+
+// ---------- blend ----------
+let blendFirst: string | null = null;
+registerTool({
+  id: 'blend', label: 'Blend', key: 'w', icon: I.blend, cursor: 'crosshair',
+  hint: 'Click one shape, then another, to morph between them in steps (shape and colour) · Set the step count in the mode bar',
+  activate() { blendFirst = null; },
+  down(e) {
+    const id = hitTest(e.sx, e.sy);
+    const it = id ? store.get(id) : null;
+    if (!it || it.type !== 'path') { blendFirst = null; if (!backToSelect()) store.deselect(); requestOverlay(); return; }
+    if (!blendFirst || blendFirst === id) { blendFirst = id; store.select([id!]); return; }
+    const made = blendShapes(store.opts.blendSteps, [blendFirst, id!]);
+    blendFirst = null;
+    if (made?.length) store.select(made);
+  },
+  overlay() {
+    if (!blendFirst) return '';
+    const b = store.bounds(blendFirst); if (!b) return '';
+    const r = rectScreen(b);
+    return `<rect x="${r.x - 3}" y="${r.y - 3}" width="${r.w + 6}" height="${r.h + 6}" class="ov-scope"/>` + label(r.x + r.w / 2, r.y + r.h + 8, 'now click the second shape');
+  },
+});

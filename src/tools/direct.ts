@@ -2,7 +2,7 @@ import { registerTool, PEvt, Tool } from './tool';
 import { store } from '../store';
 import { I } from '../ui/icons';
 import { hitTest, requestOverlay } from '../canvas';
-import { LiveEdit, sp, setCursor, label, fmt } from './helpers';
+import { LiveEdit, sp, setCursor, label, fmt, backToSelect } from './helpers';
 import { Pt, ptsBounds, ap, inv, apv, toPaper, transformSub, shapeToSub, dist, snapAngle, paper } from '../geom';
 import { PathItem, PNode, IDENTITY, Mat } from '../model';
 import { snapPoint, guidesSvg, clearGuides } from '../snap';
@@ -212,7 +212,9 @@ export const directTool: Tool = {
         const W = world(it);
         it.sub.forEach((s, si) => s.pts.forEach((n, i) => { const p = ap(W, n.x, n.y); if (p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h) found.push({ id: it.id, s: si, i }); }));
       }
-      if (!found.length && r.w * store.view.zoom < 3 && !d.add) store.deselect();
+      if (!found.length && r.w * store.view.zoom < 3 && r.h * store.view.zoom < 3 && !d.add) {
+        if (!hitTest(e.sx, e.sy, { deep: true })) { store.deselect(); sel = []; backToSelect(); return; }
+      }
       sel = d.add ? [...sel, ...found.filter(f => !isSel(f))] : found;
       return;
     }

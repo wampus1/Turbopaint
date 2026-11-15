@@ -39,18 +39,23 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 - Knife (K): slices shapes into separate pieces.
 - Fill (F): Alt+click fills the **region where shapes overlap** as a new shape.
 - Gradient (G): drag on a shape to set the direction, then drag the end points to adjust.
+- **Spray / Stipple (J)**: sprays vector dots. It can stay inside the shape you start on and take a shade of that shape's colour.
+- **Blend (W)**: click two shapes to morph between them in steps, blending both shape and colour.
 - Text (T), Eyedropper (I), Hand (H or Space), Zoom (Z).
 - **Live shapes**: Rectangle (R) with per-corner radius, Ellipse (O), Polygon (Y), Star (S). Shapes stay editable after resizing.
 - Line (L): optional arrowheads.
 
 **Shading**
-- **Shade Brush (U)**: paint on a shape to add shadow or highlight that stays clipped inside it. The colour is worked out from the shape's colour, with cool shadows and warm lights. Alt swaps between shadow and light. You can also set softness and a blend mode.
-- **Auto Shade (Ctrl+Shift+K)**: drag a light dial to cel-shade the selected shapes. Modes are shadow, highlight, both, or rim light.
+- Shading is attached to its shape. It moves, scales, rotates, copies, deletes and reorders together with the shape. When you combine shapes (union, subtract and so on), their shading is kept and matching pieces merge.
+- **Shade Brush (U)**: paint on a shape to add shadow or highlight that stays clipped inside it. The colour is worked out from the shape's colour, with cool shadows and warm lights. Alt swaps between shadow and light. You can also set softness and a blend mode. **Across shapes** lets one stroke shade every shape it touches. **Unified tone** uses one multiply tone so the shading blends across shapes of different colours. Shading can also be solid, hatched, cross-hatched, dotted or stippled.
+- **Auto Shade (Ctrl+Shift+K)**: drag a light dial to cel-shade the selected shapes. Modes are shadow, highlight, both, or rim light. With several shapes selected it can **shade them as one form**, so there's no shading on the inner seams. Shapes in front then cast shadows onto the shapes behind them.
 - Gradient shade, Cast shadow, and darken/lighten with a hue shift.
 - **Clip to below (Ctrl+Alt+G)**: clipping masks in the style of Photoshop. The clip base's outline is redrawn on top of its shading.
 - The colour picker shows a shading ramp, colour harmonies, swatches and recent colours.
 
 **Shape manipulation**: Union, Subtract, Intersect, Exclude and Divide. Also compound paths, break apart, outline stroke, offset path, simplify, smooth, roughen, zig-zag, flatten, reverse and close/open. You can also flip, rotate, align and distribute, use step & repeat or radial repeat, and convert a selection to a bitmap.
+
+**Textures**: Pattern / Hatching offers dots, lines, diagonal, crosshatch, grid, checker, waves, scales, bricks and triangles. It can be an overlay, multiply, screen, cut-out or knock-out. **Surface Texture** offers paper, canvas, wood, marble, stone, brushed metal, clouds, leather and sand. There are also Edge Wear / Chalk, Stipple / Dissolve and Grain.
 
 **Effects** are non-destructive, stackable and can be reordered, on any object or layer: Drop Shadow, Inner Shadow, Bevel & Emboss, Long Shadow, Outer and Inner Glow, Outline, Grain, Posterize, Colour Overlay, Adjust Colour, Gaussian and Motion Blur, Roughen/Wave. Every object has 16 blend modes and an opacity setting.
 
@@ -58,7 +63,7 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 
 **Import / export**: Export PNG, JPG or WebP at **1K, 2K, 3K or 4K**, or at a custom scale. You can export the page or just the selection, with or without transparency, for one page or all pages. You can also export SVG or copy the result as a PNG. You can import SVG and images by drag-and-drop or by pasting.
 
-**Quality of life**: Command palette (Ctrl+K). A shortcut list (**?**) where you can rebind every key. History panel, right-click menus, number fields you can drag to change and that accept maths, an outline view, a grid, snap to pixels, and copy/paste appearance.
+**Quality of life**: Preferences (Ctrl+,), including **Return to Select**. When it's on, clicking empty canvas with the Reshape, Text, Fill, Gradient, Eyedropper or Blend tool switches back to the Select tool. Command palette (Ctrl+K). A shortcut list (**?**) where you can rebind every key. History panel, right-click menus, number fields you can drag to change and that accept maths, an outline view, a grid, snap to pixels, and copy/paste appearance.
 
 ## Key shortcuts (defaults)
 

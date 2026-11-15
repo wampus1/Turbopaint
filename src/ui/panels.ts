@@ -74,7 +74,7 @@ function transformSection() {
   const rot = single ? Math.round((decompose(store.worldMatrix(single.id)).rot * 180) / Math.PI * 10) / 10 : 0;
   let ratio = keepRatio;
   const apply = (W: number[], final: boolean, label: string) => {
-    if (!final) { if (!liveT) liveT = new Map(store.selection.map(id => [id, JSON.stringify(store.get(id))])); else restoreLive(); }
+    if (!final) { if (!liveT) liveT = new Map(ops.withClipRuns(store.selection).map(id => [id, JSON.stringify(store.get(id))])); else restoreLive(); }
     else if (liveT) restoreLive();
     ops.transformSelection(W as any);
     if (final) { liveT = null; commit(label); renderProps(); } else live();
@@ -202,7 +202,7 @@ function effectsSection(sel: Item[]) {
   });
   const list = h('div', { class: 'fx-list' });
   if (!it.fx.length) list.append(h('div', { class: 'fx-empty' }, 'No effects. Add shadows, glows, bevels, grain, blur…', h('div', { class: 'fx-quick' },
-    ...(['dropShadow', 'innerShadow', 'bevel', 'outerGlow', 'noise'] as const).map(t => h('button', { class: 'chip-btn', onclick: () => { const ne = newEffect(t); fxOpen.add(ne.id); sel.forEach(i => i.fx.push({ ...ne, p: { ...ne.p } })); commit('Add effect'); renderProps(); } }, effectDef(t).label)))));
+    ...(['dropShadow', 'innerShadow', 'bevel', 'outerGlow', 'pattern', 'texture', 'noise'] as const).map(t => h('button', { class: 'chip-btn', onclick: () => { const ne = newEffect(t); fxOpen.add(ne.id); sel.forEach(i => i.fx.push({ ...ne, p: { ...ne.p } })); commit('Add effect'); renderProps(); } }, effectDef(t).label)))));
   it.fx.forEach((fx, idx) => list.append(effectRow(sel, fx, idx)));
   return section(`Effects${it.fx.length ? ` (${it.fx.length})` : ''}`, [list], addBtn);
 }
@@ -212,7 +212,9 @@ function effectRow(sel: Item[], fx: Effect, idx: number) {
   const open = fxOpen.has(fx.id);
   const body = h('div', { class: 'fx-body' });
   def.params.forEach(p => {
-    if (p.kind === 'color') {
+    if (p.kind === 'select') {
+      body.append(h('div', { class: 'row fx-sel' }, h('span', { class: 'field-label' }, p.label), select(String(fx.p[p.key]), (p.options || []).map(o => ({ v: o, l: o[0].toUpperCase() + o.slice(1) })), v => { eachFx(e => (e.p[p.key] = v)); commit(def.label); })));
+    } else if (p.kind === 'color') {
       body.append(h('div', { class: 'row' }, h('span', { class: 'field-label' }, p.label), paintButton(() => ({ t: 'solid', c: String(fx.p[p.key]) }), (pp, fin) => { if (pp.t === 'solid') { eachFx(e => (e.p[p.key] = pp.c)); fin ? commit('Effect colour') : live(); } }, p.label, { allowNone: false })));
     } else {
       const v = +fx.p[p.key];
@@ -315,7 +317,7 @@ function buildLayers() {
   const footer = h('div', { class: 'layer-foot' },
     h('div', { class: 'row' },
       numInput(Math.round(al.opacity * 100), (v, f) => { al.opacity = v / 100; f ? commit('Layer opacity') : live(); }, { label: 'Opacity', min: 0, max: 100, unit: '%' }),
-      select(al.blend, BLENDS.map(b => ({ v: b, l: b.replace('-', ' ') })), v => { al.blend = v; commit('Layer blend'); })),
+      select(al.blend, BLENDS.map(b => ({ v: b, l: b.replace('-', ' ').replace(/^\w/, c => c.toUpperCase()) })), v => { al.blend = v; commit('Layer blend'); })),
     h('div', { class: 'layer-btns' },
       iconBtn(I.plus, 'New layer', () => run('layer.new'), { key: shortcutFor('layer.new'), cls: 'mini' }),
       iconBtn(I.duplicate, 'Duplicate layer', () => run('layer.duplicate'), { cls: 'mini' }),

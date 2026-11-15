@@ -8,6 +8,9 @@ export interface ToolOpts {
   brushInside: boolean; symmetry: 'off' | 'x' | 'y' | 'xy' | 'radial'; symmetryN: number;
   eraserSize: number; eraserMode: 'shapes' | 'all';
   shadeSize: number; shadeAmount: number; shadeMode: 'shadow' | 'light'; shadeBlend: 'normal' | 'multiply' | 'screen' | 'overlay' | 'soft-light'; shadeSoft: number;
+  shadeAcross: boolean; shadeUnified: boolean; shadeStyle: 'solid' | 'hatch' | 'crosshatch' | 'dots' | 'stipple';
+  blendSteps: number;
+  spraySize: number; sprayDensity: number; sprayDot: number; sprayVar: number; sprayClip: boolean; sprayShade: boolean;
   rectRadius: number; polySides: number; starPoints: number; starInner: number;
   lineArrowEnd: boolean; lineArrowStart: boolean;
   fillMode: 'fill' | 'stroke'; fillRegion: boolean;
@@ -22,6 +25,7 @@ export interface Prefs {
   outlineView: boolean; dimOutside: boolean; theme: 'dark' | 'light'; accent: 'red' | 'purple' | 'blue' | 'green';
   keys: Record<string, string[]>;
   pagesCollapsed: boolean; dockCollapsed: boolean;
+  returnToSelect: boolean;
 }
 
 const LS_PREFS = 'turbopaint.prefs.v1';
@@ -33,6 +37,9 @@ export const DEFAULT_OPTS: ToolOpts = {
   symmetry: 'off', symmetryN: 6,
   eraserSize: 20, eraserMode: 'shapes',
   shadeSize: 28, shadeAmount: 0.35, shadeMode: 'shadow', shadeBlend: 'normal', shadeSoft: 0,
+  shadeAcross: false, shadeUnified: false, shadeStyle: 'solid',
+  blendSteps: 6,
+  spraySize: 40, sprayDensity: 6, sprayDot: 3, sprayVar: 0.6, sprayClip: true, sprayShade: true,
   rectRadius: 0, polySides: 6, starPoints: 5, starInner: 0.5,
   lineArrowEnd: false, lineArrowStart: false,
   fillMode: 'fill', fillRegion: false, gradientType: 'linear',
@@ -54,7 +61,7 @@ class Store {
   opts: ToolOpts = loadJSON(LS_OPTS, DEFAULT_OPTS);
   prefs: Prefs = loadJSON(LS_PREFS, {
     snapGrid: false, snapObjects: true, snapPixel: false, gridSize: 20, showGrid: false,
-    outlineView: false, dimOutside: true, theme: 'dark', accent: 'red', keys: {}, pagesCollapsed: false, dockCollapsed: false,
+    outlineView: false, dimOutside: true, theme: 'dark', accent: 'red', keys: {}, pagesCollapsed: false, dockCollapsed: false, returnToSelect: true,
   } as Prefs);
   recentColors: string[] = [];
   clipboard: Item[] = [];

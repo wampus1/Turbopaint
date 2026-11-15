@@ -15,7 +15,8 @@ export type Paint =
 
 export type EffectType =
   | 'blur' | 'dropShadow' | 'innerShadow' | 'outerGlow' | 'innerGlow' | 'bevel'
-  | 'outline' | 'noise' | 'adjust' | 'posterize' | 'distort' | 'colorOverlay' | 'longShadow' | 'motionBlur' | 'halftone';
+  | 'outline' | 'noise' | 'adjust' | 'posterize' | 'distort' | 'colorOverlay' | 'longShadow' | 'motionBlur' | 'halftone'
+  | 'pattern' | 'texture' | 'edgeWear' | 'stipple';
 export interface Effect { id: string; type: EffectType; on: boolean; p: Record<string, number | string> }
 
 export interface PNode {

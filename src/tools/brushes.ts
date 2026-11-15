@@ -8,7 +8,7 @@ import { paper, fromPaper, toPaper, itemSub, mul, inv, Pt, subBounds, rectsInter
 import type { Mat } from '../model';
 import { PathItem, Item, newPath, solid, NONE, uid, newGroup } from '../model';
 import { shade, normHex } from '../color';
-import { basePaintColor } from '../ops';
+import { basePaintColor, addShadePiece, styleEffects, unifiedLight, unifiedShadow, ShadeStyle } from '../ops';
 import { newEffect } from '../effects';
 import { PaperOffset } from 'paperjs-offset';
 
@@ -199,58 +199,134 @@ export const eraserTool: Tool = {
 };
 
 // ---------- shade brush ----------
-let shadeTarget: { id: string; color: string } | null = null;
+let shadeTarget: { id: string | null; light: boolean; color: string } | null = null;
+/** The clip base an item belongs to (itself, or the shape a shading piece is clipped to). */
+function baseOf(it: Item): PathItem | null {
+  if (!it.clip) return it.type === 'path' && it.fill.t !== 'none' ? it : null;
+  const f = store.find(it.id)!;
+  for (let i = f.index - 1; i >= 0; i--) { const c = f.parent[i]; if (!c.clip) return c.type === 'path' && c.fill.t !== 'none' ? c : null; }
+  return null;
+}
+function shadeColor(base: PathItem, light: boolean) {
+  const o = store.opts;
+  if (o.shadeUnified) return light ? unifiedLight(o.shadeAmount) : unifiedShadow(o.shadeAmount);
+  return shade(basePaintColor(base.fill), (light ? 1 : -1) * o.shadeAmount);
+}
 export const shadeTool: Tool = {
   id: 'shade', label: 'Shade Brush', key: 'u', icon: I.shade, cursor: 'crosshair',
-  hint: 'Paint shadows/highlights that stay inside the shape you start on · Colour is derived from the shape · Hold Alt to swap shadow/light',
+  hint: 'Paint shadows/highlights that stay inside shapes · Colour comes from each shape · Alt swaps shadow/light · "Across shapes" shades every shape the stroke touches',
   down(e) {
     const id = hitTest(e.sx, e.sy, { deep: true });
     const it = id ? store.get(id) : null;
-    shadeTarget = null;
-    if (!it || it.type !== 'path' || it.fill.t === 'none') return;
-    // when starting on an existing shade piece, shade its base instead
-    let base: PathItem = it;
-    if (it.clip) { const f = store.find(it.id)!; for (let i = f.index - 1; i >= 0; i--) { const c = f.parent[i]; if (!c.clip) { if (c.type === 'path') base = c; break; } } }
+    const base = it ? baseOf(it) : null;
     const light = (store.opts.shadeMode === 'light') !== e.alt;
-    const c = basePaintColor(base.fill);
-    shadeTarget = { id: base.id, color: shade(c, (light ? 1 : -1) * store.opts.shadeAmount) };
+    shadeTarget = null;
+    if (!base && !store.opts.shadeAcross) return;
+    shadeTarget = { id: base?.id || null, light, color: base ? shadeColor(base, light) : (light ? '#fff2c8' : '#3b2d6b') };
     drawing = true; pts = [[e.x, e.y, e.pressure]];
   },
   move(e) { if (drawing) pts.push([e.x, e.y, e.pressure]); },
   up() {
     drawing = false;
-    if (!shadeTarget || pts.length < 1) { pts = []; return; }
+    const t = shadeTarget; shadeTarget = null;
+    if (!t || pts.length < 1) { pts = []; return; }
     const o = store.opts;
     if (pts.length === 1) pts.push([pts[0][0] + 0.1, pts[0][1], pts[0][2]]);
-    let g = strokeGeom(pts, o.shadeSize, { pressure: true, smoothing: 0.6, taper: 0.15 });
+    const g = strokeGeom(pts, o.shadeSize, { pressure: true, smoothing: 0.6, taper: 0.15 });
     pts = [];
-    const base = store.get(shadeTarget.id) as PathItem | null;
-    if (!g || !base) return;
-    g = g.intersect(worldGeom(base));
-    if (area(g) < 0.5) return;
-    const f = store.find(base.id)!;
-    const P = store.parentMatrix(base.id);
-    // merge into an existing shade piece of the same colour above this base
-    let idx = f.index + 1;
-    for (; idx < f.parent.length && f.parent[idx].clip; idx++) {
-      const c = f.parent[idx];
-      if (c.type === 'path' && c.name === 'Shade' && c.fill.t === 'solid' && normHex(c.fill.c) === normHex(shadeTarget.color) && c.blend === o.shadeBlend && (c.fx[0]?.p.r || 0) === o.shadeSoft) {
-        setFromWorld(c, worldGeom(c).unite(g));
-        store.commit('Shade');
-        return;
+    if (!g) return;
+    const targets: PathItem[] = [];
+    if (o.shadeAcross) {
+      const gb = g.bounds, gr = { x: gb.x, y: gb.y, w: gb.width, h: gb.height };
+      for (const it of container()) {
+        if (it.type !== 'path' || it.clip || it.locked || !it.visible || it.fill.t === 'none') continue;
+        const b = store.bounds(it.id); if (b && rectsIntersect(b, gr)) targets.push(it);
       }
+    } else if (t.id) { const b = store.get(t.id); if (b && b.type === 'path') targets.push(b); }
+    const unified = o.shadeUnified;
+    const blend = unified ? (t.light ? 'screen' : 'multiply') : o.shadeBlend;
+    const fx = styleEffects(o.shadeStyle as ShadeStyle, o.shadeSoft);
+    let any = false;
+    for (const base of targets) {
+      const piece = g.intersect(worldGeom(base));
+      if (area(piece) < 0.5) continue;
+      if (addShadePiece(base, piece, shadeColor(base, t.light), { blend, fx, name: 'Shade' })) any = true;
     }
-    const s = newPath(fromPaper(intoParent(g, P)), solid(shadeTarget.color), NONE, 0, 'Shade');
-    s.clip = true;
-    s.blend = o.shadeBlend as any;
-    if (o.shadeSoft > 0) s.fx.push({ ...newEffect('blur'), id: uid('fx'), p: { r: o.shadeSoft } });
-    f.parent.splice(idx, 0, s);
-    store.commit('Shade');
+    if (any) store.commit('Shade');
   },
   overlay() {
     let s = '';
     if (drawing && pts.length && shadeTarget) s += `<path d="${polyD(outline(pts, store.opts.shadeSize, { pressure: true, smoothing: 0.6, taper: 0.15 }))}" class="ov-stroke" style="fill:${shadeTarget.color.slice(0, 7)}"/>`;
     return s + brushCursor(store.opts.shadeSize, lastPointer, 'ov-brush shade');
+  },
+};
+
+// ---------- spray / stipple ----------
+let dots: [number, number, number][] = [];
+let sprayTarget: PathItem | null = null;
+let sprayLight = false;
+let sprayTimer = 0;
+function sprayAt(x: number, y: number, pressure: number) {
+  const o = store.opts;
+  const r = o.spraySize / 2;
+  const n = Math.max(1, Math.round(o.sprayDensity * (0.5 + pressure)));
+  for (let k = 0; k < n; k++) {
+    // denser toward the centre, like an airbrush
+    const a = Math.random() * Math.PI * 2, d = r * Math.pow(Math.random(), 0.75);
+    const size = o.sprayDot * (1 - o.sprayVar * Math.random()) / 2;
+    dots.push([x + Math.cos(a) * d, y + Math.sin(a) * d, Math.max(0.15, size)]);
+  }
+}
+let sprayPos: PEvt | null = null;
+function circleSub(x: number, y: number, r: number) {
+  const k = 0.5523 * r;
+  return { closed: true, pts: [
+    { x, y: y - r, ix: -k, iy: 0, ox: k, oy: 0 }, { x: x + r, y, ix: 0, iy: -k, ox: 0, oy: k },
+    { x, y: y + r, ix: k, iy: 0, ox: -k, oy: 0 }, { x: x - r, y, ix: 0, iy: k, ox: 0, oy: -k }] };
+}
+export const sprayTool: Tool = {
+  id: 'spray', label: 'Spray / Stipple', key: 'j', icon: I.spray, cursor: 'crosshair',
+  hint: 'Spray clusters of vector dots · Hold still to build up · "Inside shape" clips to the shape you start on · "Shade tone" tints from that shape · Alt: highlight tone',
+  down(e) {
+    const o = store.opts;
+    dots = []; sprayTarget = null; sprayLight = e.alt;
+    if (o.sprayClip) { const id = hitTest(e.sx, e.sy, { deep: true }); const it = id ? store.get(id) : null; sprayTarget = it ? baseOf(it) : null; if (!sprayTarget) return; }
+    drawing = true; sprayPos = e; sprayAt(e.x, e.y, e.pressure);
+    clearInterval(sprayTimer);
+    sprayTimer = window.setInterval(() => { if (drawing && sprayPos) { sprayAt(sprayPos.x, sprayPos.y, sprayPos.pressure); requestOverlay(); } }, 45);
+  },
+  move(e) { if (drawing) { sprayPos = e; sprayAt(e.x, e.y, e.pressure); } },
+  up() {
+    clearInterval(sprayTimer);
+    if (!drawing) return;
+    drawing = false;
+    const o = store.opts;
+    if (!dots.length) return;
+    let color = store.fill.t === 'solid' ? store.fill.c : '#000000ff';
+    if (sprayTarget && o.sprayShade) color = shade(basePaintColor(sprayTarget.fill), (sprayLight ? 1 : -1) * Math.max(0.25, o.shadeAmount));
+    const it = newPath(dots.map(([x, y, r]) => circleSub(x, y, r)), solid(color), NONE, 0, 'Spray');
+    dots = [];
+    if (sprayTarget) {
+      const f = store.find(sprayTarget.id); if (!f) return;
+      const pi = inv(store.parentMatrix(sprayTarget.id));
+      it.m = pi;
+      it.clip = true;
+      let idx = f.index + 1; while (idx < f.parent.length && f.parent[idx].clip) idx++;
+      f.parent.splice(idx, 0, it);
+    } else {
+      if (store.scope) it.m = inv(store.worldMatrix(store.scope));
+      container().push(it);
+    }
+    store.commit('Spray');
+  },
+  overlay() {
+    let s = '';
+    if (drawing && dots.length) {
+      const z = store.view.zoom;
+      const col = sprayTarget && store.opts.sprayShade ? shade(basePaintColor(sprayTarget.fill), (sprayLight ? 1 : -1) * Math.max(0.25, store.opts.shadeAmount)) : (store.fill.t === 'solid' ? store.fill.c : '#000000');
+      s += `<g style="fill:${col.slice(0, 7)}">` + dots.map(([x, y, r]) => { const p = sp({ x, y }); return `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${Math.max(0.5, r * z).toFixed(2)}"/>`; }).join('') + '</g>';
+    }
+    return s + brushCursor(store.opts.spraySize, lastPointer, 'ov-brush shade');
   },
 };
 
@@ -319,5 +395,6 @@ void mul;
 
 registerTool(brushTool);
 registerTool(shadeTool);
+registerTool(sprayTool);
 registerTool(eraserTool);
 registerTool(knifeTool);

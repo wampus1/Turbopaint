@@ -98,6 +98,7 @@ let shadeOpts: AutoShadeOpts = { ...autoShadeDefaults };
 export function autoShadeDialog() {
   if (!store.selectedPaths().length) { (window as any).tpToast?.('Select one or more filled shapes first'); return; }
   const o = { ...shadeOpts };
+  const multi = store.selectedPaths().filter(p => !p.clip).length > 1 ? store.selectedPaths().filter(p => !p.clip).length : 0;
   const dial = h('div', { class: 'light-dial' }, h('div', { class: 'light-dot' }));
   const placeDot = () => { const a = (o.angle * Math.PI) / 180; (dial.firstChild as HTMLElement).style.transform = `translate(${Math.cos(a) * 34}px, ${-Math.sin(a) * 34}px)`; };
   let preview: string[] = [];
@@ -124,7 +125,13 @@ export function autoShadeDialog() {
       numInput(o.hueShift * 100, v => { o.hueShift = v / 100; apply(); }, { min: 0, max: 300, label: 'Hue shift', unit: '%' }),
       numInput(o.soft, v => { o.soft = v; apply(); }, { min: 0, max: 60, label: 'Softness', unit: 'px', step: 0.5 }),
       row('Blend', select(o.blend as any, [{ v: 'normal', l: 'Normal' }, { v: 'multiply', l: 'Multiply' }, { v: 'screen', l: 'Screen' }, { v: 'overlay', l: 'Overlay' }, { v: 'soft-light', l: 'Soft light' }], v => { o.blend = v; apply(); })),
-      h('div', { class: 'hint' }, 'Shading pieces are clipped inside each shape, so you can keep editing them with the Reshape tool.')));
+      row('Style', segmented(o.style, [{ v: 'solid', l: 'Solid' }, { v: 'hatch', l: 'Hatch' }, { v: 'crosshatch', l: 'Cross' }, { v: 'dots', l: 'Dots' }, { v: 'stipple', l: 'Stipple' }], v => { o.style = v; apply(); })),
+      multi ? h('div', { class: 'shade-together' },
+        h('div', { class: 'form-label' }, `Combined shapes (${multi} selected)`),
+        checkbox(o.together, 'Shade them as one form (no shading on inner seams)', v => { o.together = v; apply(); }),
+        checkbox(o.cast, 'Front shapes cast shadows on shapes behind', v => { o.cast = v; apply(); }),
+        checkbox(o.unified, 'Unified tone: one shadow colour blended across all shapes', v => { o.unified = v; apply(); })) : '',
+      h('div', { class: 'hint' }, 'Shading pieces are clipped inside each shape and move with it. Edit them later with the Reshape tool.')));
   placeDot();
   apply();
   modal('Auto Shade', body, [{ label: 'Cancel', run: () => { if (preview.length) store.undo(); } }, { label: 'Apply', primary: true, run: () => { shadeOpts = { ...o }; preview = []; } }], { wide: true, onClose: () => { /* keep */ } });
@@ -174,4 +181,26 @@ export function promptDialog(title: string, value: string, run: (v: string) => v
   i.addEventListener('keydown', e => e.stopPropagation());
   modal(title, i, [{ label: 'Cancel' }, { label: 'OK', primary: true, run: () => run(i.value) }]);
   setTimeout(() => i.select(), 10);
+}
+
+// ---------- preferences ----------
+export function prefsDialog() {
+  const p = store.prefs, o = store.opts;
+  const save = () => { store.savePrefs(); store.emit('prefs'); store.emit('theme'); store.live(); };
+  const body = h('div', { class: 'prefs' },
+    h('div', { class: 'pref-sec' }, 'Tools'),
+    checkbox(p.returnToSelect, 'Return to the Select tool after clicking empty canvas', v => { p.returnToSelect = v; save(); }),
+    h('div', { class: 'hint pref-hint' }, 'Applies to Reshape, Text (after finishing an edit), Fill, Gradient, Eyedropper and Blend.'),
+    checkbox(o.scaleStrokes, 'Scale outline widths when resizing', v => { o.scaleStrokes = v; save(); }),
+    h('div', { class: 'pref-sec' }, 'Snapping'),
+    checkbox(p.snapObjects, 'Smart guides (snap to other objects and the page)', v => { p.snapObjects = v; save(); }),
+    checkbox(p.snapGrid, 'Snap to grid', v => { p.snapGrid = v; save(); }),
+    checkbox(p.snapPixel, 'Snap to whole pixels', v => { p.snapPixel = v; save(); }),
+    row('Grid size', numInput(p.gridSize, v => { p.gridSize = Math.max(2, v); save(); }, { min: 2, max: 500, unit: 'px', width: '5rem' })),
+    h('div', { class: 'pref-sec' }, 'Appearance'),
+    row('Theme', segmented(p.theme, [{ v: 'dark', l: 'Dark' }, { v: 'light', l: 'Light' }], v => { p.theme = v; save(); })),
+    row('Accent', segmented(p.accent, [{ v: 'red', l: 'Red' }, { v: 'purple', l: 'Purple' }, { v: 'blue', l: 'Blue' }, { v: 'green', l: 'Green' }], v => { p.accent = v; save(); })),
+    checkbox(p.dimOutside, 'Dim everything outside the page', v => { p.dimOutside = v; save(); }),
+    checkbox(p.showGrid, 'Show grid', v => { p.showGrid = v; save(); }));
+  modal('Preferences', body, [{ label: 'Done', primary: true }]);
 }

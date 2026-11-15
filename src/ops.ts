@@ -1,8 +1,8 @@
 import { store } from './store';
-import { Item, PathItem, Mat, IDENTITY, GroupItem, newGroup, cloneItem, newPath, solid, NONE, Paint, newLayer, Layer, uid, newImage } from './model';
+import { Item, PathItem, Mat, Effect, IDENTITY, GroupItem, newGroup, cloneItem, newPath, solid, NONE, Paint, newLayer, Layer, uid, newImage } from './model';
 import { mul, inv, translate, scaleM, rotateM, decompose, transformSub, itemSub, toPaper, fromPaper, paper, apv, Rect, shapeToSub, subBounds } from './geom';
 import { PaperOffset } from 'paperjs-offset';
-import { shade, parseColor, normHex } from './color';
+import { shade, parseColor, normHex, mix } from './color';
 import { newEffect } from './effects';
 import { pageToSVG } from './render';
 
@@ -49,7 +49,22 @@ export function worldToParent(id: string, W: Mat): Mat {
   return mul(mul(inv(P), W), P);
 }
 export function transformSelection(W: Mat, ids = store.selection) {
-  for (const id of ids) { const it = store.get(id); if (it) applyTransform(it, worldToParent(id, W)); }
+  for (const id of withClipRuns(ids)) { const it = store.get(id); if (it) applyTransform(it, worldToParent(id, W)); }
+}
+
+// ---------- clip runs (shading attached to a base shape) ----------
+/** The run of clip=true items directly above parent[idx]; these are masked by it. */
+export function clipRun(parent: Item[], idx: number): Item[] {
+  const out: Item[] = [];
+  if (!parent[idx] || parent[idx].clip) return out;
+  for (let i = idx + 1; i < parent.length && parent[i].clip; i++) out.push(parent[i]);
+  return out;
+}
+/** Expands ids so every clip base brings its clipped shading along (document order, no duplicates). */
+export function withClipRuns(ids: string[]): string[] {
+  const set = new Set(ids);
+  for (const id of ids) { const f = store.find(id); if (f) clipRun(f.parent, f.index).forEach(c => set.add(c.id)); }
+  return set.size === ids.length ? ids : sortedItems([...set]).map(f => f.item.id);
 }
 export function moveSelection(dx: number, dy: number, label = 'Move') {
   if (!store.selection.length) return;
@@ -74,25 +89,55 @@ function sameParentGroups(ids: string[]) {
   for (const id of ids) { const f = store.find(id); if (!f) continue; if (!m.has(f.parent)) m.set(f.parent, []); m.get(f.parent)!.push(f.index); }
   return m;
 }
+/** Splits a list into blocks of [base, ...its clipped items]. */
+function blocks(parent: Item[]): Item[][] {
+  const out: Item[][] = [];
+  for (const it of parent) { if (it.clip && out.length) out[out.length - 1].push(it); else out.push([it]); }
+  return out;
+}
 export function arrange(dir: 'forward' | 'backward' | 'front' | 'back') {
   if (!store.selection.length) return;
   for (const [parent, idxs] of sameParentGroups(store.selection)) {
-    const sel = new Set(idxs.map(i => parent[i]));
-    if (dir === 'front' || dir === 'back') {
-      const rest = parent.filter(x => !sel.has(x)), moved = parent.filter(x => sel.has(x));
-      parent.splice(0, parent.length, ...(dir === 'front' ? [...rest, ...moved] : [...moved, ...rest]));
-    } else if (dir === 'forward') {
-      for (let i = parent.length - 2; i >= 0; i--) if (sel.has(parent[i]) && !sel.has(parent[i + 1])) [parent[i], parent[i + 1]] = [parent[i + 1], parent[i]];
-    } else {
-      for (let i = 1; i < parent.length; i++) if (sel.has(parent[i]) && !sel.has(parent[i - 1])) [parent[i], parent[i - 1]] = [parent[i - 1], parent[i]];
+    const selItems = new Set(idxs.map(i => parent[i]));
+    // bases move together with their shading
+    const bl = blocks(parent);
+    const selB = new Set(bl.filter(b => selItems.has(b[0])));
+    if (selB.size) {
+      let order = bl;
+      if (dir === 'front' || dir === 'back') {
+        const rest = bl.filter(b => !selB.has(b)), moved = bl.filter(b => selB.has(b));
+        order = dir === 'front' ? [...rest, ...moved] : [...moved, ...rest];
+      } else if (dir === 'forward') {
+        for (let i = order.length - 2; i >= 0; i--) if (selB.has(order[i]) && !selB.has(order[i + 1])) [order[i], order[i + 1]] = [order[i + 1], order[i]];
+      } else {
+        for (let i = 1; i < order.length; i++) if (selB.has(order[i]) && !selB.has(order[i - 1])) [order[i], order[i - 1]] = [order[i - 1], order[i]];
+      }
+      parent.splice(0, parent.length, ...order.flat());
+    }
+    // selected shading pieces reorder within their own clip run
+    const sel = new Set([...selItems].filter(i => i.clip));
+    if (!sel.size) continue;
+    for (const b of blocks(parent)) {
+      const run = b.slice(1); if (!run.some(x => sel.has(x))) continue;
+      let next = run;
+      if (dir === 'front' || dir === 'back') {
+        const rest = run.filter(x => !sel.has(x)), moved = run.filter(x => sel.has(x));
+        next = dir === 'front' ? [...rest, ...moved] : [...moved, ...rest];
+      } else if (dir === 'forward') {
+        for (let i = next.length - 2; i >= 0; i--) if (sel.has(next[i]) && !sel.has(next[i + 1])) [next[i], next[i + 1]] = [next[i + 1], next[i]];
+      } else {
+        for (let i = 1; i < next.length; i++) if (sel.has(next[i]) && !sel.has(next[i - 1])) [next[i], next[i - 1]] = [next[i - 1], next[i]];
+      }
+      parent.splice(parent.indexOf(b[0]) + 1, run.length, ...next);
     }
   }
   store.commit('Arrange');
 }
 
 // ---------- group ----------
-function sortedSelection(): { item: Item; parent: Item[]; index: number }[] {
-  const fs = store.selection.map(id => store.find(id)).filter(Boolean) as NonNullable<ReturnType<typeof store.find>>[];
+function sortedSelection(): { item: Item; parent: Item[]; index: number }[] { return sortedItems(store.selection); }
+export function sortedItems(ids: string[]): { item: Item; parent: Item[]; index: number }[] {
+  const fs = ids.map(id => store.find(id)).filter(Boolean) as NonNullable<ReturnType<typeof store.find>>[];
   // order by document order
   const order = new Map<Item, number>(); let k = 0;
   const visit = (items: Item[]) => items.forEach(i => { order.set(i, k++); if (i.type === 'group') visit(i.children); });
@@ -100,7 +145,7 @@ function sortedSelection(): { item: Item; parent: Item[]; index: number }[] {
   return fs.sort((a, b) => order.get(a.item)! - order.get(b.item)!);
 }
 export function group() {
-  const fs = sortedSelection(); if (fs.length < 1) return;
+  const fs = sortedItems(withClipRuns(store.selection)); if (fs.length < 1) return;
   const top = fs[fs.length - 1];
   const parent = top.parent;
   const targetM = store.parentMatrix(top.item.id);
@@ -134,7 +179,7 @@ export function ungroup() {
 }
 
 // ---------- clipboard ----------
-export function copy() { store.clipboard = store.selected().map(i => cloneItem(i, false)); }
+export function copy() { store.clipboard = sortedItems(withClipRuns(store.selection)).map(f => cloneItem(f.item, false)); }
 export function cut() { copy(); del('Cut'); }
 export function paste(inPlace = false) {
   if (!store.clipboard.length) return;
@@ -142,12 +187,13 @@ export function paste(inPlace = false) {
   const container = store.scopeContainer();
   items.forEach(i => { if (!inPlace) applyTransform(i, translate(10, 10), false); container.push(i); });
   store.clipboard = items.map(i => cloneItem(i, false));
-  store.selection = items.map(i => i.id);
+  store.selection = items.filter(i => !i.clip).map(i => i.id);
+  if (!store.selection.length) store.selection = items.map(i => i.id);
   store.commit('Paste'); store.emit('selection');
 }
 export function del(label = 'Delete') {
   if (!store.selection.length) return;
-  store.selection.forEach(id => store.remove(id));
+  withClipRuns(store.selection).forEach(id => store.remove(id));
   store.selection = [];
   store.commit(label); store.emit('selection');
 }
@@ -156,10 +202,11 @@ export function duplicate() {
   const M = store.lastDup || translate(12, 12);
   const ids: string[] = [];
   for (const f of fs) {
-    const c = cloneItem(f.item);
-    applyTransform(c, worldToParent(f.item.id, M), false);
-    f.parent.splice(f.parent.indexOf(f.item) + 1, 0, c);
-    ids.push(c.id);
+    const run = clipRun(f.parent, f.parent.indexOf(f.item));
+    const copies = [f.item, ...run].map(x => { const c = cloneItem(x); applyTransform(c, worldToParent(x.id, M), false); return c; });
+    const last = run.length ? run[run.length - 1] : f.item;
+    f.parent.splice(f.parent.indexOf(last) + 1, 0, ...copies);
+    ids.push(copies[0].id);
   }
   store.selection = ids;
   store.commit('Duplicate'); store.emit('selection');
@@ -188,7 +235,7 @@ export function align(how: 'left' | 'hcenter' | 'right' | 'top' | 'vcenter' | 'b
     let dx = 0, dy = 0;
     if (how === 'left') dx = ref.x - b.x; if (how === 'right') dx = ref.x + ref.w - b.x - b.w; if (how === 'hcenter') dx = ref.x + ref.w / 2 - b.x - b.w / 2;
     if (how === 'top') dy = ref.y - b.y; if (how === 'bottom') dy = ref.y + ref.h - b.y - b.h; if (how === 'vcenter') dy = ref.y + ref.h / 2 - b.y - b.h / 2;
-    const it = store.get(id)!; applyTransform(it, worldToParent(id, translate(dx, dy)));
+    transformSelection(translate(dx, dy), [id]);
   }
   store.commit('Align');
 }
@@ -204,7 +251,7 @@ export function distribute(axis: 'h' | 'v', spacing?: number) {
   for (const x of bs) {
     const cur = axis === 'h' ? x.b.x : x.b.y;
     const d = pos - cur;
-    applyTransform(store.get(x.id)!, worldToParent(x.id, axis === 'h' ? translate(d, 0) : translate(0, d)));
+    transformSelection(axis === 'h' ? translate(d, 0) : translate(0, d), [x.id]);
     pos += (axis === 'h' ? x.b.w : x.b.h) + gap;
   }
   store.commit('Distribute');
@@ -213,7 +260,10 @@ export function distribute(axis: 'h' | 'v', spacing?: number) {
 // ---------- boolean / path ops ----------
 function pathsInParentSpace(items: PathItem[]) { return items.map(it => toPaper(itemSub(it), it.m, it.rule)); }
 function selectedPathsOrdered(): { item: PathItem; parent: Item[] }[] {
-  return sortedSelection().filter(f => f.item.type === 'path') as any;
+  const all = sortedSelection().filter(f => f.item.type === 'path') as any[];
+  // shading pieces ride along with their base; don't treat them as operands
+  const bases = all.filter(f => !f.item.clip);
+  return bases.length >= 2 ? bases : all;
 }
 export function canBoolean() { return selectedPathsOrdered().length >= 2; }
 type BoolOp = 'unite' | 'subtract' | 'intersect' | 'exclude' | 'divide';
@@ -229,6 +279,15 @@ export function booleanOp(op: BoolOp) {
     return toPaper(itemSub(f.item), local, f.item.rule);
   });
   const baseIdx = parent.indexOf(fs[0].item);
+  // gather the clipped shading of every operand so it survives the operation
+  const shading: { item: Item; g: paper.PathItem | null }[] = [];
+  for (const f of fs) {
+    for (const c of clipRun(f.parent, f.parent.indexOf(f.item))) {
+      const local = mul(inv(P0), store.worldMatrix(c.id));
+      shading.push({ item: c, g: c.type === 'path' ? toPaper(itemSub(c), local, c.rule) : null });
+    }
+  }
+  shading.forEach(sh => store.remove(sh.item.id));
   let results: { g: paper.PathItem; style: PathItem }[] = [];
   if (op === 'divide') {
     let pieces: { g: paper.PathItem; style: PathItem }[] = [{ g: geoms[0], style: fs[0].item }];
@@ -254,15 +313,31 @@ export function booleanOp(op: BoolOp) {
     else for (let i = 1; i < geoms.length; i++) g = (g as any)[op](geoms[i]);
     results = [{ g, style: op === 'intersect' || op === 'exclude' ? fs[fs.length - 1].item : fs[0].item }];
   }
+  const baseAt = parent.indexOf(fs[0].item);
   fs.forEach(f => store.remove(f.item.id));
   const ids: string[] = [];
-  results.forEach((r, i) => {
+  let at = Math.max(0, Math.min(baseAt >= 0 ? baseAt : baseIdx, parent.length));
+  results.forEach((r, ri) => {
     const sub = fromPaper(r.g); if (!sub.length) return;
     const st = r.style;
     const it = newPath(sub, clonePaint(st.fill), clonePaint(st.stroke), st.sw, op === 'divide' ? 'Piece' : st.name);
     it.cap = st.cap; it.join = st.join; it.opacity = st.opacity; it.blend = st.blend; it.fx = st.fx.map(e => ({ ...e, id: uid('fx'), p: { ...e.p } }));
-    parent.splice(Math.min(baseIdx + i, parent.length), 0, it);
+    parent.splice(at++, 0, it);
     ids.push(it.id);
+    // re-attach shading: clip each piece to this result and merge pieces that share a look
+    const merged = new Map<string, PathItem>();
+    for (const sh of shading) {
+      if (!sh.g) { if (ri === 0) { const c = cloneItem(sh.item); c.clip = true; parent.splice(at++, 0, c); } continue; }
+      const piece = sh.g.intersect(r.g);
+      if (Math.abs((piece as any).area || 0) < 0.5) continue;
+      const src = sh.item as PathItem;
+      const key = JSON.stringify([src.fill, src.stroke, src.sw, src.blend, src.opacity, src.fx.map(e => [e.type, e.on, e.p])]);
+      const prev = merged.get(key);
+      if (prev) { prev.sub = fromPaper(toPaper(prev.sub, undefined, prev.rule).unite(piece)); continue; }
+      const c = cloneItem(src); c.sub = fromPaper(piece); delete c.shape; c.m = [...IDENTITY] as Mat; c.clip = true;
+      merged.set(key, c);
+      parent.splice(at++, 0, c);
+    }
   });
   store.selection = ids;
   store.commit({ unite: 'Union', subtract: 'Subtract', intersect: 'Intersect', exclude: 'Exclude', divide: 'Divide' }[op]);
@@ -380,49 +455,88 @@ export function basePaintColor(p: Paint): string {
   if (p.t === 'linear' || p.t === 'radial') return p.stops[0]?.c || '#888888ff';
   return '#888888ff';
 }
-export interface AutoShadeOpts { angle: number; depth: number; amount: number; mode: 'shadow' | 'light' | 'both' | 'rim'; soft: number; blend: string; hueShift: number }
-export const autoShadeDefaults: AutoShadeOpts = { angle: 135, depth: 12, amount: 0.4, mode: 'both', soft: 0, blend: 'normal', hueShift: 1 };
+export type ShadeStyle = 'solid' | 'hatch' | 'crosshatch' | 'dots' | 'stipple';
+export interface AutoShadeOpts {
+  angle: number; depth: number; amount: number; mode: 'shadow' | 'light' | 'both' | 'rim'; soft: number; blend: string; hueShift: number;
+  together: boolean; cast: boolean; unified: boolean; style: ShadeStyle;
+}
+export const autoShadeDefaults: AutoShadeOpts = { angle: 135, depth: 12, amount: 0.4, mode: 'both', soft: 0, blend: 'normal', hueShift: 1, together: true, cast: true, unified: false, style: 'solid' };
+/** Neutral tones used when shading should read the same across differently coloured shapes. */
+export const unifiedShadow = (amount: number) => mix('#ffffffff', '#3b2d6bff', Math.min(1, amount * 1.4));
+export const unifiedLight = (amount: number) => mix('#000000ff', '#fff2c8ff', Math.min(1, amount * 1.6));
+export function styleEffects(style: ShadeStyle, soft: number): Effect[] {
+  const fx: Effect[] = [];
+  if (soft > 0) fx.push({ ...newEffect('blur'), p: { r: soft } });
+  const pat = (pattern: string, size: number, thickness: number) => { const e = newEffect('pattern'); e.p = { ...e.p, pattern, mode: 'cut out', size, thickness }; return e; };
+  if (style === 'hatch') fx.push(pat('diagonal', 6, 0.38));
+  if (style === 'crosshatch') fx.push(pat('crosshatch', 7, 0.32));
+  if (style === 'dots') fx.push(pat('dots', 6, 0.55));
+  if (style === 'stipple') { const e = newEffect('stipple'); e.p = { ...e.p, density: 0.5, scale: 1.2 }; fx.push(e); }
+  return fx;
+}
+/** Inserts a shading piece (given in page space) into the clip run above `base`, merging with a matching piece. */
+export function addShadePiece(base: Item, gWorld: paper.PathItem, color: string, o: { blend: string; fx: Effect[]; name: string }): string | null {
+  if (Math.abs((gWorld as any).area || 0) < 0.5) return null;
+  const f = store.find(base.id); if (!f) return null;
+  const g = gWorld.clone({ insert: false } as any) as paper.PathItem;
+  g.transform(new paper.Matrix(inv(store.parentMatrix(base.id)) as any));
+  const fxKey = JSON.stringify(o.fx.map(e => [e.type, e.p]));
+  let idx = f.index + 1;
+  for (; idx < f.parent.length && f.parent[idx].clip; idx++) {
+    const c = f.parent[idx];
+    if (c.type === 'path' && c.name === o.name && c.fill.t === 'solid' && normHex(c.fill.c) === normHex(color) && c.blend === o.blend && JSON.stringify(c.fx.map(e => [e.type, e.p])) === fxKey) {
+      c.sub = fromPaper(toPaper(itemSub(c), c.m, c.rule).unite(g)); delete c.shape; c.m = [...IDENTITY] as Mat;
+      return c.id;
+    }
+  }
+  const s = newPath(fromPaper(g), solid(color), NONE, 0, o.name);
+  s.clip = true; s.blend = o.blend as any; s.fx = o.fx.map(e => ({ ...e, id: uid('fx'), p: { ...e.p } }));
+  f.parent.splice(idx, 0, s);
+  return s.id;
+}
 /** Generates cel-style shadow / highlight shapes clipped inside each selected shape. */
 export function autoShade(o: AutoShadeOpts) {
-  const ps = store.selectedPaths().filter(p => p.fill.t !== 'none');
+  const ps = sortedItems(store.selection).map(f => f.item).filter(i => i.type === 'path' && i.fill.t !== 'none' && !i.clip) as PathItem[];
   if (!ps.length) { toast('Select filled shapes to shade'); return; }
   const rad = (o.angle * Math.PI) / 180;
   const L = { x: Math.cos(rad), y: -Math.sin(rad) }; // towards the light (screen y down)
+  const d = o.depth;
+  const geoms = ps.map(it => toPaper(itemSub(it), store.worldMatrix(it.id), it.rule));
+  const together = o.together && ps.length > 1;
+  const U = together ? geoms.reduce((a, b) => a.unite(b)) : null;
+  const shift = (g: paper.PathItem, k: number) => { const c = g.clone({ insert: false } as any) as paper.PathItem; c.translate(new paper.Point(L.x * d * k, L.y * d * k)); return c; };
+  const inset = (g: paper.PathItem, by: number) => {
+    try { const r = PaperOffset.offset(g as any, -by, { join: 'round', insert: false } as any) as any; if (r && Math.abs(r.area || 0) > 1) return r as paper.PathItem; } catch { /* keep */ }
+    return g;
+  };
+  const fx = styleEffects(o.style, o.soft);
   const made: string[] = [];
-  for (const it of ps) {
-    const f = store.find(it.id)!;
-    const g = toPaper(itemSub(it), it.m, it.rule);
+  const push = (id: string | null) => { if (id) made.push(id); };
+  ps.forEach((it, i) => {
+    const G = geoms[i], form = U || G;
     const baseC = basePaintColor(it.fill);
-    const add = (geom: paper.PathItem, color: string, name: string) => {
-      const sub = fromPaper(geom); if (!sub.length || Math.abs((geom as any).area || 0) < 1) return;
-      const s = newPath(sub, solid(color), NONE, 0, name);
-      s.clip = true;
-      if (o.soft > 0) s.fx.push({ ...newEffect('blur'), p: { r: o.soft } });
-      if (o.blend !== 'normal') s.blend = o.blend as any;
-      // insert directly above base (and above existing clipped items)
-      let idx = f.parent.indexOf(it) + 1;
-      while (idx < f.parent.length && f.parent[idx].clip) idx++;
-      f.parent.splice(idx, 0, s);
-      made.push(s.id);
-    };
-    const d = o.depth;
+    const sc = o.unified ? unifiedShadow(o.amount) : shade(baseC, -o.amount, o.hueShift);
+    const lc = o.unified ? unifiedLight(o.amount) : shade(baseC, o.amount, o.hueShift);
+    const sBlend = o.unified ? 'multiply' : o.blend, lBlend = o.unified ? 'screen' : o.blend;
     if (o.mode === 'shadow' || o.mode === 'both') {
-      const moved = g.clone({ insert: false } as any) as paper.PathItem; moved.translate(new paper.Point(L.x * d, L.y * d));
-      add(g.subtract(moved), shade(baseC, -o.amount, o.hueShift), 'Shadow');
+      let sh = G.intersect(form.subtract(shift(form, 1)));
+      // shapes in front cast a shadow onto this one
+      if (together && o.cast) for (let j = i + 1; j < ps.length; j++) {
+        const T = geoms[j];
+        if (!T.bounds.intersects(G.bounds.expand(d * 2))) continue;
+        sh = sh.unite(G.intersect(shift(T, -0.7)).subtract(T));
+      }
+      push(addShadePiece(it, sh, sc, { blend: sBlend, fx, name: 'Shadow' }));
     }
     if (o.mode === 'light' || o.mode === 'both') {
-      // a crescent set in from the lit edge reads as a glossy cel highlight
-      const inset = Math.max(1.5, d * 0.3);
-      let inner: paper.PathItem = g;
-      try { const r = PaperOffset.offset(g as any, -inset, { join: 'round', insert: false } as any) as any; if (r && Math.abs(r.area || 0) > 1) inner = r; } catch { /* keep original */ }
-      const moved = inner.clone({ insert: false } as any) as paper.PathItem; moved.translate(new paper.Point(-L.x * d * 0.8, -L.y * d * 0.8));
-      add(inner.subtract(moved), shade(baseC, o.amount, o.hueShift), 'Highlight');
+      const inner = inset(form, Math.max(1.5, d * 0.3));
+      push(addShadePiece(it, G.intersect(inner.subtract(shift(inner, -0.8))), lc, { blend: lBlend, fx, name: 'Highlight' }));
     }
     if (o.mode === 'rim') {
-      const moved = g.clone({ insert: false } as any) as paper.PathItem; moved.translate(new paper.Point(-L.x * Math.max(2, d * 0.25), -L.y * Math.max(2, d * 0.25)));
-      add(g.subtract(moved), shade(baseC, Math.min(1, o.amount + 0.4), o.hueShift), 'Rim light');
+      const k = Math.max(2, d * 0.25) / d;
+      push(addShadePiece(it, G.intersect(form.subtract(shift(form, -k))), o.unified ? unifiedLight(Math.min(1, o.amount + 0.3)) : shade(baseC, Math.min(1, o.amount + 0.4), o.hueShift), { blend: lBlend, fx, name: 'Rim light' }));
     }
-  }
+  });
   store.selection = ps.map(p => p.id);
   store.commit('Auto shade'); store.emit('selection');
   return made;
@@ -536,7 +650,7 @@ export function mergeDown(id = store.layer.id) {
 }
 export function moveToLayer(layerId: string) {
   const dst = store.findLayer(layerId); if (!dst) return;
-  for (const f of sortedSelection()) {
+  for (const f of sortedItems(withClipRuns(store.selection))) {
     const W = store.parentMatrix(f.item.id);
     store.remove(f.item.id); applyTransform(f.item, W, false); dst.items.push(f.item);
   }
@@ -618,3 +732,57 @@ export { apv, parseColor };
 let toastFn: (m: string) => void = m => console.log(m);
 export function setToast(fn: (m: string) => void) { toastFn = fn; }
 export function toast(m: string) { toastFn(m); }
+
+// ---------- blend (morph between two shapes) ----------
+function samplePath(g: paper.PathItem, n: number): paper.Point[] {
+  // use the largest sub-path so compound shapes still blend sensibly
+  const paths: paper.Path[] = g instanceof paper.CompoundPath ? (g.children as paper.Path[]) : [g as paper.Path];
+  const p = paths.reduce((a, b) => (Math.abs(b.area) > Math.abs(a.area) ? b : a));
+  const len = p.length, out: paper.Point[] = [];
+  for (let i = 0; i < n; i++) out.push(p.getPointAt((i / n) * len) || p.firstSegment.point);
+  if (p.clockwise === false) out.reverse();
+  return out;
+}
+const lerpC = (a: string, b: string, t: number) => mix(a, b, t);
+function lerpPaint(a: Paint, b: Paint, t: number): Paint {
+  if (a.t === 'solid' && b.t === 'solid') return solid(lerpC(a.c, b.c, t));
+  if (a.t === 'none' && b.t === 'none') return NONE;
+  const ca = basePaintColor(a.t === 'none' ? b : a), cb = basePaintColor(b.t === 'none' ? a : b);
+  return solid(lerpC(ca, cb, t));
+}
+/** Creates `steps` intermediate shapes morphing from the lower selected shape to the upper one. */
+export function blendShapes(steps = 6, ids = store.selection) {
+  const fs = sortedItems(ids).filter(f => f.item.type === 'path' && !f.item.clip) as { item: PathItem; parent: Item[]; index: number }[];
+  if (fs.length < 2) { toast('Select two shapes to blend'); return; }
+  const made: string[] = [];
+  for (let k = 0; k < fs.length - 1; k++) {
+    const A = fs[k], B = fs[k + 1];
+    const P = store.parentMatrix(A.item.id);
+    const ga = toPaper(itemSub(A.item), mul(inv(P), store.worldMatrix(A.item.id)), A.item.rule);
+    const gb = toPaper(itemSub(B.item), mul(inv(P), store.worldMatrix(B.item.id)), B.item.rule);
+    const N = 72;
+    const pa = samplePath(ga, N); let pb = samplePath(gb, N);
+    // rotate B's samples so corresponding points line up
+    const ca = ga.bounds.center, cb = gb.bounds.center;
+    let best = 0, bestD = Infinity;
+    for (let r = 0; r < N; r++) { let dsum = 0; for (let i = 0; i < N; i += 6) dsum += pa[i].subtract(ca).getDistance(pb[(i + r) % N].subtract(cb)); if (dsum < bestD) { bestD = dsum; best = r; } }
+    pb = pb.map((_, i) => pb[(i + best) % N]);
+    const g = newGroup([], 'Blend');
+    for (let s = 1; s <= steps; s++) {
+      const t = s / (steps + 1);
+      const pts = pa.map((p, i) => p.multiply(1 - t).add(pb[i].multiply(t)));
+      const path = new paper.Path({ segments: pts, closed: true, insert: false } as any);
+      path.smooth({ type: 'catmull-rom' } as any); path.simplify(0.4);
+      const it = newPath(fromPaper(path), lerpPaint(A.item.fill, B.item.fill, t), lerpPaint(A.item.stroke, B.item.stroke, t), A.item.sw + (B.item.sw - A.item.sw) * t, `Step ${s}`);
+      it.opacity = A.item.opacity + (B.item.opacity - A.item.opacity) * t;
+      it.join = 'round';
+      g.children.push(it);
+    }
+    // place the blend between the two shapes (after A's shading)
+    const run = clipRun(A.parent, A.parent.indexOf(A.item));
+    A.parent.splice(A.parent.indexOf(run.length ? run[run.length - 1] : A.item) + 1, 0, g);
+    made.push(g.id);
+  }
+  store.commit('Blend shapes');
+  return made;
+}

@@ -4,7 +4,7 @@ import { I } from '../ui/icons';
 import { hitTest, requestOverlay, lastPointer } from '../canvas';
 import { LiveEdit, rectScreen, setCursor, label, fmt, duplicateInPlace, sp } from './helpers';
 import { Rect, Pt, translate, scaleM, rotateM, ptsBounds, rectsIntersect, rectCorners, mul } from '../geom';
-import { transformSelection } from '../ops';
+import { transformSelection, withClipRuns } from '../ops';
 import { snapRect, snapPoint, guidesSvg, clearGuides } from '../snap';
 import { editText } from './text';
 
@@ -60,7 +60,7 @@ export const selectTool: Tool = {
     const hh = hitHandle(e);
     const b0 = store.selectionBounds();
     if (hh && b0) {
-      const live = new LiveEdit(store.selection);
+      const live = new LiveEdit(withClipRuns(store.selection));
       if (hh.k === 'scale') mode = { k: 'scale', h: hh.h, start: e, live, b0 };
       else { const c = { x: b0.x + b0.w / 2, y: b0.y + b0.h / 2 }; mode = { k: 'rotate', start: e, live, b0, c, ang: 0 }; }
       return;
@@ -73,7 +73,7 @@ export const selectTool: Tool = {
       const dup = e.alt;
       const b = store.selectionBounds()!;
       if (dup) { ids = duplicateInPlace(ids); store.selection = ids; store.live(); }
-      mode = { k: 'move', start: e, live: new LiveEdit(ids), b0: b, dup };
+      mode = { k: 'move', start: e, live: new LiveEdit(withClipRuns(ids)), b0: b, dup };
       return;
     }
     if (!e.shift) store.deselect();

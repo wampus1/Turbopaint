@@ -111,6 +111,7 @@ add('shade.gradient', 'Gradient shade', 'Shading', ['alt+shift+g'], () => ops.gr
 add('shade.cast', 'Cast shadow…', 'Shading', ['alt+shift+c'], () => dlg.castShadowDialog(), has);
 add('shade.darker', 'Darken colours (shadow tint)', 'Shading', ['alt+shift+['], () => ops.recolorSelection(c => shade(c, -0.15), 'Darken'), has);
 add('shade.lighter', 'Lighten colours (light tint)', 'Shading', ['alt+shift+]'], () => ops.recolorSelection(c => shade(c, 0.15), 'Lighten'), has);
+add('shade.blend', 'Blend shapes…', 'Shading', ['mod+alt+b'], () => dlg.paramDialog('Blend Shapes', [{ key: 's', label: 'Steps', v: store.opts.blendSteps, min: 1, max: 100 }], v => { store.opts.blendSteps = Math.max(1, Math.round(v.s)); ops.blendShapes(store.opts.blendSteps); }), () => store.selectedPaths().length > 1);
 add('shade.inside', 'Toggle "draw inside selection"', 'Shading', ['alt+i'], () => { store.opts.brushInside = !store.opts.brushInside; store.savePrefs(); store.emit('opts'); });
 
 // ---------- effects ----------
@@ -173,6 +174,8 @@ for (const [k, dx, dy] of [['arrowleft', -1, 0], ['arrowright', 1, 0], ['arrowup
 }
 
 // ---------- help ----------
+add('pref.returnToSelect', 'Return to Select after clicking empty canvas', 'View', [], () => { store.prefs.returnToSelect = !store.prefs.returnToSelect; store.savePrefs(); store.emit('prefs'); (window as any).tpToast?.('Return to Select: ' + (store.prefs.returnToSelect ? 'on' : 'off')); });
+add('app.prefs', 'Preferences…', 'Edit', ['mod+,'], () => dlg.prefsDialog());
 add('help.shortcuts', 'Keyboard shortcuts', 'Help', ['shift+/', 'f1'], () => (window as any).tpShortcuts?.());
 add('help.palette', 'Command palette', 'Help', ['mod+k', 'mod+shift+p'], () => (window as any).tpPalette?.());
 add('edit.escape', 'Exit group / deselect', 'Edit', ['escape'], () => { if (store.scope) { const g = store.scope; store.scope = null; store.select([g]); } else store.deselect(); });
@@ -187,7 +190,7 @@ function togglePref(k: 'showGrid' | 'snapGrid' | 'snapObjects' | 'snapPixel' | '
 }
 function sizeStep(dir: number) {
   const o = store.opts;
-  const k = store.tool === 'eraser' ? 'eraserSize' : store.tool === 'shade' ? 'shadeSize' : 'brushSize';
+  const k = store.tool === 'eraser' ? 'eraserSize' : store.tool === 'shade' ? 'shadeSize' : store.tool === 'spray' ? 'spraySize' : 'brushSize';
   const v = o[k]; const step = v < 10 ? 1 : v < 40 ? 2 : v < 100 ? 5 : 10;
   o[k] = Math.max(1, Math.min(500, v + dir * step));
   store.savePrefs(); store.emit('opts'); requestOverlay();

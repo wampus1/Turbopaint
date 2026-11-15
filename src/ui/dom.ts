@@ -140,7 +140,9 @@ export function numInput(value: number, onChange: (v: number, final: boolean) =>
   inp.addEventListener('change', () => commit(true));
   inp.addEventListener('focus', () => inp.select());
   // drag on label to scrub
-  const wrap = h('label', { class: 'field' + (o.label ? '' : ' nolabel') }, o.label ? h('span', { class: 'field-label scrub' }, o.label) : null, inp, o.unit ? h('span', { class: 'field-unit' }, o.unit) : null);
+  const box = h('span', { class: 'num-box' + (o.unit ? ' has-unit' : ''), style: o.width ? { width: o.width, flex: o.width === '100%' ? '1' : 'none' } : undefined }, inp, o.unit ? h('span', { class: 'field-unit' }, o.unit) : null);
+  if (o.width) inp.style.width = '100%';
+  const wrap = h('label', { class: 'field' + (o.label ? '' : ' nolabel') }, o.label ? h('span', { class: 'field-label scrub' }, o.label) : null, box);
   const lab = wrap.querySelector('.scrub') as HTMLElement | null;
   if (lab) lab.addEventListener('pointerdown', e => {
     e.preventDefault();
@@ -162,7 +164,7 @@ export function slider(value: number, min: number, max: number, step: number, on
   return s;
 }
 export function select<T extends string>(value: T, options: { v: T; l: string }[], onChange: (v: T) => void, cls = '') {
-  const s = h('select', { class: 'sel ' + cls }, options.map(o => h('option', { value: o.v, selected: o.v === value ? true : undefined }, o.l))) as HTMLSelectElement;
+  const s = h('select', { class: 'dd ' + cls }, options.map(o => h('option', { value: o.v, selected: o.v === value ? true : undefined }, o.l))) as HTMLSelectElement;
   s.value = value;
   s.addEventListener('change', () => { onChange(s.value as T); s.blur(); });
   s.addEventListener('keydown', e => e.stopPropagation());

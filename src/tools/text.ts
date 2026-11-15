@@ -2,11 +2,13 @@ import { registerTool } from './tool';
 import { store } from '../store';
 import { I } from '../ui/icons';
 import { hitTest, textEditor, setHidden, requestOverlay } from '../canvas';
+import { backToSelect } from './helpers';
 import { newText, TextItem, fontCss, solid } from '../model';
 import { ap, inv, decompose } from '../geom';
 import { parseColor } from '../color';
 
 let editing: { id: string; isNew: boolean; before: string } | null = null;
+let lastFinish = 0;
 
 export function editText(id: string, isNew = false) {
   const it = store.get(id) as TextItem | null; if (!it || it.type !== 'text') return;
@@ -62,6 +64,7 @@ textEditor.addEventListener('blur', () => finishText());
 export function finishText() {
   if (!editing) return;
   const ed = editing; editing = null;
+  lastFinish = Date.now();
   textEditor.classList.remove('on');
   const it = store.get(ed.id) as TextItem | null;
   setHidden(null);
@@ -76,10 +79,13 @@ registerTool({
   id: 'text', label: 'Text', key: 't', icon: I.text, cursor: 'text',
   hint: 'Click to add text · Click existing text to edit it · Ctrl+Enter or Esc to finish',
   down(e) {
-    if (editing) { finishText(); return; }
+    // the canvas finishes an active edit on pointerdown, just before this runs
+    const wasEditing = !!editing || Date.now() - lastFinish < 400;
+    if (editing) finishText();
     const id = hitTest(e.sx, e.sy, { deep: true });
     const hit = id ? store.get(id) : null;
     if (hit && hit.type === 'text') { editText(hit.id); return; }
+    if (wasEditing) { if (store.prefs.returnToSelect) { store.deselect(); backToSelect(); } return; }
     const fill = store.fill.t === 'none' ? solid('#000000ff') : JSON.parse(JSON.stringify(store.fill));
     const it = newText('', fill, store.opts.textSize);
     it.font = store.opts.textFont;

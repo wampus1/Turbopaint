@@ -2,10 +2,13 @@ import { Effect, EffectType, uid } from './model';
 import { parseColor } from './color';
 
 export interface ParamDef { key: string; label: string; kind: 'range' | 'color' | 'select' | 'check'; min?: number; max?: number; step?: number; options?: string[] }
-export interface EffectDef { type: EffectType; label: string; group: 'Shading' | 'Light' | 'Stylize' | 'Color' | 'Blur & Distort'; defaults: Record<string, number | string>; params: ParamDef[] }
+export interface EffectDef { type: EffectType; label: string; group: 'Shading' | 'Light' | 'Texture' | 'Stylize' | 'Color' | 'Blur & Distort'; defaults: Record<string, number | string>; params: ParamDef[] }
 
 const R = (key: string, label: string, min: number, max: number, step = 1): ParamDef => ({ key, label, kind: 'range', min, max, step });
 const C = (key: string, label: string): ParamDef => ({ key, label, kind: 'color' });
+const SEL = (key: string, label: string, options: string[]): ParamDef => ({ key, label, kind: 'select', options });
+export const PATTERNS = ['dots', 'lines', 'diagonal', 'crosshatch', 'grid', 'checker', 'waves', 'scales', 'bricks', 'triangles'];
+export const SURFACES = ['paper', 'canvas', 'wood', 'marble', 'stone', 'brushed metal', 'clouds', 'leather', 'sand'];
 
 export const EFFECTS: EffectDef[] = [
   { type: 'dropShadow', label: 'Drop Shadow', group: 'Shading', defaults: { x: 4, y: 6, blur: 4, color: '#000000', opacity: 0.45 },
@@ -22,7 +25,15 @@ export const EFFECTS: EffectDef[] = [
     params: [R('blur', 'Size', 0, 80, 0.5), C('color', 'Color'), R('opacity', 'Opacity', 0, 1, 0.01)] },
   { type: 'outline', label: 'Outline', group: 'Stylize', defaults: { width: 3, color: '#000000', opacity: 1 },
     params: [R('width', 'Width', 0.5, 40, 0.5), C('color', 'Color'), R('opacity', 'Opacity', 0, 1, 0.01)] },
-  { type: 'noise', label: 'Grain / Noise', group: 'Stylize', defaults: { amount: 0.25, scale: 0.9, seed: 1 },
+  { type: 'pattern', label: 'Pattern / Hatching', group: 'Texture', defaults: { pattern: 'diagonal', mode: 'multiply', size: 10, thickness: 0.3, color: '#2b2d42', opacity: 0.6 },
+    params: [SEL('pattern', 'Pattern', PATTERNS), SEL('mode', 'Mode', ['overlay', 'multiply', 'screen', 'cut out', 'knock out']), R('size', 'Size', 2, 120, 0.5), R('thickness', 'Weight', 0.05, 0.95, 0.01), C('color', 'Color'), R('opacity', 'Opacity', 0, 1, 0.01)] },
+  { type: 'texture', label: 'Surface Texture', group: 'Texture', defaults: { surface: 'paper', blend: 'overlay', scale: 1, strength: 0.6, contrast: 1.4, seed: 2 },
+    params: [SEL('surface', 'Surface', SURFACES), SEL('blend', 'Blend', ['overlay', 'multiply', 'soft-light', 'screen', 'luminosity']), R('scale', 'Scale', 0.1, 8, 0.05), R('strength', 'Strength', 0, 1, 0.01), R('contrast', 'Contrast', 0.2, 4, 0.05), R('seed', 'Seed', 1, 100)] },
+  { type: 'edgeWear', label: 'Edge Wear / Chalk', group: 'Texture', defaults: { amount: 0.5, edge: 4, scale: 0.08, seed: 4 },
+    params: [R('amount', 'Amount', 0, 1, 0.01), R('edge', 'Edge depth', 0.5, 40, 0.5), R('scale', 'Grain', 0.005, 0.6, 0.005), R('seed', 'Seed', 1, 100)] },
+  { type: 'stipple', label: 'Stipple / Dissolve', group: 'Texture', defaults: { density: 0.5, scale: 1.4, seed: 7 },
+    params: [R('density', 'Density', 0, 1, 0.01), R('scale', 'Dot size', 0.05, 2, 0.01), R('seed', 'Seed', 1, 100)] },
+  { type: 'noise', label: 'Grain / Noise', group: 'Texture', defaults: { amount: 0.25, scale: 0.9, seed: 1 },
     params: [R('amount', 'Amount', 0, 1, 0.01), R('scale', 'Fineness', 0.05, 3, 0.01), R('seed', 'Seed', 1, 100)] },
   { type: 'posterize', label: 'Posterize', group: 'Stylize', defaults: { levels: 4 }, params: [R('levels', 'Levels', 2, 16)] },
   { type: 'colorOverlay', label: 'Color Overlay', group: 'Color', defaults: { color: '#ff4c4c', opacity: 0.5 },
@@ -44,7 +55,7 @@ function flood(color: string, opacity: number, result: string) {
 }
 
 /** Returns filter primitive markup for a chain of effects, or '' when nothing is active. */
-export function buildFilter(id: string, fx: Effect[]): string {
+export function buildFilter(id: string, fx: Effect[], origin = { x: 0, y: 0 }): string {
   const act = fx.filter(e => e.on);
   if (!act.length) return '';
   let cur = 'SourceGraphic';
@@ -126,6 +137,53 @@ export function buildFilter(id: string, fx: Effect[]): string {
         s += flood(p.color as string, 1, t('f')) + `<feComposite in="${t('f')}" in2="${cur}" operator="in" result="${t('c')}"/>`
           + `<feComposite in="${t('c')}" in2="${cur}" operator="arithmetic" k1="0" k2="${o}" k3="${1 - o}" k4="0" result="${r}"/>`; break;
       }
+      case 'pattern': {
+        const size = Math.max(1, n(p.size)), url = patternTile(String(p.pattern), size, n(p.thickness));
+        // the tile must sit inside the filter region, so anchor it to the element's own bounds
+        const tx = Math.floor(origin.x / size) * size, ty = Math.floor(origin.y / size) * size;
+        s += `<feImage href="${url}" x="${tx}" y="${ty}" width="${size}" height="${size}" preserveAspectRatio="none" result="${t('i')}"/><feTile in="${t('i')}" result="${t('t')}"/>`;
+        const mode = String(p.mode);
+        if (mode === 'cut out') { s += `<feComposite in="${cur}" in2="${t('t')}" operator="in" result="${r}"/>`; break; }
+        if (mode === 'knock out') { s += `<feComposite in="${cur}" in2="${t('t')}" operator="out" result="${r}"/>`; break; }
+        s += flood(p.color as string, n(p.opacity), t('f')) + `<feComposite in="${t('f')}" in2="${t('t')}" operator="in" result="${t('p')}"/><feComposite in="${t('p')}" in2="${cur}" operator="in" result="${t('pc')}"/>`;
+        if (mode === 'overlay') s += `<feMerge result="${r}"><feMergeNode in="${cur}"/><feMergeNode in="${t('pc')}"/></feMerge>`;
+        else s += `<feBlend in="${t('pc')}" in2="${cur}" mode="${mode}" result="${t('b')}"/><feComposite in="${t('b')}" in2="${cur}" operator="in" result="${r}"/>`;
+        break;
+      }
+      case 'texture': {
+        const sf = SURFACE[String(p.surface)] || SURFACE.paper, sc = Math.max(0.05, n(p.scale));
+        const freq = sf.f.map(v => (v / sc).toFixed(5)).join(' ');
+        const c = n(p.contrast), st = n(p.strength);
+        s += `<feTurbulence type="${sf.t}" baseFrequency="${freq}" numOctaves="${sf.o}" seed="${n(p.seed)}" result="${t('n')}"/>`
+          + `<feColorMatrix in="${t('n')}" type="matrix" values="1 0 0 0 0  1 0 0 0 0  1 0 0 0 0  0 0 0 0 1" result="${t('g')}"/>`;
+        let g = t('g');
+        if (sf.table) { s += `<feComponentTransfer in="${g}" result="${t('bd')}"><feFuncR type="table" tableValues="${sf.table}"/><feFuncG type="table" tableValues="${sf.table}"/><feFuncB type="table" tableValues="${sf.table}"/></feComponentTransfer>`; g = t('bd'); }
+        s += `<feComponentTransfer in="${g}" result="${t('c')}"><feFuncR type="linear" slope="${c}" intercept="${(0.5 - 0.5 * c).toFixed(3)}"/><feFuncG type="linear" slope="${c}" intercept="${(0.5 - 0.5 * c).toFixed(3)}"/><feFuncB type="linear" slope="${c}" intercept="${(0.5 - 0.5 * c).toFixed(3)}"/></feComponentTransfer>`
+          + `<feComposite in="${t('c')}" in2="${cur}" operator="in" result="${t('gi')}"/>`
+          + `<feBlend in="${t('gi')}" in2="${cur}" mode="${String(p.blend)}" result="${t('bl')}"/>`
+          + `<feComposite in="${t('bl')}" in2="${cur}" operator="arithmetic" k1="0" k2="${st}" k3="${(1 - st).toFixed(3)}" k4="0" result="${t('mx')}"/>`
+          + `<feComposite in="${t('mx')}" in2="${cur}" operator="in" result="${r}"/>`;
+        break;
+      }
+      case 'edgeWear': {
+        const a = n(p.amount);
+        s += `<feColorMatrix in="${cur}" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0" result="${t('a')}"/>`
+          + `<feGaussianBlur in="${t('a')}" stdDeviation="${n(p.edge)}" result="${t('ab')}"/>`
+          + `<feTurbulence type="fractalNoise" baseFrequency="${n(p.scale)}" numOctaves="3" seed="${n(p.seed)}" result="${t('n')}"/>`
+          + `<feColorMatrix in="${t('n')}" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  1 0 0 0 0" result="${t('na')}"/>`
+          + `<feComposite in="${t('ab')}" in2="${t('na')}" operator="arithmetic" k1="0" k2="1" k3="${(a * 1.4).toFixed(3)}" k4="${(-a * 0.7).toFixed(3)}" result="${t('s')}"/>`
+          + `<feComponentTransfer in="${t('s')}" result="${t('m')}"><feFuncA type="linear" slope="14" intercept="-6.6"/></feComponentTransfer>`
+          + `<feComposite in="${cur}" in2="${t('m')}" operator="in" result="${r}"/>`;
+        break;
+      }
+      case 'stipple': {
+        const d = n(p.density);
+        s += `<feTurbulence type="fractalNoise" baseFrequency="${(1 / Math.max(0.02, n(p.scale))).toFixed(3)}" numOctaves="1" seed="${n(p.seed)}" result="${t('n')}"/>`
+          + `<feColorMatrix in="${t('n')}" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  1 0 0 0 0" result="${t('na')}"/>`
+          + `<feComponentTransfer in="${t('na')}" result="${t('m')}"><feFuncA type="linear" slope="24" intercept="${(-24 * (1 - d) + 12 - 12).toFixed(2)}"/></feComponentTransfer>`
+          + `<feComposite in="${cur}" in2="${t('m')}" operator="in" result="${r}"/>`;
+        break;
+      }
       case 'distort':
         s += `<feTurbulence type="turbulence" baseFrequency="${n(p.freq)}" numOctaves="${n(p.octaves)}" seed="${n(p.seed)}" result="${t('t')}"/>`
           + `<feDisplacementMap in="${cur}" in2="${t('t')}" scale="${n(p.scale)}" xChannelSelector="R" yChannelSelector="G" result="${r}"/>`; break;
@@ -134,4 +192,42 @@ export function buildFilter(id: string, fx: Effect[]): string {
     cur = r;
   });
   return `<filter id="${id}" x="-100%" y="-100%" width="300%" height="300%" color-interpolation-filters="sRGB">${s}</filter>`;
+}
+
+// ---------- texture helpers ----------
+const SURFACE: Record<string, { t: 'turbulence' | 'fractalNoise'; f: number[]; o: number; table?: string }> = {
+  paper: { t: 'fractalNoise', f: [0.9, 0.9], o: 3 },
+  canvas: { t: 'fractalNoise', f: [0.9, 0.08], o: 2 },
+  wood: { t: 'turbulence', f: [0.006, 0.12], o: 4, table: '0.2 0.9 0.4 1 0.3 0.85 0.25 0.95' },
+  marble: { t: 'turbulence', f: [0.012, 0.012], o: 5, table: '1 0.55 1 0.75 1 0.4 1' },
+  stone: { t: 'fractalNoise', f: [0.05, 0.05], o: 6 },
+  'brushed metal': { t: 'fractalNoise', f: [0.002, 0.9], o: 2 },
+  clouds: { t: 'fractalNoise', f: [0.012, 0.012], o: 5 },
+  leather: { t: 'turbulence', f: [0.09, 0.09], o: 2, table: '1 0.2 1 0.6 1' },
+  sand: { t: 'fractalNoise', f: [1.6, 1.6], o: 1 },
+};
+const tileCache = new Map<string, string>();
+/** Seamless pattern tile as a data URL (black shapes on transparent). */
+export function patternTile(kind: string, s: number, t: number): string {
+  const key = `${kind}|${s}|${t}`;
+  const hit = tileCache.get(key); if (hit) return hit;
+  const w = Math.max(0.2, s * t), h = s / 2;
+  let b = '';
+  switch (kind) {
+    case 'dots': b = `<circle cx="${h}" cy="${h}" r="${(s * t) / 1.6}"/>`; break;
+    case 'lines': b = `<rect width="${s}" height="${w}"/>`; break;
+    case 'diagonal': b = `<path d="M${-h} ${h}L${h} ${-h}M0 ${s}L${s} 0M${h} ${s + h}L${s + h} ${h}" stroke="#000" stroke-width="${w * 0.75}"/>`; break;
+    case 'crosshatch': b = `<path d="M${-h} ${h}L${h} ${-h}M0 ${s}L${s} 0M${h} ${s + h}L${s + h} ${h}M${-h} ${h}L${h} ${s + h}M0 0L${s} ${s}M${h} ${-h}L${s + h} ${h}" stroke="#000" stroke-width="${w * 0.6}"/>`; break;
+    case 'grid': b = `<rect width="${s}" height="${w / 2}"/><rect width="${w / 2}" height="${s}"/>`; break;
+    case 'checker': b = `<rect width="${h}" height="${h}"/><rect x="${h}" y="${h}" width="${h}" height="${h}"/>`; break;
+    case 'waves': b = `<path d="M0 ${h}C${s / 4} ${h - s / 4} ${s / 4} ${h - s / 4} ${h} ${h}S${(s * 3) / 4} ${h + s / 4} ${s} ${h}" fill="none" stroke="#000" stroke-width="${w * 0.6}"/>`; break;
+    case 'scales': b = `<path d="M0 ${s}A${h} ${h} 0 0 1 ${s} ${s}M${-h} ${h}A${h} ${h} 0 0 1 ${h} ${h}A${h} ${h} 0 0 1 ${s + h} ${h}" fill="none" stroke="#000" stroke-width="${w * 0.5}"/>`; break;
+    case 'bricks': b = `<rect width="${s}" height="${w / 3}"/><rect y="${h}" width="${s}" height="${w / 3}"/><rect width="${w / 3}" height="${h}"/><rect x="${h}" y="${h}" width="${w / 3}" height="${h}"/>`; break;
+    case 'triangles': b = `<path d="M0 ${s}L${h} ${s - s * t}L${s} ${s}Z"/>`; break;
+    default: b = `<circle cx="${h}" cy="${h}" r="${w / 2}"/>`;
+  }
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${s}" height="${s}" viewBox="0 0 ${s} ${s}" overflow="hidden">${b}</svg>`;
+  const url = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+  tileCache.set(key, url);
+  return url;
 }
