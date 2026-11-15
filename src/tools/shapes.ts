@@ -1,0 +1,382 @@
+import { registerTool, PEvt, Tool } from './tool';
+import { store } from '../store';
+import { I } from '../ui/icons';
+import { hitTest, lastPointer, requestOverlay, zoomAt, zoomToRect } from '../canvas';
+import { label, fmt, sp, setCursor, rectScreen } from './helpers';
+import { Pt, P, snapAngle, ptsBounds, inv, ap, mul } from '../geom';
+import { newPath, PathItem, ShapeMeta, PNode, SubPath, NONE, Paint, solid, Item } from '../model';
+import { snapPoint, guidesSvg, clearGuides } from '../snap';
+import { toPaper, fromPaper, paper, itemSub } from '../geom';
+import { normHex, toHex, parseColor } from '../color';
+
+const container = () => store.scopeContainer();
+function parentInv() { return store.scope ? inv(store.worldMatrix(store.scope)) : null; }
+function place(it: PathItem) {
+  const pi = parentInv();
+  if (pi) it.m = mul(pi, it.m);
+  container().push(it);
+}
+
+// ---------- rectangle / ellipse / polygon / star ----------
+function shapeTool(id: 'rect' | 'ellipse' | 'polygon' | 'star', lbl: string, key: string, icon: string): Tool {
+  let start: Pt | null = null, cur: Pt | null = null, alt = false, shift = false;
+  const build = (): PathItem | null => {
+    if (!start || !cur) return null;
+    let x0 = start.x, y0 = start.y, x1 = cur.x, y1 = cur.y;
+    let w = x1 - x0, h = y1 - y0;
+    if (shift) { const m = Math.max(Math.abs(w), Math.abs(h)); w = Math.sign(w || 1) * m; h = Math.sign(h || 1) * m; }
+    if (alt) { x0 = start.x - w; y0 = start.y - h; w *= 2; h *= 2; }
+    const x = Math.min(x0, x0 + w), y = Math.min(y0, y0 + h);
+    w = Math.abs(w); h = Math.abs(h);
+    if (w < 0.5 && h < 0.5) return null;
+    let shape: ShapeMeta, m: [number, number, number, number, number, number];
+    const o = store.opts;
+    if (id === 'rect') { const r = Math.min(o.rectRadius, w / 2, h / 2); shape = { k: 'rect', w, h, r: [r, r, r, r] }; m = [1, 0, 0, 1, x, y]; }
+    else if (id === 'ellipse') { shape = { k: 'ellipse', w, h }; m = [1, 0, 0, 1, x, y]; }
+    else {
+      const r = Math.min(w, h) / 2 || 1;
+      shape = id === 'polygon' ? { k: 'polygon', r, n: o.polySides, cr: 0 } : { k: 'star', r, ir: r * o.starInner, n: o.starPoints, cr: 0 };
+      // non-uniform drag stretches the radial shape
+      m = [w / 2 / r, 0, 0, h / 2 / r, x + w / 2, y + h / 2];
+    }
+    const it = newPath([], store.defaultFill(), store.defaultStroke(), store.strokeWidth, lbl);
+    it.shape = shape; it.m = m; it.join = 'round';
+    if (store.fill.t === 'none' && store.strokeWidth === 0) it.stroke = solid('#000000ff');
+    return it;
+  };
+  const t: Tool = {
+    id, label: lbl, key, icon, cursor: 'crosshair',
+    hint: 'Drag to draw · Shift: equal sides · Alt: from centre · Ctrl: disable snapping',
+    down(e) { start = snapPoint(e, [], e.ctrl); cur = start; alt = e.alt; shift = e.shift; },
+    move(e) { cur = snapPoint(e, [], e.ctrl); alt = e.alt; shift = e.shift; },
+    up() {
+      const it = build(); start = cur = null; clearGuides();
+      if (!it) return;
+      // radial shapes keep live params only when drawn uniformly
+      if (it.shape && (it.shape.k === 'polygon' || it.shape.k === 'star') && Math.abs(it.m[0] - it.m[3]) < 1e-6) { const s = it.m[0]; it.shape.r *= s; if (it.shape.k === 'star') it.shape.ir *= s; it.m = [1, 0, 0, 1, it.m[4], it.m[5]]; }
+      place(it);
+      store.selection = [it.id];
+      store.commit('Draw ' + lbl.toLowerCase());
+      store.emit('selection');
+    },
+    overlay() {
+      let s = guidesSvg();
+      const it = build();
+      if (it && start && cur) {
+        const sub = itemSub(it);
+        const W = it.m;
+        const d = sub.map(sb => {
+          const pts = sb.pts.map(p => { const q = sp(ap(W, p.x, p.y)); return q; });
+          return sb.pts.map((p, i) => {
+            const q = pts[i];
+            if (i === 0) return `M${q.x} ${q.y}`;
+            const a = sb.pts[i - 1];
+            const c1 = sp(ap(W, a.x + a.ox, a.y + a.oy)), c2 = sp(ap(W, p.x + p.ix, p.y + p.iy));
+            return `C${c1.x} ${c1.y} ${c2.x} ${c2.y} ${q.x} ${q.y}`;
+          }).join('') + (() => { const a = sb.pts[sb.pts.length - 1], b = sb.pts[0]; const c1 = sp(ap(W, a.x + a.ox, a.y + a.oy)), c2 = sp(ap(W, b.x + b.ix, b.y + b.iy)), q = pts[0]; return `C${c1.x} ${c1.y} ${c2.x} ${c2.y} ${q.x} ${q.y}Z`; })();
+        }).join('');
+        s += `<path d="${d}" class="ov-preview"/>`;
+        const b = ptsBounds([start, cur]);
+        const sc = sp({ x: cur.x, y: cur.y });
+        s += label(sc.x, sc.y + 16, `${fmt(Math.abs(b.w) * (alt ? 2 : 1))} × ${fmt(Math.abs(b.h) * (alt ? 2 : 1))}`);
+      }
+      return s;
+    },
+  };
+  return t;
+}
+registerTool(shapeTool('rect', 'Rectangle', 'r', I.rect));
+registerTool(shapeTool('ellipse', 'Ellipse', 'o', I.ellipse));
+registerTool(shapeTool('polygon', 'Polygon', 'y', I.polygon));
+registerTool(shapeTool('star', 'Star', 's', I.star));
+
+// ---------- line ----------
+let lStart: Pt | null = null, lCur: Pt | null = null;
+function arrowHead(tip: Pt, from: Pt, size: number): SubPath {
+  const a = Math.atan2(tip.y - from.y, tip.x - from.x), sp1 = 0.5;
+  return { closed: false, pts: [P(tip.x - Math.cos(a - sp1) * size, tip.y - Math.sin(a - sp1) * size), P(tip.x, tip.y), P(tip.x - Math.cos(a + sp1) * size, tip.y - Math.sin(a + sp1) * size)] };
+}
+registerTool({
+  id: 'line', label: 'Line', key: 'l', icon: I.line, cursor: 'crosshair',
+  hint: 'Drag to draw a line · Shift snaps to 15° · Arrowheads in the mode bar',
+  down(e) { lStart = snapPoint(e, [], e.ctrl); lCur = lStart; },
+  move(e) { lCur = e.shift && lStart ? snapAngle(lStart, e) : snapPoint(e, [], e.ctrl); },
+  up() {
+    if (!lStart || !lCur || Math.hypot(lCur.x - lStart.x, lCur.y - lStart.y) < 0.5) { lStart = lCur = null; return; }
+    const sw = store.strokeWidth || 4;
+    const sub: SubPath[] = [{ closed: false, pts: [P(lStart.x, lStart.y), P(lCur.x, lCur.y)] }];
+    if (store.opts.lineArrowEnd) sub.push(arrowHead(lCur, lStart, sw * 3 + 6));
+    if (store.opts.lineArrowStart) sub.push(arrowHead(lStart, lCur, sw * 3 + 6));
+    const stroke: Paint = store.stroke.t === 'none' ? (store.fill.t === 'none' ? solid('#000000ff') : JSON.parse(JSON.stringify(store.fill))) : store.defaultStroke();
+    const it = newPath(sub, NONE, stroke.t === 'none' ? solid('#000000ff') : stroke, sw, 'Line');
+    const pi = parentInv(); if (pi) it.sub = it.sub.map(s => ({ ...s, pts: s.pts.map(p => { const q = ap(pi, p.x, p.y); return { ...p, x: q.x, y: q.y }; }) }));
+    container().push(it);
+    lStart = lCur = null; clearGuides();
+    store.selection = [it.id];
+    store.commit('Draw line'); store.emit('selection');
+  },
+  overlay() {
+    let s = guidesSvg();
+    if (lStart && lCur) {
+      const a = sp(lStart), b = sp(lCur);
+      s += `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" class="ov-preview" style="stroke-width:${Math.max(1, (store.strokeWidth || 4) * store.view.zoom)}"/>`;
+      const deg = Math.round((Math.atan2(-(lCur.y - lStart.y), lCur.x - lStart.x) * 180) / Math.PI);
+      s += label(b.x, b.y + 16, `${fmt(Math.hypot(lCur.x - lStart.x, lCur.y - lStart.y))} px · ${deg}°`);
+    }
+    return s;
+  },
+});
+
+// ---------- pen ----------
+let penPath: { pts: PNode[]; id: string | null } | null = null;
+let penDrag: { idx: number; start: Pt; alt: boolean } | null = null;
+let penHover: Pt | null = null;
+function penFinish(close: boolean) {
+  if (!penPath) return;
+  const pts = penPath.pts;
+  penPath = null; penDrag = null;
+  if (pts.length < 2) { store.live(); return; }
+  const it = newPath([{ closed: close, pts }], close ? store.defaultFill() : NONE, store.defaultStroke(), store.strokeWidth || 2, 'Path');
+  if (it.stroke.t === 'none' && !close) { it.stroke = solid('#000000ff'); it.sw = 2; }
+  const pi = parentInv();
+  if (pi) it.sub = it.sub.map(s => ({ ...s, pts: s.pts.map(p => { const q = ap(pi, p.x, p.y); const hi = { x: pi[0] * p.ix + pi[2] * p.iy, y: pi[1] * p.ix + pi[3] * p.iy }, ho = { x: pi[0] * p.ox + pi[2] * p.oy, y: pi[1] * p.ox + pi[3] * p.oy }; return { ...p, x: q.x, y: q.y, ix: hi.x, iy: hi.y, ox: ho.x, oy: ho.y }; }) }));
+  container().push(it);
+  store.selection = [it.id];
+  store.commit('Pen path'); store.emit('selection');
+}
+registerTool({
+  id: 'pen', label: 'Pen', key: 'p', icon: I.pen, cursor: 'crosshair',
+  hint: 'Click for corners, drag for curves · Click the first point to close · Enter/Esc finishes · Alt+drag breaks the handle · Shift snaps to 45°',
+  down(e) {
+    let p: Pt = snapPoint(e, [], e.ctrl);
+    if (!penPath) penPath = { pts: [], id: null };
+    const pts = penPath.pts;
+    if (pts.length && e.shift) p = snapAngle(pts[pts.length - 1], p, Math.PI / 4);
+    if (pts.length > 1) {
+      const f = sp(pts[0]);
+      if (Math.hypot(f.x - e.sx, f.y - e.sy) < 8) { penDrag = { idx: 0, start: pts[0], alt: e.alt }; closing = true; return; }
+    }
+    pts.push(P(p.x, p.y, 0, 0, 0, 0, 'corner'));
+    penDrag = { idx: pts.length - 1, start: p, alt: e.alt };
+  },
+  move(e) {
+    if (!penPath || !penDrag) return;
+    const n = penPath.pts[penDrag.idx];
+    const dx = e.x - penDrag.start.x, dy = e.y - penDrag.start.y;
+    if (Math.hypot(dx, dy) * store.view.zoom < 2) return;
+    n.ox = dx; n.oy = dy;
+    if (!e.alt) { n.ix = -dx; n.iy = -dy; n.k = 'sym'; }
+    else n.k = 'corner';
+    if (closing) { n.ix = -dx; n.iy = -dy; if (!e.alt) { n.ox = dx; n.oy = dy; } else { n.ox = n.ox; } }
+  },
+  up() {
+    penDrag = null;
+    if (closing) { closing = false; penFinish(true); }
+  },
+  hover(e) { penHover = e; requestOverlay(); },
+  keydown(e) {
+    if (!penPath) return false;
+    if (e.key === 'Enter' || e.key === 'Escape') { penFinish(false); return true; }
+    if (e.key === 'Backspace' || e.key === 'Delete') { penPath.pts.pop(); if (!penPath.pts.length) penPath = null; requestOverlay(); return true; }
+    return false;
+  },
+  deactivate() { penFinish(false); },
+  overlay() {
+    let s = guidesSvg();
+    if (!penPath || !penPath.pts.length) return s;
+    const pts = penPath.pts;
+    let d = '';
+    pts.forEach((p, i) => {
+      const q = sp(p);
+      if (i === 0) d += `M${q.x} ${q.y}`;
+      else { const a = pts[i - 1]; const c1 = sp({ x: a.x + a.ox, y: a.y + a.oy }), c2 = sp({ x: p.x + p.ix, y: p.y + p.iy }); d += `C${c1.x} ${c1.y} ${c2.x} ${c2.y} ${q.x} ${q.y}`; }
+    });
+    s += `<path d="${d}" class="ov-preview"/>`;
+    if (penHover && !penDrag) {
+      const a = pts[pts.length - 1]; const q = sp(a), h = sp(penHover), c1 = sp({ x: a.x + a.ox, y: a.y + a.oy });
+      s += `<path d="M${q.x} ${q.y}C${c1.x} ${c1.y} ${h.x} ${h.y} ${h.x} ${h.y}" class="ov-rubber"/>`;
+    }
+    pts.forEach((p, i) => {
+      const q = sp(p);
+      if (i === pts.length - 1 && (p.ox || p.oy)) {
+        const a = sp({ x: p.x + p.ix, y: p.y + p.iy }), b = sp({ x: p.x + p.ox, y: p.y + p.oy });
+        s += `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" class="ov-hline"/><circle cx="${a.x}" cy="${a.y}" r="3.5" class="ov-hdot"/><circle cx="${b.x}" cy="${b.y}" r="3.5" class="ov-hdot"/>`;
+      }
+      s += `<rect x="${q.x - 4}" y="${q.y - 4}" width="8" height="8" class="ov-node${i === 0 ? ' first' : ''}"/>`;
+    });
+    return s;
+  },
+});
+let closing = false;
+
+// ---------- fill ----------
+let fillHover: string | null = null;
+function applyPaint(it: Item, which: 'fill' | 'stroke', p: Paint) {
+  if (it.type === 'group') { it.children.forEach(c => applyPaint(c, which, p)); return; }
+  if (it.type === 'image') return;
+  if (which === 'stroke' && !it.sw) it.sw = store.strokeWidth || 2;
+  (it as PathItem)[which] = JSON.parse(JSON.stringify(p));
+}
+/** Builds the enclosed region under a point from all overlapping closed shapes. */
+function regionAt(pt: Pt): paper.PathItem | null {
+  const ppt = new paper.Point(pt.x, pt.y);
+  let region: paper.PathItem | null = null;
+  const all = container().filter(i => i.type === 'path' && i.visible) as PathItem[];
+  const geoms = all.map(it => toPaper(itemSub(it), store.worldMatrix(it.id), it.rule));
+  for (const g of geoms) {
+    if (!(g as any).closed && !(g instanceof paper.CompoundPath)) continue;
+    if (g.contains(ppt)) region = region ? region.intersect(g) : g;
+  }
+  if (!region) return null;
+  for (const g of geoms) if (!g.contains(ppt) && g.bounds.intersects(region.bounds)) region = region.subtract(g);
+  return region;
+}
+registerTool({
+  id: 'fill', label: 'Fill', key: 'f', icon: I.fill, cursor: 'crosshair',
+  hint: 'Click a shape to fill it · Shift+click sets the outline · Alt+click fills the enclosed region formed by overlapping shapes as a new shape',
+  down(e) {
+    const paintP = store.fill;
+    if (e.alt || store.opts.fillRegion) {
+      const g = regionAt(e);
+      if (!g) return;
+      const pi = parentInv(); if (pi) g.transform(new paper.Matrix(pi));
+      const it = newPath(fromPaper(g), JSON.parse(JSON.stringify(paintP)), NONE, 0, 'Region');
+      container().push(it);
+      store.commit('Fill region');
+      return;
+    }
+    const id = hitTest(e.sx, e.sy, { deep: true });
+    if (!id) {
+      if (e.x >= 0 && e.y >= 0 && e.x <= store.page.w && e.y <= store.page.h && e.ctrl) { store.page.bg = paintP.t === 'solid' ? paintP.c : null; store.commit('Background'); }
+      return;
+    }
+    const it = store.get(id)!;
+    const which = e.shift || store.opts.fillMode === 'stroke' ? 'stroke' : 'fill';
+    applyPaint(it, which, which === 'stroke' ? (store.stroke.t === 'none' ? paintP : store.stroke) : paintP);
+    store.commit(which === 'fill' ? 'Fill' : 'Outline color');
+  },
+  hover(e) { const id = hitTest(e.sx, e.sy, { deep: true }); if (id !== fillHover) { fillHover = id; requestOverlay(); } },
+  overlay() {
+    if (!fillHover) return '';
+    const b = store.bounds(fillHover); if (!b) return '';
+    const r = rectScreen(b);
+    return `<rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" class="ov-hover"/>`;
+  },
+});
+
+// ---------- gradient ----------
+let gDrag: { id: string; start: Pt; cur: Pt; which: 'new' | 'p1' | 'p2' } | null = null;
+function localBoxWorld(id: string) {
+  const lb = store.localBox(id); if (!lb) return null;
+  return { lb, W: store.worldMatrix(id) };
+}
+function toUnit(id: string, p: Pt) {
+  const o = localBoxWorld(id); if (!o) return { x: 0, y: 0 };
+  const l = ap(inv(o.W), p.x, p.y);
+  return { x: (l.x - o.lb.x) / (o.lb.w || 1), y: (l.y - o.lb.y) / (o.lb.h || 1) };
+}
+function fromUnit(id: string, u: Pt) {
+  const o = localBoxWorld(id); if (!o) return { x: 0, y: 0 };
+  return ap(o.W, o.lb.x + u.x * o.lb.w, o.lb.y + u.y * o.lb.h);
+}
+function gradTarget(): PathItem | null { const s = store.selected()[0]; return s && (s.type === 'path' || s.type === 'text') ? s as PathItem : null; }
+registerTool({
+  id: 'gradient', label: 'Gradient', key: 'g', icon: I.gradient, cursor: 'crosshair',
+  hint: 'Drag across a shape to set the gradient direction · Drag the end dots to adjust · Shift snaps the angle · Alt: radial',
+  down(e) {
+    const t = gradTarget();
+    if (t && (t.fill.t === 'linear' || t.fill.t === 'radial')) {
+      const f = t.fill;
+      const p1 = sp(fromUnit(t.id, { x: f.x1, y: f.y1 })), p2 = sp(fromUnit(t.id, { x: f.x2, y: f.y2 }));
+      if (Math.hypot(p1.x - e.sx, p1.y - e.sy) < 8) { gDrag = { id: t.id, start: e, cur: e, which: 'p1' }; return; }
+      if (Math.hypot(p2.x - e.sx, p2.y - e.sy) < 8) { gDrag = { id: t.id, start: e, cur: e, which: 'p2' }; return; }
+    }
+    const id = hitTest(e.sx, e.sy, { deep: true }) || t?.id || null;
+    if (!id) return;
+    const it = store.get(id); if (!it || it.type === 'group' || it.type === 'image') return;
+    if (!store.selection.includes(id)) store.select([id]);
+    gDrag = { id, start: e, cur: e, which: 'new' };
+  },
+  move(e) {
+    if (!gDrag) return;
+    gDrag.cur = e.shift ? snapAngle(gDrag.which === 'p2' || gDrag.which === 'new' ? (gDrag.which === 'new' ? gDrag.start : fromUnit(gDrag.id, { x: (store.get(gDrag.id) as any).fill.x1, y: (store.get(gDrag.id) as any).fill.y1 })) : e, e) : e;
+    const it = store.get(gDrag.id) as PathItem;
+    const u = toUnit(gDrag.id, gDrag.cur);
+    if (gDrag.which === 'new') {
+      const s = toUnit(gDrag.id, gDrag.start);
+      const base = it.fill;
+      const stops = base.t === 'linear' || base.t === 'radial' ? base.stops
+        : [{ o: 0, c: normHex(base.t === 'solid' ? base.c : '#000000ff') }, { o: 1, c: (() => { const c = parseColor(base.t === 'solid' ? base.c : '#000000ff'); return toHex({ ...c, a: 0 }); })() }];
+      const type = e.alt ? 'radial' : store.opts.gradientType;
+      it.fill = { t: type, stops, x1: s.x, y1: s.y, x2: u.x, y2: u.y };
+    } else if (it.fill.t === 'linear' || it.fill.t === 'radial') {
+      if (gDrag.which === 'p1') { it.fill.x1 = u.x; it.fill.y1 = u.y; } else { it.fill.x2 = u.x; it.fill.y2 = u.y; }
+    }
+    store.live();
+  },
+  up() { if (gDrag) { gDrag = null; store.commit('Gradient'); store.emit('selection'); } },
+  overlay() {
+    const t = gradTarget(); if (!t || (t.fill.t !== 'linear' && t.fill.t !== 'radial')) return '';
+    const f = t.fill;
+    const a = sp(fromUnit(t.id, { x: f.x1, y: f.y1 })), b = sp(fromUnit(t.id, { x: f.x2, y: f.y2 }));
+    let s = `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" class="ov-gline"/>`;
+    f.stops.forEach(st => { const x = a.x + (b.x - a.x) * st.o, y = a.y + (b.y - a.y) * st.o; s += `<circle cx="${x}" cy="${y}" r="5" class="ov-gstop" style="fill:${st.c.slice(0, 7)}"/>`; });
+    s += `<circle cx="${a.x}" cy="${a.y}" r="7" class="ov-gend"/><circle cx="${b.x}" cy="${b.y}" r="7" class="ov-gend"/>`;
+    return s;
+  },
+});
+
+// ---------- eyedropper ----------
+export let eyedropperCallback: ((c: string, e: PEvt) => void) | null = null;
+export function pickColorOnce(cb: (c: string) => void) {
+  const prev = store.tool;
+  eyedropperCallback = c => { cb(c); eyedropperCallback = null; store.setTool(prev); };
+  store.setTool('eyedropper');
+}
+registerTool({
+  id: 'eyedropper', label: 'Eyedropper', key: 'i', icon: I.eyedropper, cursor: 'crosshair',
+  hint: 'Click to pick the fill colour of a shape · Shift+click picks its outline · Alt+click applies to the selection',
+  down(e) {
+    const id = hitTest(e.sx, e.sy, { deep: true, includeLocked: true });
+    let c: string | null = null;
+    if (id) {
+      const it = store.get(id)!;
+      if (it.type === 'path' || it.type === 'text') {
+        const p = e.shift ? it.stroke : it.fill;
+        c = p.t === 'solid' ? p.c : p.t === 'none' ? null : p.stops[0].c;
+        if (!eyedropperCallback && !e.alt) {
+          if (e.shift) { store.stroke = JSON.parse(JSON.stringify(it.stroke)); store.strokeWidth = it.sw; }
+          else store.fill = JSON.parse(JSON.stringify(it.fill));
+          store.emit('paint');
+          return;
+        }
+      }
+    } else if (store.page.bg) c = store.page.bg;
+    if (!c) return;
+    if (eyedropperCallback) { eyedropperCallback(c, e); return; }
+    if (e.alt) { store.selected().forEach(it => applyPaint(it, e.shift ? 'stroke' : 'fill', solid(c!))); store.commit('Apply colour'); }
+  },
+});
+
+// ---------- hand / zoom ----------
+registerTool({ id: 'hand', label: 'Hand', key: 'h', icon: I.hand, cursor: 'grab', hint: 'Drag to pan · Hold Space with any tool to pan' });
+let zDrag: { start: Pt; cur: Pt } | null = null;
+registerTool({
+  id: 'zoom', label: 'Zoom', key: 'z', icon: I.zoom, cursor: 'zoom-in',
+  hint: 'Click to zoom in · Alt+click zooms out · Drag a box to zoom to it',
+  down(e) { zDrag = { start: e, cur: e }; },
+  move(e) { if (zDrag) zDrag.cur = e; },
+  up(e) {
+    if (!zDrag) return;
+    const r = ptsBounds([zDrag.start, zDrag.cur]); zDrag = null;
+    if (r.w * store.view.zoom > 6 && r.h * store.view.zoom > 6) zoomToRect(r, 10);
+    else zoomAt(e.alt ? 0.5 : 2, e.sx, e.sy);
+  },
+  hover(e) { setCursor(this as any, e.alt ? 'zoom-out' : 'zoom-in'); },
+  overlay() {
+    if (!zDrag) return '';
+    const r = rectScreen(ptsBounds([zDrag.start, zDrag.cur]));
+    return `<rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" class="ov-marquee"/>`;
+  },
+});
+void lastPointer; void label;

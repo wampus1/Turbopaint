@@ -1,0 +1,143 @@
+import { Doc, Item, Layer, Page, Paint, fontCss, Effect } from './model';
+import { itemSub, matStr, subToD, isIdentity } from './geom';
+import { buildFilter } from './effects';
+import { parseColor } from './color';
+
+export interface RenderOpts { exportMode?: boolean; outline?: boolean; only?: Set<string> | null; hidden?: Set<string> }
+
+const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+class Ctx {
+  defs: string[] = [];
+  constructor(public doc: Doc, public o: RenderOpts) {}
+  paint(p: Paint, id: string): { v: string; op?: number } {
+    if (p.t === 'none') return { v: 'none' };
+    if (p.t === 'solid') { const c = parseColor(p.c); return { v: `rgb(${c.r | 0},${c.g | 0},${c.b | 0})`, op: c.a }; }
+    const stops = [...p.stops].sort((a, b) => a.o - b.o).map(s => {
+      const c = parseColor(s.c);
+      return `<stop offset="${s.o}" stop-color="rgb(${c.r | 0},${c.g | 0},${c.b | 0})" stop-opacity="${c.a.toFixed(3)}"/>`;
+    }).join('');
+    if (p.t === 'linear') this.defs.push(`<linearGradient id="${id}" x1="${p.x1}" y1="${p.y1}" x2="${p.x2}" y2="${p.y2}">${stops}</linearGradient>`);
+    else this.defs.push(`<radialGradient id="${id}" cx="${p.x1}" cy="${p.y1}" r="${Math.hypot(p.x2 - p.x1, p.y2 - p.y1) || 0.5}" fx="${p.x1}" fy="${p.y1}">${stops}</radialGradient>`);
+    return { v: `url(#${id})` };
+  }
+  common(it: { id: string; opacity: number; blend: string; fx: Effect[]; visible: boolean }, extra = ''): string {
+    let a = '';
+    if (this.o.outline) return a;
+    if (it.opacity < 1) a += ` opacity="${it.opacity}"`;
+    if (it.blend && it.blend !== 'normal') a += ` style="mix-blend-mode:${it.blend}${extra}"`;
+    else if (extra) a += ` style="${extra.slice(1)}"`;
+    const f = buildFilter('fx-' + it.id, it.fx);
+    if (f) { this.defs.push(f); a += ` filter="url(#fx-${it.id})"`; }
+    return a;
+  }
+  strokeAttrs(it: { stroke: Paint; sw: number; id: string }, extra?: { cap?: string; join?: string; dash?: number[] }) {
+    if (this.o.outline) return ` fill="none" stroke="var(--outline-view, #888)" stroke-width="1" vector-effect="non-scaling-stroke"`;
+    const s = this.paint(it.stroke, 'gs-' + it.id);
+    if (s.v === 'none' || !it.sw) return ' stroke="none"';
+    let a = ` stroke="${s.v}" stroke-width="${it.sw}"`;
+    if (s.op !== undefined && s.op < 1) a += ` stroke-opacity="${s.op.toFixed(3)}"`;
+    if (extra) {
+      if (extra.cap) a += ` stroke-linecap="${extra.cap}"`;
+      if (extra.join) a += ` stroke-linejoin="${extra.join}"`;
+      if (extra.dash && extra.dash.length) a += ` stroke-dasharray="${extra.dash.join(' ')}"`;
+    }
+    return a;
+  }
+  fillAttrs(it: { fill: Paint; id: string }) {
+    if (this.o.outline) return '';
+    const f = this.paint(it.fill, 'gf-' + it.id);
+    let a = ` fill="${f.v}"`;
+    if (f.op !== undefined && f.op < 1) a += ` fill-opacity="${f.op.toFixed(3)}"`;
+    return a;
+  }
+  item(it: Item): string {
+    if (!it.visible || this.o.hidden?.has(it.id)) return '';
+    const tr = isIdentity(it.m) ? '' : ` transform="${matStr(it.m)}"`;
+    const idA = ` id="el-${it.id}" data-id="${it.id}"`;
+    switch (it.type) {
+      case 'path': {
+        const d = subToD(itemSub(it));
+        return `<path${idA}${tr} d="${d}"${this.fillAttrs(it)}${it.rule === 'evenodd' ? ' fill-rule="evenodd"' : ''}${this.strokeAttrs(it, it)}${this.common(it)}/>`;
+      }
+      case 'text': {
+        const lines = it.text.split('\n');
+        const anchor = it.align === 'start' ? '' : ` text-anchor="${it.align}"`;
+        const tsp = lines.map((l, i) => `<tspan x="0" dy="${i === 0 ? it.size * 0.85 : it.size * it.lh}">${esc(l) || ' '}</tspan>`).join('');
+        const ff = esc(fontCss(it.font));
+        return `<text${idA}${tr} xml:space="preserve" font-family="${ff}" font-size="${it.size}" font-weight="${it.weight}"${it.italic ? ' font-style="italic"' : ''}${it.ls ? ` letter-spacing="${it.ls}"` : ''}${anchor}${this.fillAttrs(it)}${this.strokeAttrs(it, { join: 'round' })} paint-order="stroke"${this.common(it)}>${tsp}</text>`;
+      }
+      case 'image': {
+        const pix = it.pixelated ? ';image-rendering:pixelated' : '';
+        if (this.o.outline) return `<rect${idA}${tr} width="${it.w}" height="${it.h}" fill="none" stroke="#888" vector-effect="non-scaling-stroke"/>`;
+        if (this.o.exportMode) return `<image${idA}${tr} width="${it.w}" height="${it.h}" preserveAspectRatio="none" href="${this.doc.assets[it.asset] || ''}"${this.common(it, pix)}/>`;
+        return `<use${idA}${tr} href="#asset-${it.asset}" width="${it.w}" height="${it.h}"${this.common(it, pix)}/>`;
+      }
+      case 'group':
+        return `<g${idA}${tr}${this.common(it)}>${this.list(it.children)}</g>`;
+    }
+  }
+  /** Renders a list, wrapping runs of clip=true items in an alpha mask of the base below. */
+  list(items: { id: string; clip?: boolean; visible: boolean }[], render: (x: any) => string = x => this.item(x)): string {
+    let out = '', base: { id: string; visible: boolean } | null = null, run = '';
+    const flush = () => {
+      if (!run) return;
+      if (base && !this.o.outline) {
+        const mid = 'mk-' + base.id;
+        this.defs.push(`<mask id="${mid}" maskUnits="userSpaceOnUse" x="-100000" y="-100000" width="200000" height="200000" style="mask-type:alpha" mask-type="alpha"><use href="#el-${base.id}"/></mask>`);
+        out += `<g mask="url(#${mid})" data-clipgroup="1">${run}</g>`;
+        out += this.strokeOverlay(base as any);
+      } else out += run;
+      run = '';
+    };
+    for (const it of items) {
+      if (it.clip && base) { run += render(it); continue; }
+      flush();
+      const s = render(it);
+      out += s;
+      base = s ? it : null;
+    }
+    flush();
+    return out;
+  }
+  /** Re-draws a clip base's outline above its clipped shading so shading never covers the line art. */
+  strokeOverlay(it: Item): string {
+    if (this.o.outline || !it || (it.type !== 'path' && it.type !== 'text') || it.stroke.t === 'none' || !it.sw) return '';
+    const tr = isIdentity(it.m) ? '' : ` transform="${matStr(it.m)}"`;
+    const op = it.opacity < 1 ? ` opacity="${it.opacity}"` : '';
+    if (it.type === 'path') return `<path${tr} d="${subToD(itemSub(it))}" fill="none"${this.strokeAttrs({ ...it, id: it.id + 'o' }, it)}${op} pointer-events="none"/>`;
+    return '';
+  }
+  layer(l: Layer): string {
+    if (!l.visible || this.o.hidden?.has(l.id)) return '';
+    return `<g id="el-${l.id}" data-layer="${l.id}"${this.common({ ...l, visible: true })}>${this.list(l.items)}</g>`;
+  }
+  page(p: Page): string {
+    return this.list(p.layers, l => this.layer(l));
+  }
+}
+
+export function renderPage(doc: Doc, page: Page, o: RenderOpts = {}): { defs: string; body: string } {
+  const c = new Ctx(doc, o);
+  const body = o.only ? c.list(collectOnly(page, o.only)) : c.page(page);
+  return { defs: c.defs.join(''), body };
+}
+export function renderItems(doc: Doc, items: Item[], o: RenderOpts = {}) {
+  const c = new Ctx(doc, o);
+  const body = c.list(items);
+  return { defs: c.defs.join(''), body };
+}
+function collectOnly(page: Page, ids: Set<string>): Item[] {
+  const out: Item[] = [];
+  const visit = (items: Item[]) => items.forEach(it => { if (ids.has(it.id)) out.push(it); else if (it.type === 'group') visit(it.children); });
+  page.layers.forEach(l => l.visible && visit(l.items));
+  return out;
+}
+
+/** A complete standalone SVG document string. */
+export function pageToSVG(doc: Doc, page: Page, opts: { bg?: boolean; only?: Set<string> | null; box?: { x: number; y: number; w: number; h: number } } = {}): string {
+  const { defs, body } = renderPage(doc, page, { exportMode: true, only: opts.only });
+  const b = opts.box || { x: 0, y: 0, w: page.w, h: page.h };
+  const bg = opts.bg !== false && page.bg ? `<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" fill="${page.bg}"/>` : '';
+  return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" width="${b.w}" height="${b.h}" viewBox="${b.x} ${b.y} ${b.w} ${b.h}"><defs>${defs}</defs>${bg}${body}</svg>`;
+}

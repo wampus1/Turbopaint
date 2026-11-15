@@ -1,0 +1,244 @@
+import { store } from './store';
+import { renderPage } from './render';
+import { tools, PEvt } from './tools/tool';
+import { Pt, clamp } from './geom';
+import { Item } from './model';
+
+export const stage = document.createElement('div');
+stage.className = 'stage';
+stage.innerHTML = `
+<svg class="assets-svg" width="0" height="0" aria-hidden="true"><defs id="asset-defs"></defs></svg>
+<svg class="art" id="art">
+  <defs>
+    <pattern id="checker" width="16" height="16" patternUnits="userSpaceOnUse"><rect width="16" height="16" fill="#fff"/><rect width="8" height="8" fill="#e6e6e6"/><rect x="8" y="8" width="8" height="8" fill="#e6e6e6"/></pattern>
+  </defs>
+  <defs id="art-defs"></defs>
+  <g id="viewport">
+    <rect id="artboard-shadow" fill="none"/>
+    <rect id="artboard-bg"/>
+    <g id="content"></g>
+    <path id="outside-dim" fill-rule="evenodd" pointer-events="none"/>
+    <g id="grid" pointer-events="none"></g>
+    <rect id="artboard-border" fill="none" pointer-events="none" vector-effect="non-scaling-stroke"/>
+  </g>
+</svg>
+<svg class="overlay" id="overlay"></svg>
+<textarea class="text-editor" id="text-editor" spellcheck="false"></textarea>`;
+
+const $ = <T extends Element>(sel: string) => stage.querySelector(sel) as T;
+const art = $<SVGSVGElement>('#art');
+const content = $<SVGGElement>('#content');
+const artDefs = $<SVGDefsElement>('#art-defs');
+const assetDefs = $<SVGDefsElement>('#asset-defs');
+const viewport = $<SVGGElement>('#viewport');
+const overlay = $<SVGSVGElement>('#overlay');
+export const textEditor = $<HTMLTextAreaElement>('#text-editor');
+
+let hidden: Set<string> | undefined;
+/** Temporarily hide items from the canvas render (e.g. while editing text). */
+export function setHidden(ids: string[] | null) { hidden = ids ? new Set(ids) : undefined; renderDoc(); }
+
+export function renderDoc() {
+  const p = store.page;
+  const { defs, body } = renderPage(store.doc, p, { outline: store.prefs.outlineView, hidden });
+  artDefs.innerHTML = defs;
+  content.innerHTML = body;
+  const bg = $<SVGRectElement>('#artboard-bg');
+  bg.setAttribute('width', String(p.w)); bg.setAttribute('height', String(p.h));
+  bg.setAttribute('fill', p.bg || 'url(#checker)');
+  const br = $<SVGRectElement>('#artboard-border');
+  br.setAttribute('width', String(p.w)); br.setAttribute('height', String(p.h));
+  const dim = $<SVGPathElement>('#outside-dim');
+  dim.setAttribute('d', store.prefs.dimOutside ? `M-100000 -100000H100000V100000H-100000Z M0 0V${p.h}H${p.w}V0Z` : '');
+  renderGrid();
+  requestOverlay();
+}
+export function renderAssets() {
+  assetDefs.innerHTML = Object.entries(store.doc.assets).map(([id, url]) => `<image id="asset-${id}" href="${url}" width="100%" height="100%" preserveAspectRatio="none"/>`).join('');
+  renderDoc();
+}
+function renderGrid() {
+  const g = $<SVGGElement>('#grid');
+  if (!store.prefs.showGrid) { g.innerHTML = ''; return; }
+  const p = store.page, s = store.prefs.gridSize;
+  let d = '';
+  for (let x = 0; x <= p.w; x += s) d += `M${x} 0V${p.h}`;
+  for (let y = 0; y <= p.h; y += s) d += `M0 ${y}H${p.w}`;
+  g.innerHTML = `<path d="${d}" stroke="rgba(0,120,255,0.25)" stroke-width="1" vector-effect="non-scaling-stroke" fill="none"/>`;
+}
+function applyView() {
+  const v = store.view;
+  viewport.setAttribute('transform', `translate(${v.x} ${v.y}) scale(${v.zoom})`);
+  requestOverlay();
+}
+
+// ---------- overlay ----------
+let overlayQueued = false;
+export const overlayExtras: (() => string)[] = [];
+export function requestOverlay() {
+  if (overlayQueued) return;
+  overlayQueued = true;
+  requestAnimationFrame(() => {
+    overlayQueued = false;
+    const t = tools[activeToolId()];
+    overlay.innerHTML = (t?.overlay?.() || '') + overlayExtras.map(f => f()).join('');
+  });
+}
+export function activeToolId() { return spaceDown && !textEditing() ? 'hand' : store.tool; }
+const textEditing = () => document.activeElement === textEditor;
+
+// ---------- view helpers ----------
+export function fit(pad = 40) {
+  const r = stage.getBoundingClientRect();
+  const p = store.page;
+  if (!r.width) return;
+  const z = Math.min((r.width - pad * 2) / p.w, (r.height - pad * 2) / p.h);
+  const zoom = clamp(z, 0.05, 64);
+  store.setView({ zoom, x: (r.width - p.w * zoom) / 2, y: (r.height - p.h * zoom) / 2 });
+}
+export function zoomAt(factor: number, sx?: number, sy?: number) {
+  const r = stage.getBoundingClientRect();
+  sx ??= r.width / 2; sy ??= r.height / 2;
+  const v = store.view;
+  const nz = clamp(v.zoom * factor, 0.02, 256);
+  const k = nz / v.zoom;
+  store.setView({ zoom: nz, x: sx - (sx - v.x) * k, y: sy - (sy - v.y) * k });
+}
+export function zoomTo(z: number) { zoomAt(z / store.view.zoom); }
+export function zoomToRect(b: { x: number; y: number; w: number; h: number }, pad = 60) {
+  const r = stage.getBoundingClientRect();
+  const zoom = clamp(Math.min((r.width - pad * 2) / Math.max(b.w, 1), (r.height - pad * 2) / Math.max(b.h, 1)), 0.02, 64);
+  store.setView({ zoom, x: r.width / 2 - (b.x + b.w / 2) * zoom, y: r.height / 2 - (b.y + b.h / 2) * zoom });
+}
+
+// ---------- hit testing ----------
+/** Returns the id of the topmost item at a screen point, resolved to the current scope. */
+export function hitTest(sx: number, sy: number, opts: { deep?: boolean; includeLocked?: boolean } = {}): string | null {
+  const r = stage.getBoundingClientRect();
+  const els = document.elementsFromPoint(r.left + sx, r.top + sy);
+  for (const el of els) {
+    if (!content.contains(el)) continue;
+    const idEl = el.closest('[data-id]');
+    if (!idEl) continue;
+    const id = idEl.getAttribute('data-id')!;
+    const resolved = opts.deep ? id : resolveToScope(id);
+    if (!resolved) continue;
+    const f = store.find(resolved);
+    if (!f) continue;
+    if (!opts.includeLocked && (f.item.locked || f.layer.locked || isAncestorLocked(f.path))) continue;
+    return resolved;
+  }
+  return null;
+}
+const isAncestorLocked = (path: Item[]) => path.some(g => g.locked);
+export function resolveToScope(id: string): string | null {
+  const f = store.find(id); if (!f) return null;
+  if (store.scope) {
+    const idx = f.path.findIndex(g => g.id === store.scope);
+    if (idx < 0) return null;
+    return idx + 1 < f.path.length ? f.path[idx + 1].id : id;
+  }
+  return f.path.length ? f.path[0].id : id;
+}
+
+// ---------- pointer handling ----------
+let spaceDown = false;
+let pressed: { tool: string; pan?: { x: number; y: number; vx: number; vy: number } } | null = null;
+export let lastPointer: PEvt | null = null;
+
+function mkEvt(e: PointerEvent | MouseEvent): PEvt {
+  const r = stage.getBoundingClientRect();
+  const sx = e.clientX - r.left, sy = e.clientY - r.top;
+  const w = store.screenToWorld({ x: sx, y: sy });
+  const pe = e as PointerEvent;
+  let pressure = pe.pressure ?? 0.5;
+  if (pe.pointerType !== 'pen') pressure = 0.5;
+  return { x: w.x, y: w.y, sx, sy, shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey || e.metaKey, pressure, button: e.button, pointerType: pe.pointerType || 'mouse', e };
+}
+export function cursorUpdate() {
+  const t = tools[activeToolId()];
+  stage.style.cursor = pressed?.pan ? 'grabbing' : (t?.cursor || 'default');
+}
+
+stage.addEventListener('pointerdown', e => {
+  if (e.target === textEditor) return;
+  if (textEditing()) { textEditor.blur(); }
+  (document.activeElement as HTMLElement | null)?.blur?.();
+  stage.setPointerCapture(e.pointerId);
+  const ev = mkEvt(e);
+  lastPointer = ev;
+  if (e.button === 1 || activeToolId() === 'hand' || (e.button === 0 && spaceDown)) {
+    pressed = { tool: 'hand', pan: { x: e.clientX, y: e.clientY, vx: store.view.x, vy: store.view.y } };
+    cursorUpdate();
+    return;
+  }
+  if (e.button === 2) return; // context menu handled separately
+  pressed = { tool: activeToolId() };
+  tools[pressed.tool]?.down?.(ev);
+  requestOverlay();
+});
+stage.addEventListener('pointermove', e => {
+  const ev = mkEvt(e);
+  lastPointer = ev;
+  posListeners.forEach(f => f(ev));
+  if (pressed?.pan) {
+    store.setView({ x: pressed.pan.vx + e.clientX - pressed.pan.x, y: pressed.pan.vy + e.clientY - pressed.pan.y });
+    return;
+  }
+  const t = tools[pressed ? pressed.tool : activeToolId()];
+  if (pressed) {
+    const evs = (e as any).getCoalescedEvents?.() as PointerEvent[] | undefined;
+    if (evs && evs.length > 1 && (pressed.tool === 'brush' || pressed.tool === 'eraser' || pressed.tool === 'shade')) evs.forEach(c => t?.move?.(mkEvt(c)));
+    else t?.move?.(ev);
+  } else t?.hover?.(ev);
+  requestOverlay();
+});
+const endPointer = (e: PointerEvent) => {
+  if (!pressed) return;
+  const p = pressed; pressed = null;
+  if (!p.pan) tools[p.tool]?.up?.(mkEvt(e));
+  cursorUpdate();
+  requestOverlay();
+};
+stage.addEventListener('pointerup', endPointer);
+stage.addEventListener('pointercancel', endPointer);
+stage.addEventListener('dblclick', e => { tools[activeToolId()]?.dblclick?.(mkEvt(e)); requestOverlay(); });
+stage.addEventListener('pointerleave', () => { if (!pressed) { lastPointer = null; requestOverlay(); } });
+stage.addEventListener('wheel', e => {
+  e.preventDefault();
+  const r = stage.getBoundingClientRect();
+  if (e.ctrlKey || e.metaKey || e.altKey) {
+    const f = Math.exp(-e.deltaY * (e.ctrlKey && !e.metaKey && Math.abs(e.deltaY) < 30 ? 0.02 : 0.0025));
+    zoomAt(f, e.clientX - r.left, e.clientY - r.top);
+  } else if (e.shiftKey) store.setView({ x: store.view.x - (e.deltaY || e.deltaX) });
+  else store.setView({ x: store.view.x - e.deltaX, y: store.view.y - e.deltaY });
+}, { passive: false });
+
+export const posListeners: ((e: PEvt) => void)[] = [];
+export const isPressed = () => !!pressed;
+
+window.addEventListener('keydown', e => {
+  if (e.code === 'Space' && !isTyping(e)) {
+    if (!spaceDown) { spaceDown = true; cursorUpdate(); requestOverlay(); }
+    e.preventDefault();
+  }
+});
+window.addEventListener('keyup', e => {
+  if (e.code === 'Space') { spaceDown = false; cursorUpdate(); requestOverlay(); }
+});
+export function isTyping(e: Event) {
+  const t = e.target as HTMLElement;
+  return t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
+}
+
+store.on(w => {
+  if (w === 'doc') renderDoc();
+  else if (w === 'view') applyView();
+  else if (w === 'selection' || w === 'tool') { requestOverlay(); cursorUpdate(); }
+  else if (w === 'assets') renderAssets();
+  else if (w === 'fit') fit();
+});
+new ResizeObserver(() => requestOverlay()).observe(stage);
+
+export function screenPt(p: Pt) { return store.worldToScreen(p); }
+export { art, content, overlay };

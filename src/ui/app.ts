@@ -1,0 +1,442 @@
+import { h, iconBtn, menu, MenuItem, numInput, slider, select, segmented, checkbox, popover, closePopover } from './dom';
+import { store } from '../store';
+import { I } from './icons';
+import { tools } from '../tools/tool';
+import { stage, fit, zoomAt, zoomTo, posListeners, hitTest, isPressed, cursorUpdate, requestOverlay, renderDoc } from '../canvas';
+import { commands, run, shortcutFor, keysFor, keyLabel, eventKey, cmdMap, rebuildKeyIndex, applyPaintsToSelection, registerToolCommands } from '../commands';
+import { paintButton, propsEl, layersEl, historyEl, renderProps, renderLayers, renderHistory } from './panels';
+import { modal } from './dialogs';
+import { pageToSVG } from '../render';
+import { EFFECTS } from '../effects';
+import { FONTS } from '../model';
+import * as ops from '../ops';
+import * as io from '../io';
+import { finishText } from '../tools/text';
+import { setNodeType, deleteSelectedNodes } from '../tools/direct';
+
+// Tool palette order mirrors the Scratch / TurboWarp paint editor, followed by the extra tools.
+const TOOL_ORDER = ['select', 'direct', 'brush', 'eraser', 'fill', 'text', 'line', 'ellipse', 'rect', 'polygon', 'star', 'pen', 'shade', 'gradient', 'knife', 'eyedropper', 'hand', 'zoom'];
+
+export function buildApp(root: HTMLElement) {
+  registerToolCommands();
+  rebuildKeyIndex();
+  const app = h('div', { id: 'app' });
+  const applyTheme = () => { document.documentElement.className = `theme-${store.prefs.theme} accent-${store.prefs.accent}`; document.documentElement.style.colorScheme = store.prefs.theme; };
+  applyTheme();
+
+  // ---------------- menu bar ----------------
+  const menus: Record<string, () => MenuItem[]> = {
+    File: () => [c('file.new'), c('file.open'), c('file.save'), sep(), c('file.import'), sep(), c('file.export'),
+      { label: 'Quick export PNG', sub: [c('file.export1k'), c('file.export2k'), c('file.export3k'), c('file.export4k')] }, c('file.exportSvg'), c('file.copyPng'), sep(), c('page.size'), c('page.new'), c('page.duplicate'), c('page.delete')],
+    Edit: () => [c('edit.undo'), c('edit.redo'), sep(), c('edit.cut'), c('edit.copy'), c('edit.paste'), c('edit.pasteInPlace'), c('edit.duplicate'), c('edit.delete'), sep(), c('edit.selectAll'), c('edit.deselect'), c('edit.invert'), c('edit.sameFill'), c('edit.sameStroke'), sep(), c('fx.copy'), c('fx.paste')],
+    Object: () => [c('obj.group'), c('obj.ungroup'), sep(), { label: 'Arrange', sub: [c('obj.front'), c('obj.forward'), c('obj.backward'), c('obj.back')] },
+      { label: 'Align', sub: ['left', 'hcenter', 'right', 'top', 'vcenter', 'bottom'].map(k => c('align.' + k)).concat([sep(), c('align.distH'), c('align.distV'), c('align.center')]) },
+      { label: 'Transform', sub: [c('obj.flipH'), c('obj.flipV'), c('obj.rotCW'), c('obj.rotCCW'), c('obj.bake')] },
+      sep(), c('obj.repeat'), c('obj.radial'), sep(), c('obj.clip'), c('obj.clipGroup'), sep(), c('obj.lock'), c('obj.unlockAll'), c('obj.hide'), c('obj.showAll'), sep(), c('obj.rasterize'),
+      { label: 'Layer', sub: [c('layer.new'), c('layer.duplicate'), c('layer.mergeDown'), c('layer.delete')] }],
+    Path: () => [c('path.unite'), c('path.subtract'), c('path.intersect'), c('path.exclude'), c('path.divide'), sep(), c('path.compound'), c('path.break'), sep(), c('path.outline'), c('path.offset'), c('path.convert'), sep(), c('path.simplify'), c('path.smooth'), c('path.flatten'), c('path.roughen'), c('path.zigzag'), sep(), c('path.reverse'), c('path.close'), c('path.corner'), c('path.smoothPts')],
+    Shading: () => [c('shade.auto'), c('shade.gradient'), c('shade.cast'), sep(), c('shade.darker'), c('shade.lighter'), sep(), { label: 'Shade Brush tool', key: 'U', run: () => store.setTool('shade') }, { label: 'Draw inside selection', checked: store.opts.brushInside, run: () => run('shade.inside') }, sep(),
+      ...(['innerShadow', 'bevel', 'dropShadow', 'longShadow', 'innerGlow'] as const).map(t => c('fx.' + t))],
+    Effects: () => [...['Shading', 'Light', 'Stylize', 'Color', 'Blur & Distort'].map(g => ({ label: g, sub: EFFECTS.filter(e => e.group === g).map(e => c('fx.' + e.type, e.label)) })), sep(), c('fx.clear'), c('fx.copy'), c('fx.paste')],
+    View: () => [c('view.zoomIn'), c('view.zoomOut'), c('view.fit'), c('view.actual'), c('view.selection'), sep(),
+      { ...c('view.grid'), checked: store.prefs.showGrid }, { ...c('view.snapGrid'), checked: store.prefs.snapGrid }, { ...c('view.snapObj'), checked: store.prefs.snapObjects }, { ...c('view.snapPixel'), checked: store.prefs.snapPixel }, sep(),
+      { ...c('view.outline'), checked: store.prefs.outlineView }, { ...c('view.dim'), checked: store.prefs.dimOutside }, { ...c('view.panels'), checked: !store.prefs.dockCollapsed }, sep(),
+      { label: 'Theme', sub: [{ label: 'Dark', checked: store.prefs.theme === 'dark', run: () => setTheme('dark') }, { label: 'Light', checked: store.prefs.theme === 'light', run: () => setTheme('light') }] },
+      { label: 'Accent', sub: (['red', 'purple', 'blue', 'green'] as const).map(a => ({ label: a[0].toUpperCase() + a.slice(1), checked: store.prefs.accent === a, run: () => { store.prefs.accent = a; store.savePrefs(); applyTheme(); } })) }],
+    Help: () => [c('help.shortcuts'), c('help.palette'), sep(), { label: 'About TurboPaint', run: about }],
+  };
+  function c(id: string, label?: string): MenuItem {
+    const cmd = cmdMap.get(id)!;
+    return { label: label || cmd.label, key: shortcutFor(id), run: () => run(id), disabled: cmd.when ? !cmd.when() : false };
+  }
+  const sep = (): MenuItem => ({ sep: true });
+  const setTheme = (t: 'dark' | 'light') => { store.prefs.theme = t; store.savePrefs(); applyTheme(); };
+  store.on(w => { if (w === 'theme') applyTheme(); });
+
+  const menuBtns = Object.keys(menus).map(name => {
+    const b = h('button', { class: 'mb-item' }, name);
+    b.addEventListener('click', () => menu(b, menus[name]()));
+    b.addEventListener('pointerenter', () => { if (document.querySelector('.menu-pop') && !b.classList.contains('open')) { closePopover(); menu(b, menus[name]()); } });
+    return b;
+  });
+  const title = h('input', { class: 'mb-title', value: store.doc.name, spellcheck: 'false', 'aria-label': 'Drawing title', onkeydown: (e: KeyboardEvent) => { e.stopPropagation(); if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }, onchange: (e: Event) => { store.doc.name = (e.target as HTMLInputElement).value || 'Untitled'; store.commit('Rename drawing'); } }) as HTMLInputElement;
+  store.on(w => { if (w === 'doc' && document.activeElement !== title) title.value = store.doc.name; });
+  const menubar = h('header', { class: 'menubar' },
+    h('div', { class: 'mb-logo', html: I.logo + '<span>TurboPaint</span>' }),
+    h('div', { class: 'mb-menus' }, menuBtns),
+    h('div', { class: 'mb-sep' }),
+    title,
+    h('div', { class: 'mb-grow' }),
+    h('button', { class: 'mb-search', onclick: () => palette(), html: I.search + `<span>Search commands</span><kbd>${shortcutFor('help.palette')}</kbd>` }),
+    h('button', { class: 'mb-icon', 'data-tip': 'Keyboard shortcuts', 'data-key': '?', html: I.keyboard, onclick: () => shortcutsDialog() }),
+    h('button', { class: 'mb-icon', 'data-tip': 'Toggle theme', html: I.moon, onclick: () => setTheme(store.prefs.theme === 'dark' ? 'light' : 'dark') }),
+    h('button', { class: 'mb-export', onclick: () => run('file.export'), html: I.download + '<span>Export</span>' }));
+
+  // ---------------- editor top rows ----------------
+  const labelled = (icon: string, label: string, cmd: string) => {
+    const b = h('button', { class: 'lbtn', 'data-tip': cmdMap.get(cmd)!.label, 'data-key': shortcutFor(cmd), html: icon + `<span>${label}</span>`, onclick: () => run(cmd) });
+    (b as any).cmd = cmd; return b;
+  };
+  const row1Btns = [
+    labelled(I.group, 'Group', 'obj.group'), labelled(I.ungroup, 'Ungroup', 'obj.ungroup'),
+    null,
+    labelled(I.forward, 'Forward', 'obj.forward'), labelled(I.backward, 'Backward', 'obj.backward'), labelled(I.front, 'Front', 'obj.front'), labelled(I.back, 'Back', 'obj.back'),
+    null,
+    labelled(I.unite, 'Union', 'path.unite'), labelled(I.subtract, 'Subtract', 'path.subtract'), labelled(I.intersect, 'Intersect', 'path.intersect'), labelled(I.exclude, 'Exclude', 'path.exclude'), labelled(I.divide, 'Divide', 'path.divide'),
+  ];
+  const undoBtn = h('button', { class: 'round-btn left', 'data-tip': 'Undo', 'data-key': shortcutFor('edit.undo'), html: I.undo, onclick: () => store.undo() });
+  const redoBtn = h('button', { class: 'round-btn right', 'data-tip': 'Redo', 'data-key': shortcutFor('edit.redo'), html: I.redo, onclick: () => store.redo() });
+  const pageName = h('input', { class: 'costume-name', spellcheck: 'false', 'aria-label': 'Page name', onkeydown: (e: KeyboardEvent) => { e.stopPropagation(); if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }, onchange: (e: Event) => { store.page.name = (e.target as HTMLInputElement).value || store.page.name; store.commit('Rename page'); store.emit('pages'); } }) as HTMLInputElement;
+  const row1 = h('div', { class: 'erow erow1' },
+    h('div', { class: 'egroup' }, h('span', { class: 'elabel' }, 'Page'), pageName),
+    h('div', { class: 'egroup undo-group' }, undoBtn, redoBtn),
+    ...row1Btns.map(b => b || h('div', { class: 'edivider' })),
+    h('div', { class: 'grow' }),
+    h('button', { class: 'lbtn', html: I.more + '<span>More</span>', onclick: (e: MouseEvent) => menu(e.currentTarget as HTMLElement, [c('obj.flipH'), c('obj.flipV'), c('obj.rotCW'), sep(), c('path.outline'), c('path.offset'), c('path.compound'), c('path.break'), sep(), c('shade.auto'), c('obj.repeat'), c('obj.clip'), c('obj.rasterize')]) }));
+  const refreshRow1 = () => {
+    row1Btns.forEach(b => { if (b) { const cmd = cmdMap.get((b as any).cmd)!; (b as HTMLButtonElement).disabled = !!cmd.when && !cmd.when(); } });
+    const { undo, redo } = store.historyLabels;
+    undoBtn.toggleAttribute('disabled', !undo.length); redoBtn.toggleAttribute('disabled', !redo.length);
+    if (document.activeElement !== pageName) pageName.value = store.page.name;
+  };
+
+  // fill / outline swatches (global paint + selection)
+  const fillBtn = paintButton(() => store.fill, (p, final) => { store.fill = p; if (store.selection.length) { store.selected().forEach(applyFill(p)); final ? store.commit('Fill') : store.live(); } }, 'Fill');
+  const strokeBtn = paintButton(() => store.stroke, (p, final) => { store.stroke = p; if (store.selection.length) { store.selected().forEach(applyStroke(p)); final ? store.commit('Outline') : store.live(); } }, 'Outline');
+  const swIn = numInput(store.strokeWidth, (v, final) => { store.strokeWidth = v; const s = store.selected(); if (s.length) { s.forEach(setSw(v)); final ? store.commit('Outline width') : store.live(); } }, { min: 0, max: 400, step: 1, width: '3.2rem' });
+  const modeBar = h('div', { class: 'modebar' });
+  const row2 = h('div', { class: 'erow erow2' },
+    h('div', { class: 'egroup' }, h('span', { class: 'elabel' }, 'Fill'), fillBtn),
+    h('div', { class: 'egroup' }, h('span', { class: 'elabel' }, 'Outline'), strokeBtn, swIn),
+    h('div', { class: 'edivider' }),
+    modeBar);
+  const syncPaint = () => {
+    const s = store.selected()[0] as any;
+    if (s && (s.type === 'path' || s.type === 'text')) { store.fill = JSON.parse(JSON.stringify(s.fill)); store.stroke = JSON.parse(JSON.stringify(s.stroke)); store.strokeWidth = s.sw; }
+    (fillBtn as any).refresh(); (strokeBtn as any).refresh(); (swIn as any).set(store.strokeWidth);
+  };
+  store.on(w => { if (w === 'paint') { (fillBtn as any).refresh(); (strokeBtn as any).refresh(); (swIn as any).set(store.strokeWidth); } if (w === 'selection') syncPaint(); });
+
+  // ---------------- toolbox ----------------
+  const toolbox = h('div', { class: 'toolbox', role: 'toolbar', 'aria-label': 'Tools' });
+  const toolBtns = new Map<string, HTMLElement>();
+  for (const id of TOOL_ORDER) {
+    const t = tools[id]; if (!t) continue;
+    const b = h('button', { class: 'tool', 'data-tip': t.label, 'data-key': shortcutFor('tool.' + id), 'data-tip-side': 'right', html: t.icon, 'aria-label': t.label, onclick: () => store.setTool(id) });
+    if (id === 'pen' || id === 'hand') toolbox.append(h('div', { class: 'tool-sep' }));
+    toolBtns.set(id, b); toolbox.append(b);
+  }
+
+  // ---------------- canvas area ----------------
+  const zoomCtl = h('div', { class: 'zoom-ctl' },
+    h('button', { class: 'zbtn', 'data-tip': 'Zoom out', 'data-key': '-', html: I.zoomOut, onclick: () => zoomAt(0.8) }),
+    h('button', { class: 'zbtn', 'data-tip': 'Fit page', 'data-key': shortcutFor('view.fit'), html: I.zoomReset, onclick: () => fit() }),
+    h('button', { class: 'zbtn', 'data-tip': 'Zoom in', 'data-key': '=', html: I.zoomIn, onclick: () => zoomAt(1.25) }));
+  const zoomLbl = h('button', { class: 'zoom-lbl', 'data-tip': 'Click for zoom presets' });
+  zoomLbl.addEventListener('click', () => menu(zoomLbl, [25, 50, 100, 200, 400, 800].map(z => ({ label: z + '%', run: () => zoomTo(z / 100) })).concat([{ sep: true } as any, { label: 'Fit page', run: () => fit() }, { label: 'Zoom to selection', run: () => run('view.selection') }])));
+  const coords = h('span', { class: 'st-coords' }, '—');
+  const hint = h('span', { class: 'st-hint' });
+  const toggle = (icon: string, tipText: string, key: keyof typeof store.prefs, cmd: string) => {
+    const b = h('button', { class: 'st-toggle', 'data-tip': tipText, 'data-key': shortcutFor(cmd), html: icon, onclick: () => run(cmd) });
+    const sync = () => b.classList.toggle('on', !!store.prefs[key]);
+    sync(); store.on(w => { if (w === 'prefs' || w === 'doc') sync(); });
+    return b;
+  };
+  const status = h('div', { class: 'statusbar' }, hint, h('span', { class: 'grow' }), coords,
+    toggle(I.magnet, 'Smart guides', 'snapObjects', 'view.snapObj'), toggle(I.grid, 'Show grid', 'showGrid', 'view.grid'),
+    h('button', { class: 'st-toggle', 'data-tip': 'Snap to grid', 'data-key': shortcutFor('view.snapGrid'), html: '<span class="st-txt">#</span>', onclick: () => run('view.snapGrid') }),
+    toggle(I.outline, 'Outline view', 'outlineView', 'view.outline'),
+    zoomLbl);
+  const canvasWrap = h('div', { class: 'canvas-wrap' }, stage, zoomCtl);
+  posListeners.push(e => { coords.textContent = `${Math.round(e.x)}, ${Math.round(e.y)}`; });
+  const syncZoom = () => { zoomLbl.textContent = Math.round(store.view.zoom * 100) + '%'; };
+  store.on(w => { if (w === 'view') syncZoom(); });
+  const snapGridBtn = status.querySelectorAll('.st-toggle')[2] as HTMLElement;
+  store.on(w => { if (w === 'prefs' || w === 'doc') snapGridBtn.classList.toggle('on', store.prefs.snapGrid); });
+
+  // ---------------- pages (costume list) ----------------
+  const pagesList = h('div', { class: 'pages-list' });
+  const pages = h('aside', { class: 'pages' }, pagesList,
+    h('button', { class: 'add-page', 'data-tip': 'New page', html: I.plus, onclick: () => run('page.new') }));
+  let pagesTimer = 0;
+  const thumbCache = new Map<string, { key: string; url: string }>();
+  const renderPages = () => {
+    pagesList.innerHTML = '';
+    store.doc.pages.forEach((p, i) => {
+      const key = JSON.stringify(p.layers).length + ':' + p.w + 'x' + p.h + (p.bg || '') + hashish(p);
+      let cached = thumbCache.get(p.id);
+      if (!cached || cached.key !== key) {
+        const svg = pageToSVG(store.doc, p, { bg: true });
+        if (cached) URL.revokeObjectURL(cached.url);
+        cached = { key, url: URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' })) };
+        thumbCache.set(p.id, cached);
+      }
+      const tile = h('div', { class: 'page-tile' + (i === store.pageIdx ? ' sel' : ''), draggable: 'true', onclick: () => { if (i !== store.pageIdx) store.setPage(i); } },
+        h('span', { class: 'page-num' }, String(i + 1)),
+        h('div', { class: 'page-img' }, h('img', { src: cached.url, alt: '' })),
+        h('div', { class: 'page-name' }, p.name),
+        h('div', { class: 'page-size' }, `${p.w}×${p.h}`),
+        store.doc.pages.length > 1 && i === store.pageIdx ? h('button', { class: 'page-del', 'data-tip': 'Delete page', html: I.close, onclick: (e: MouseEvent) => { e.stopPropagation(); run('page.delete'); } }) : null);
+      tile.addEventListener('contextmenu', e => { e.preventDefault(); store.setPage(i); menu({ x: e.clientX, y: e.clientY }, [c('page.duplicate'), c('page.size'), c('page.delete')]); });
+      tile.addEventListener('dragstart', e => { e.dataTransfer!.setData('text/tp-page', String(i)); });
+      tile.addEventListener('dragover', e => { if (e.dataTransfer!.types.includes('text/tp-page')) e.preventDefault(); });
+      tile.addEventListener('drop', e => { const from = +e.dataTransfer!.getData('text/tp-page'); if (isNaN(from) || from === i) return; const [pg] = store.doc.pages.splice(from, 1); store.doc.pages.splice(i, 0, pg); store.commit('Reorder pages'); store.setPage(i); });
+      pagesList.append(tile);
+    });
+  };
+  const schedulePages = (delay = 400) => { clearTimeout(pagesTimer); pagesTimer = window.setTimeout(renderPages, delay); };
+  store.on(w => { if (w === 'doc') schedulePages(); if (w === 'pages') schedulePages(0); });
+
+  // ---------------- dock ----------------
+  let dockTab: 'layers' | 'history' = 'layers';
+  const tabBtns = {
+    layers: h('button', { class: 'dtab on', html: I.layers + '<span>Layers</span>', onclick: () => setTab('layers') }),
+    history: h('button', { class: 'dtab', html: I.undo + '<span>History</span>', onclick: () => setTab('history') }),
+  };
+  const dockBottomBody = h('div', { class: 'dock-bbody' }, layersEl);
+  const setTab = (t: typeof dockTab) => { dockTab = t; Object.entries(tabBtns).forEach(([k, b]) => b.classList.toggle('on', k === t)); dockBottomBody.innerHTML = ''; dockBottomBody.append(t === 'layers' ? layersEl : historyEl); if (t === 'history') renderHistory(); else renderLayers(); };
+  const resizer = h('div', { class: 'dock-resizer' });
+  const dockBottom = h('div', { class: 'dock-bottom' }, h('div', { class: 'dtabs' }, tabBtns.layers, tabBtns.history), dockBottomBody);
+  const dock = h('aside', { class: 'dock' }, h('div', { class: 'dock-top' }, h('div', { class: 'dtabs' }, h('button', { class: 'dtab on static', html: I.fx + '<span>Properties</span>' })), propsEl), resizer, dockBottom);
+  resizer.addEventListener('pointerdown', e => {
+    resizer.setPointerCapture(e.pointerId);
+    const startY = e.clientY, startH = dockBottom.getBoundingClientRect().height;
+    const mv = (ev: PointerEvent) => { dockBottom.style.height = Math.max(120, Math.min(innerHeight - 220, startH - (ev.clientY - startY))) + 'px'; };
+    const up = () => { resizer.removeEventListener('pointermove', mv); resizer.removeEventListener('pointerup', up); };
+    resizer.addEventListener('pointermove', mv); resizer.addEventListener('pointerup', up);
+  });
+  const syncDock = () => { app.classList.toggle('dock-collapsed', store.prefs.dockCollapsed); };
+  store.on(w => { if (w === 'prefs') { syncDock(); requestAnimationFrame(() => requestOverlay()); } });
+
+  const editor = h('section', { class: 'editor' },
+    h('div', { class: 'etop' }, row1, row2),
+    h('div', { class: 'ebody' }, toolbox, h('div', { class: 'canvas-col' }, canvasWrap, status)));
+  app.append(menubar, h('main', { class: 'workspace' }, pages, editor, dock));
+  root.append(app);
+  syncDock();
+
+  // ---------------- mode bar ----------------
+  const renderModeBar = () => {
+    modeBar.innerHTML = '';
+    const t = store.tool;
+    const o = store.opts;
+    const set = <K extends keyof typeof o>(k: K, v: (typeof o)[K]) => { o[k] = v; store.savePrefs(); requestOverlay(); };
+    const sizeCtl = (k: 'brushSize' | 'eraserSize' | 'shadeSize', icon: string) => {
+      const n = numInput(o[k], v => { set(k, v); s.value = String(v); }, { min: 1, max: 500, width: '3.2rem' });
+      const s = slider(o[k], 1, 150, 1, v => { set(k, v); (n as any).set(v); });
+      return h('div', { class: 'mgroup' }, h('span', { class: 'micon', html: icon }), n, s);
+    };
+    const symm = () => h('div', { class: 'mgroup' }, h('span', { class: 'micon', html: I.symmetry, 'data-tip': 'Symmetry', 'data-key': shortcutFor('brush.symmetry') }),
+      select(o.symmetry, [{ v: 'off', l: 'No symmetry' }, { v: 'x', l: 'Mirror ↔' }, { v: 'y', l: 'Mirror ↕' }, { v: 'xy', l: 'Quad' }, { v: 'radial', l: 'Radial' }], v => { set('symmetry', v); renderModeBar(); }),
+      o.symmetry === 'radial' ? numInput(o.symmetryN, v => set('symmetryN', Math.round(v)), { min: 2, max: 32, width: '2.6rem', precision: 0 }) : null);
+    const lbl = (s: string) => h('span', { class: 'mlabel' }, s);
+    const editBtns = () => [
+      iconBtn(I.copy, 'Copy', () => run('edit.copy'), { label: 'Copy', cls: 'lbtn', key: shortcutFor('edit.copy') }),
+      iconBtn(I.paste, 'Paste', () => run('edit.paste'), { label: 'Paste', cls: 'lbtn', key: shortcutFor('edit.paste') }),
+      iconBtn(I.trash, 'Delete', () => run('edit.delete'), { label: 'Delete', cls: 'lbtn', key: 'Del' }),
+      h('div', { class: 'edivider' }),
+      iconBtn(I.flipH, 'Flip horizontal', () => run('obj.flipH'), { label: 'Flip Horizontal', cls: 'lbtn', key: shortcutFor('obj.flipH') }),
+      iconBtn(I.flipV, 'Flip vertical', () => run('obj.flipV'), { label: 'Flip Vertical', cls: 'lbtn', key: shortcutFor('obj.flipV') }),
+    ];
+    let kids: (HTMLElement | null)[] = [];
+    switch (t) {
+      case 'select': kids = editBtns(); break;
+      case 'direct': kids = [...editBtns(), h('div', { class: 'edivider' }),
+        h('button', { class: 'lbtn', html: '<svg class="ic" viewBox="0 0 20 20"><rect x="6" y="6" width="8" height="8" fill="currentColor"/><path d="M2 14 10 6l8 8" fill="none" stroke="currentColor" stroke-width="1.5"/></svg><span>Corner</span>', onclick: () => setNodeType('corner') }),
+        h('button', { class: 'lbtn', html: '<svg class="ic" viewBox="0 0 20 20"><circle cx="10" cy="10" r="4" fill="currentColor"/><path d="M2 14c3-6 13-6 16 0" fill="none" stroke="currentColor" stroke-width="1.5"/></svg><span>Smooth</span>', onclick: () => setNodeType('smooth') }),
+        h('button', { class: 'lbtn', html: I.trash + '<span>Delete point</span>', onclick: () => deleteSelectedNodes() })]; break;
+      case 'brush': kids = [sizeCtl('brushSize', I.brush),
+        h('div', { class: 'mgroup' }, lbl('Smoothing'), slider(o.brushSmoothing, 0, 1, 0.05, v => set('brushSmoothing', v), 'short')),
+        h('div', { class: 'mgroup' }, lbl('Taper'), slider(o.brushTaper, 0, 1, 0.05, v => set('brushTaper', v), 'short')),
+        h('div', { class: 'mgroup' }, checkbox(o.brushPressure, 'Pressure', v => set('brushPressure', v)), checkbox(o.brushMerge, 'Merge same colour', v => set('brushMerge', v)), checkbox(o.brushInside, 'Draw inside selection', v => set('brushInside', v))),
+        symm()]; break;
+      case 'eraser': kids = [sizeCtl('eraserSize', I.eraser), h('div', { class: 'mgroup' }, segmented(o.eraserMode, [{ v: 'shapes', l: 'Active layer' }, { v: 'all', l: 'All layers' }], v => set('eraserMode', v))), symm()]; break;
+      case 'shade': kids = [sizeCtl('shadeSize', I.shade),
+        h('div', { class: 'mgroup' }, segmented(o.shadeMode, [{ v: 'shadow', l: 'Shadow' }, { v: 'light', l: 'Highlight' }], v => set('shadeMode', v)), h('span', { class: 'mhint' }, 'Alt swaps')),
+        h('div', { class: 'mgroup' }, lbl('Strength'), slider(o.shadeAmount, 0.05, 1, 0.05, v => set('shadeAmount', v), 'short')),
+        h('div', { class: 'mgroup' }, lbl('Softness'), numInput(o.shadeSoft, v => set('shadeSoft', v), { min: 0, max: 40, width: '2.8rem' })),
+        h('div', { class: 'mgroup' }, lbl('Blend'), select(o.shadeBlend, [{ v: 'normal', l: 'Normal' }, { v: 'multiply', l: 'Multiply' }, { v: 'screen', l: 'Screen' }, { v: 'overlay', l: 'Overlay' }, { v: 'soft-light', l: 'Soft light' }], v => set('shadeBlend', v)))]; break;
+      case 'rect': kids = [h('div', { class: 'mgroup' }, lbl('Corner radius'), numInput(o.rectRadius, v => set('rectRadius', v), { min: 0, max: 1000, width: '3.2rem' }), slider(o.rectRadius, 0, 100, 1, v => set('rectRadius', v), 'short')), hintEl('Shift: square · Alt: from centre')]; break;
+      case 'ellipse': kids = [hintEl('Shift: circle · Alt: from centre')]; break;
+      case 'polygon': kids = [h('div', { class: 'mgroup' }, lbl('Sides'), numInput(o.polySides, v => set('polySides', Math.round(v)), { min: 3, max: 64, width: '2.8rem', precision: 0 }), slider(o.polySides, 3, 16, 1, v => set('polySides', v), 'short'))]; break;
+      case 'star': kids = [h('div', { class: 'mgroup' }, lbl('Points'), numInput(o.starPoints, v => set('starPoints', Math.round(v)), { min: 3, max: 64, width: '2.8rem', precision: 0 })),
+        h('div', { class: 'mgroup' }, lbl('Inner'), slider(o.starInner, 0.1, 0.95, 0.01, v => set('starInner', v), 'short'))]; break;
+      case 'line': kids = [h('div', { class: 'mgroup' }, checkbox(o.lineArrowStart, 'Arrow start', v => set('lineArrowStart', v)), checkbox(o.lineArrowEnd, 'Arrow end', v => set('lineArrowEnd', v))), hintEl('Shift snaps to 15°')]; break;
+      case 'fill': kids = [h('div', { class: 'mgroup' }, segmented(o.fillMode, [{ v: 'fill', l: 'Fill' }, { v: 'stroke', l: 'Outline' }], v => set('fillMode', v))), h('div', { class: 'mgroup' }, checkbox(o.fillRegion, 'Fill overlap regions', v => set('fillRegion', v))), hintEl('Alt+click: fill region · Ctrl+click empty page: background')]; break;
+      case 'gradient': kids = [h('div', { class: 'mgroup' }, segmented(o.gradientType, [{ v: 'linear', l: 'Linear' }, { v: 'radial', l: 'Radial' }], v => set('gradientType', v))), hintEl('Edit stops in the Fill colour picker')]; break;
+      case 'text': kids = [h('div', { class: 'mgroup' }, select(o.textFont, FONTS.map(f => ({ v: f.label, l: f.label })), v => set('textFont', v)), numInput(o.textSize, v => set('textSize', v), { min: 4, max: 800, width: '3.2rem', unit: 'px' }))]; break;
+      case 'zoom': case 'hand': kids = [iconBtn(I.zoomOut, 'Zoom out', () => zoomAt(0.8), { cls: 'lbtn', label: 'Out' }), iconBtn(I.zoomReset, 'Fit', () => fit(), { cls: 'lbtn', label: 'Fit' }), iconBtn(I.zoomIn, 'Zoom in', () => zoomAt(1.25), { cls: 'lbtn', label: 'In' }), iconBtn(I.zoomReset, '100%', () => zoomTo(1), { cls: 'lbtn', label: '100%' })]; break;
+      default: kids = [hintEl(tools[t]?.hint || '')];
+    }
+    modeBar.append(...kids.filter(Boolean) as HTMLElement[]);
+  };
+  const hintEl = (s: string) => h('span', { class: 'mhint' }, s);
+  const syncTool = () => {
+    toolBtns.forEach((b, id) => b.classList.toggle('on', id === store.tool));
+    hint.textContent = tools[store.tool]?.hint || '';
+    renderModeBar();
+    cursorUpdate();
+  };
+  let prevTool = store.tool;
+  store.on(w => {
+    if (w === 'tool') { tools[prevTool]?.deactivate?.(); finishText(); tools[store.tool]?.activate?.(); prevTool = store.tool; syncTool(); }
+    if (w === 'opts') renderModeBar();
+    if (w === 'history' || w === 'selection' || w === 'doc') refreshRow1();
+  });
+
+  // ---------------- context menu ----------------
+  const contextMenu = (e: MouseEvent) => {
+    const layersSub: MenuItem[] = [...store.page.layers].reverse().map(l => ({ label: l.name, run: () => ops.moveToLayer(l.id), checked: l.id === store.layer.id }));
+    const items: MenuItem[] = store.selection.length ? [
+      c('edit.cut'), c('edit.copy'), c('edit.paste'), c('edit.duplicate'), c('edit.delete'), sep(),
+      c('obj.group'), c('obj.ungroup'), { label: 'Arrange', sub: [c('obj.front'), c('obj.forward'), c('obj.backward'), c('obj.back')] },
+      { label: 'Combine shapes', sub: [c('path.unite'), c('path.subtract'), c('path.intersect'), c('path.exclude'), c('path.divide'), sep(), c('path.compound'), c('path.break')] },
+      { label: 'Shading', sub: [c('shade.auto'), c('shade.gradient'), c('shade.cast'), c('shade.darker'), c('shade.lighter')] },
+      { label: 'Add effect', sub: EFFECTS.map(x => c('fx.' + x.type, x.label)) },
+      { label: 'Move to layer', sub: layersSub }, sep(),
+      c('obj.clip'), c('obj.lock'), c('obj.hide'), c('fx.copy'), c('fx.paste'), c('obj.rasterize'),
+    ] : [c('edit.paste'), c('edit.pasteInPlace'), c('edit.selectAll'), sep(), c('file.import'), c('page.size'), sep(), c('view.fit'), c('view.grid')];
+    menu({ x: e.clientX, y: e.clientY }, items);
+  };
+  (window as any).tpContext = contextMenu;
+  stage.addEventListener('contextmenu', e => {
+    e.preventDefault();
+    const r = stage.getBoundingClientRect();
+    const id = hitTest(e.clientX - r.left, e.clientY - r.top);
+    if (id && !store.selection.includes(id)) store.select([id]);
+    contextMenu(e);
+  });
+
+  // ---------------- drag & drop / paste ----------------
+  stage.addEventListener('dragover', e => { e.preventDefault(); stage.classList.add('drop'); });
+  stage.addEventListener('dragleave', () => stage.classList.remove('drop'));
+  stage.addEventListener('drop', async e => {
+    e.preventDefault(); stage.classList.remove('drop');
+    const r = stage.getBoundingClientRect();
+    const at = store.screenToWorld({ x: e.clientX - r.left, y: e.clientY - r.top });
+    for (const f of [...(e.dataTransfer?.files || [])]) await io.importFile(f, at);
+  });
+  window.addEventListener('paste', async e => {
+    if ((e.target as HTMLElement).matches?.('input, textarea')) return;
+    const items = [...(e.clipboardData?.items || [])];
+    const img = items.find(i => i.type.startsWith('image/'));
+    if (img) { e.preventDefault(); const f = img.getAsFile(); if (f) await io.importFile(f); return; }
+    const txt = e.clipboardData?.getData('text/plain') || '';
+    if (/^\s*<svg[\s>]/i.test(txt) || /^\s*<\?xml/.test(txt)) { e.preventDefault(); io.importSVG(txt, 'Pasted SVG'); }
+  });
+
+  // ---------------- toasts ----------------
+  const toasts = h('div', { class: 'toasts' });
+  document.body.append(toasts);
+  const toast = (m: string, action?: { label: string; run: () => void }) => {
+    const t = h('div', { class: 'toast' }, m, action ? h('button', { class: 'toast-btn', onclick: () => { action.run(); t.remove(); } }, action.label) : null);
+    toasts.append(t);
+    setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 300); }, action ? 7000 : 2200);
+  };
+  ops.setToast(toast);
+  (window as any).tpToast = toast;
+  (window as any).tpPalette = palette;
+  (window as any).tpShortcuts = shortcutsDialog;
+
+  // initial
+  syncTool(); syncZoom(); refreshRow1(); renderProps(); renderLayers(); renderPages();
+  return { toast };
+}
+const applyFill = (p: any) => (i: any) => { if (i.type === 'group') i.children.forEach(applyFill(p)); else if (i.type !== 'image') i.fill = JSON.parse(JSON.stringify(p)); };
+const applyStroke = (p: any) => (i: any) => { if (i.type === 'group') i.children.forEach(applyStroke(p)); else if (i.type !== 'image') { i.stroke = JSON.parse(JSON.stringify(p)); if (p.t !== 'none' && !i.sw) i.sw = store.strokeWidth || 2; } };
+const setSw = (v: number) => (i: any) => { if (i.type === 'group') i.children.forEach(setSw(v)); else if (i.type !== 'image') { i.sw = v; if (v > 0 && i.stroke.t === 'none') i.stroke = JSON.parse(JSON.stringify(store.stroke.t === 'none' ? { t: 'solid', c: '#000000ff' } : store.stroke)); } };
+function hashish(p: any) { const s = JSON.stringify(p.layers); let h2 = 0; for (let i = 0; i < s.length; i += 7) h2 = (h2 * 31 + s.charCodeAt(i)) | 0; return h2; }
+void applyPaintsToSelection; void isPressed; void renderDoc; void popover;
+
+// ---------------- command palette ----------------
+function fuzzy(q: string, s: string) {
+  q = q.toLowerCase(); s = s.toLowerCase();
+  if (!q) return 1;
+  if (s.includes(q)) return 100 - s.indexOf(q);
+  let i = 0, score = 0;
+  for (const ch of s) { if (ch === q[i]) { i++; score += 1; } if (i === q.length) return score; }
+  return 0;
+}
+let recentCmds: string[] = [];
+function palette() {
+  if (document.querySelector('.palette')) return;
+  const input = h('input', { class: 'pal-input', placeholder: 'Type a command…', spellcheck: 'false' }) as HTMLInputElement;
+  const list = h('div', { class: 'pal-list' });
+  let items: typeof commands = []; let idx = 0;
+  const render = () => {
+    const q = input.value.trim();
+    items = commands.filter(c2 => !c2.id.startsWith('nudge')).map(c2 => ({ c2, s: Math.max(fuzzy(q, c2.label), fuzzy(q, c2.cat + ' ' + c2.label) * 0.8) + (recentCmds.includes(c2.id) && !q ? 50 - recentCmds.indexOf(c2.id) : 0) }))
+      .filter(x => x.s > 0).sort((a, b) => b.s - a.s).slice(0, 60).map(x => x.c2);
+    idx = Math.min(idx, items.length - 1);
+    list.innerHTML = '';
+    items.forEach((c2, i) => {
+      const dis = c2.when && !c2.when();
+      const row = h('div', { class: 'pal-row' + (i === idx ? ' on' : '') + (dis ? ' dis' : '') }, h('span', { class: 'pal-cat' }, c2.cat), h('span', { class: 'pal-label' }, c2.label), shortcutFor(c2.id) ? h('kbd', null, shortcutFor(c2.id)) : null);
+      row.addEventListener('click', () => exec(c2));
+      row.addEventListener('pointermove', () => { if (idx !== i) { idx = i; list.querySelectorAll('.pal-row').forEach((r, k) => r.classList.toggle('on', k === idx)); } });
+      list.append(row);
+    });
+  };
+  const close = () => { wrap.remove(); };
+  const exec = (c2: typeof commands[number]) => { close(); recentCmds = [c2.id, ...recentCmds.filter(x => x !== c2.id)].slice(0, 8); setTimeout(() => run(c2.id)); };
+  input.addEventListener('input', () => { idx = 0; render(); });
+  input.addEventListener('keydown', e => {
+    e.stopPropagation();
+    if (e.key === 'Escape') close();
+    if (e.key === 'ArrowDown') { idx = Math.min(items.length - 1, idx + 1); render(); e.preventDefault(); (list.children[idx] as HTMLElement)?.scrollIntoView({ block: 'nearest' }); }
+    if (e.key === 'ArrowUp') { idx = Math.max(0, idx - 1); render(); e.preventDefault(); (list.children[idx] as HTMLElement)?.scrollIntoView({ block: 'nearest' }); }
+    if (e.key === 'Enter' && items[idx]) exec(items[idx]);
+  });
+  const wrap = h('div', { class: 'palette-wrap', onpointerdown: (e: PointerEvent) => { if (e.target === wrap) close(); } }, h('div', { class: 'palette' }, h('div', { class: 'pal-head', html: I.search }, input), list));
+  document.body.append(wrap);
+  render();
+  input.focus();
+}
+
+// ---------------- shortcuts dialog (rebindable) ----------------
+function shortcutsDialog() {
+  const filter = h('input', { class: 'text-in', placeholder: 'Filter…' }) as HTMLInputElement;
+  const list = h('div', { class: 'sc-list' });
+  let capturing: { id: string; idx: number } | null = null;
+  const render = () => {
+    const q = filter.value.toLowerCase();
+    list.innerHTML = '';
+    const cats = [...new Set(commands.map(c2 => c2.cat))];
+    for (const cat of cats) {
+      const cs = commands.filter(c2 => c2.cat === cat && (c2.label.toLowerCase().includes(q) || keysFor(c2.id).join(' ').includes(q)) && !c2.id.startsWith('nudgeBig'));
+      if (!cs.length) continue;
+      list.append(h('div', { class: 'sc-cat' }, cat));
+      for (const c2 of cs) {
+        const ks = keysFor(c2.id);
+        const custom = !!store.prefs.keys[c2.id];
+        list.append(h('div', { class: 'sc-row' }, h('span', { class: 'sc-label' }, c2.label),
+          h('span', { class: 'sc-keys' },
+            ...ks.map((k, i) => h('button', { class: 'kchip' + (capturing?.id === c2.id && capturing.idx === i ? ' cap' : ''), 'data-tip': 'Click to rebind · right-click to remove', onclick: () => { capturing = { id: c2.id, idx: i }; render(); }, oncontextmenu: (e: MouseEvent) => { e.preventDefault(); setKeys(c2.id, ks.filter((_, j) => j !== i)); } }, capturing?.id === c2.id && capturing.idx === i ? 'Press keys…' : keyLabel(k))),
+            capturing?.id === c2.id && capturing.idx === ks.length ? h('button', { class: 'kchip cap' }, 'Press keys…') : h('button', { class: 'kchip add', 'data-tip': 'Add shortcut', onclick: () => { capturing = { id: c2.id, idx: ks.length }; render(); } }, '+'),
+            custom ? h('button', { class: 'kchip reset', 'data-tip': 'Reset to default', onclick: () => { delete store.prefs.keys[c2.id]; store.savePrefs(); store.emit('keys'); render(); } }, '↺') : null)));
+      }
+    }
+  };
+  const setKeys = (id: string, ks: string[]) => { store.prefs.keys[id] = ks; store.savePrefs(); store.emit('keys'); render(); };
+  const onKey = (e: KeyboardEvent) => {
+    if (!capturing) return;
+    e.preventDefault(); e.stopPropagation();
+    if (e.key === 'Escape') { capturing = null; render(); return; }
+    const k = eventKey(e); if (!k) return;
+    // remove from any other command first
+    for (const c2 of commands) { const ks = keysFor(c2.id); if (ks.includes(k) && c2.id !== capturing.id) store.prefs.keys[c2.id] = ks.filter(x => x !== k); }
+    const ks = [...keysFor(capturing.id)]; ks[capturing.idx] = k;
+    const id = capturing.id; capturing = null; setKeys(id, ks);
+  };
+  document.addEventListener('keydown', onKey, true);
+  filter.addEventListener('input', render);
+  filter.addEventListener('keydown', e => e.stopPropagation());
+  render();
+  modal('Keyboard shortcuts', h('div', { class: 'sc' }, h('div', { class: 'row' }, filter, h('button', { class: 'btn small', onclick: () => { store.prefs.keys = {}; store.savePrefs(); store.emit('keys'); render(); } }, 'Reset all')), h('div', { class: 'hint' }, 'Hold Space to pan with any tool · Alt+drag duplicates · Shift constrains · Ctrl while dragging disables snapping'), list), [{ label: 'Done', primary: true }], { wide: true, onClose: () => document.removeEventListener('keydown', onKey, true) });
+}
+function about() {
+  modal('About TurboPaint', h('div', { class: 'para' },
+    h('p', null, 'TurboPaint is a dedicated vector art editor with the look and feel of the TurboWarp / Scratch paint editor, extended with layers, pages, live shapes, boolean path operations, a shade brush, auto shading, a stack of non-destructive effects, symmetry drawing, and high-resolution export.'),
+    h('p', { class: 'hint' }, 'Not affiliated with TurboWarp or the Scratch Foundation.')), [{ label: 'Close', primary: true }]);
+}
+void segmented;

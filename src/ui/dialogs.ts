@@ -1,0 +1,177 @@
+import { h, numInput, select, checkbox, segmented, slider } from './dom';
+import { store } from '../store';
+import { doExport, exportBox, exportSize, ExportOpts, ExportFormat, newDocument, renderExport } from '../io';
+import { autoShade, autoShadeDefaults, AutoShadeOpts, stepRepeat, RepeatOpts, offsetPath, roughen, wiggle, castShadow, simplify } from '../ops';
+import { I } from './icons';
+
+export function modal(title: string, body: HTMLElement, buttons: { label: string; primary?: boolean; run?: () => void | boolean | Promise<void | boolean> }[] = [], o: { wide?: boolean; onClose?: () => void } = {}) {
+  const close = () => { wrap.remove(); document.removeEventListener('keydown', onKey, true); o.onClose?.(); };
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
+    if (e.key === 'Enter' && !(e.target as HTMLElement).matches('textarea')) {
+      const p = buttons.find(b => b.primary); if (p) { e.preventDefault(); e.stopPropagation(); if ((e.target as HTMLElement).matches('input')) e.target!.dispatchEvent(new Event('change')); run(p); }
+    }
+  };
+  const run = async (b: typeof buttons[number]) => { const r = await b.run?.(); if (r !== false) close(); };
+  const wrap = h('div', { class: 'modal-wrap', onpointerdown: (e: PointerEvent) => { if (e.target === wrap) close(); } },
+    h('div', { class: 'modal' + (o.wide ? ' wide' : ''), role: 'dialog', 'aria-label': title },
+      h('div', { class: 'modal-head' }, h('span', null, title), h('button', { class: 'modal-x', html: I.close, onclick: close, 'aria-label': 'Close' })),
+      h('div', { class: 'modal-body' }, body),
+      buttons.length ? h('div', { class: 'modal-foot' }, buttons.map(b => h('button', { class: 'btn' + (b.primary ? ' primary' : ''), onclick: () => run(b) }, b.label))) : null));
+  document.body.appendChild(wrap);
+  document.addEventListener('keydown', onKey, true);
+  setTimeout(() => (wrap.querySelector('input, select, button.primary') as HTMLElement | null)?.focus());
+  return { close, el: wrap };
+}
+const row = (label: string, ...kids: (Node | string)[]) => h('div', { class: 'form-row' }, h('span', { class: 'form-label' }, label), h('div', { class: 'form-ctl' }, ...kids));
+
+// ---------- export ----------
+let lastExport: ExportOpts = { format: 'png', longEdge: 2048, transparent: true, selectionOnly: false, pages: 'current', quality: 0.92, padding: 0 };
+export function exportDialog() {
+  const o: ExportOpts = { ...lastExport, selectionOnly: lastExport.selectionOnly && store.selection.length > 0 };
+  const info = h('div', { class: 'export-info' });
+  const preview = h('div', { class: 'export-preview' });
+  let sizeMode: string = o.longEdge ? String(o.longEdge) : 'scale';
+  const update = async () => {
+    const box = exportBox(store.pageIdx, o.selectionOnly, o.padding);
+    if (o.format === 'svg') info.textContent = `Vector SVG · ${Math.round(box.w)} × ${Math.round(box.h)} units`;
+    else { const s = exportSize(box, o); info.textContent = `${s.w} × ${s.h} px · ${o.format.toUpperCase()}`; }
+    try {
+      const r = await renderExport(store.pageIdx, { ...o, format: 'png', longEdge: 360, scale: undefined });
+      preview.innerHTML = ''; const img = h('img', { src: URL.createObjectURL(r.blob) }); preview.appendChild(img);
+    } catch { preview.textContent = 'Preview unavailable'; }
+  };
+  const scaleRow = row('Scale', numInput(o.scale || 1, v => { o.scale = v; update(); }, { min: 0.1, max: 32, step: 0.5, unit: '×', width: '4.5rem' }));
+  const setSize = (v: string) => {
+    sizeMode = v;
+    if (v === 'scale') { o.longEdge = undefined; o.scale = o.scale || 1; scaleRow.style.display = ''; }
+    else { o.longEdge = +v; scaleRow.style.display = 'none'; }
+    update();
+  };
+  const body = h('div', { class: 'export' },
+    preview,
+    h('div', { class: 'export-form' },
+      row('Format', segmented(o.format, [{ v: 'png', l: 'PNG' }, { v: 'jpeg', l: 'JPG' }, { v: 'webp', l: 'WebP' }, { v: 'svg', l: 'SVG' }], (v: ExportFormat) => { o.format = v; update(); })),
+      row('Size', segmented(sizeMode, [{ v: '1024', l: '1K' }, { v: '2048', l: '2K' }, { v: '3072', l: '3K' }, { v: '4096', l: '4K' }, { v: 'scale', l: 'Custom' }], setSize)),
+      scaleRow,
+      row('Area', segmented(o.selectionOnly ? 'sel' : 'page', [{ v: 'page', l: 'Whole page' }, { v: 'sel', l: 'Selection' }], v => { o.selectionOnly = v === 'sel'; update(); })),
+      row('Padding', numInput(o.padding, v => { o.padding = v; update(); }, { min: 0, max: 500, unit: 'px', width: '4.5rem' })),
+      row('Pages', segmented(o.pages, [{ v: 'current', l: 'Current' }, { v: 'all', l: `All (${store.doc.pages.length})` }], v => { o.pages = v; })),
+      row('Background', checkbox(o.transparent, 'Transparent', v => { o.transparent = v; update(); })),
+      row('Quality', slider(o.quality, 0.5, 1, 0.01, v => { o.quality = v; })),
+      info));
+  setSize(sizeMode);
+  if (sizeMode !== 'scale') scaleRow.style.display = 'none';
+  modal('Export', body, [{ label: 'Cancel' }, { label: 'Export', primary: true, run: async () => { lastExport = { ...o }; await doExport(o); } }], { wide: true });
+}
+export function quickExport(longEdge = 2048) { doExport({ ...lastExport, format: 'png', longEdge, scale: undefined, pages: 'current', selectionOnly: false }); }
+
+// ---------- new document / page size ----------
+const PRESETS: { l: string; w: number; h: number }[] = [
+  { l: 'Scratch costume (480×360)', w: 480, h: 360 }, { l: 'Square 1024', w: 1024, h: 1024 }, { l: 'Square 512', w: 512, h: 512 },
+  { l: 'HD 1920×1080', w: 1920, h: 1080 }, { l: '4K 3840×2160', w: 3840, h: 2160 }, { l: 'Portrait 1080×1920', w: 1080, h: 1920 },
+  { l: 'Icon 256', w: 256, h: 256 }, { l: 'Sprite 128', w: 128, h: 128 }, { l: 'A4 (2480×3508)', w: 2480, h: 3508 }, { l: 'Banner 1500×500', w: 1500, h: 500 },
+];
+export function sizeDialog(mode: 'new' | 'page') {
+  const p = store.page;
+  let w = mode === 'page' ? p.w : 480, hh = mode === 'page' ? p.h : 360, bg: string | null = mode === 'page' ? p.bg : null;
+  let scaleContent = false;
+  const wIn = numInput(w, v => (w = v), { min: 1, max: 20000, label: 'W', unit: 'px' });
+  const hIn = numInput(hh, v => (hh = v), { min: 1, max: 20000, label: 'H', unit: 'px' });
+  const presets = h('div', { class: 'presets' }, PRESETS.map(pr => h('button', { class: 'preset', onclick: () => { w = pr.w; hh = pr.h; (wIn as any).set(w); (hIn as any).set(hh); } },
+    h('span', { class: 'preset-box', style: { aspectRatio: `${pr.w}/${pr.h}` } }), h('span', null, pr.l))));
+  const body = h('div', null, presets, h('div', { class: 'form-inline' }, wIn, h('button', { class: 'mini-btn', 'data-tip': 'Swap', onclick: () => { [w, hh] = [hh, w]; (wIn as any).set(w); (hIn as any).set(hh); } }, '⇄'), hIn),
+    row('Background', segmented(bg ? 'color' : 'none', [{ v: 'none', l: 'Transparent' }, { v: 'color', l: 'White' }], v => { bg = v === 'none' ? null : '#ffffffff'; })),
+    mode === 'page' ? row('Content', checkbox(false, 'Scale artwork to fit', v => (scaleContent = v))) : '');
+  modal(mode === 'new' ? 'New drawing' : 'Page size', body, [{ label: 'Cancel' }, { label: mode === 'new' ? 'Create' : 'Apply', primary: true, run: () => {
+    if (mode === 'new') { newDocument(w, hh); store.page.bg = bg; store.resetHistory(); store.live(); }
+    else {
+      const sx = w / p.w, sy = hh / p.h;
+      if (scaleContent) { const s = Math.min(sx, sy); import('../ops').then(m => { p.layers.forEach(l => l.items.forEach(i => m.applyTransform(i, [s, 0, 0, s, (w - p.w * s) / 2, (hh - p.h * s) / 2], true))); p.w = w; p.h = hh; p.bg = bg; store.commit('Page size'); store.emit('fit'); }); return; }
+      p.w = w; p.h = hh; p.bg = bg; store.commit('Page size'); store.emit('fit');
+    }
+  } }], { wide: true });
+}
+
+// ---------- auto shade ----------
+let shadeOpts: AutoShadeOpts = { ...autoShadeDefaults };
+export function autoShadeDialog() {
+  if (!store.selectedPaths().length) { (window as any).tpToast?.('Select one or more filled shapes first'); return; }
+  const o = { ...shadeOpts };
+  const dial = h('div', { class: 'light-dial' }, h('div', { class: 'light-dot' }));
+  const placeDot = () => { const a = (o.angle * Math.PI) / 180; (dial.firstChild as HTMLElement).style.transform = `translate(${Math.cos(a) * 34}px, ${-Math.sin(a) * 34}px)`; };
+  let preview: string[] = [];
+  const apply = () => {
+    if (preview.length) { store.undo(); preview = []; }
+    preview = autoShade(o) || [];
+  };
+  dial.addEventListener('pointerdown', e => {
+    dial.setPointerCapture(e.pointerId);
+    const set = (ev: PointerEvent) => { const r = dial.getBoundingClientRect(); o.angle = Math.round(((Math.atan2(-(ev.clientY - r.top - r.height / 2), ev.clientX - r.left - r.width / 2) * 180) / Math.PI + 360) % 360); placeDot(); angleIn.set(o.angle); };
+    set(e);
+    const mv = (ev: PointerEvent) => set(ev);
+    const up = () => { dial.removeEventListener('pointermove', mv); dial.removeEventListener('pointerup', up); apply(); };
+    dial.addEventListener('pointermove', mv); dial.addEventListener('pointerup', up);
+  });
+  const angleIn = numInput(o.angle, v => { o.angle = v; placeDot(); apply(); }, { min: 0, max: 360, unit: '°', label: 'Light angle' }) as any;
+  const body = h('div', { class: 'shade-dlg' },
+    h('div', { class: 'shade-left' }, dial, h('div', { class: 'hint center' }, 'Drag to set the light direction')),
+    h('div', { class: 'shade-right' },
+      row('Mode', segmented(o.mode, [{ v: 'both', l: 'Shadow + light' }, { v: 'shadow', l: 'Shadow' }, { v: 'light', l: 'Light' }, { v: 'rim', l: 'Rim' }], v => { o.mode = v; apply(); })),
+      angleIn,
+      numInput(o.depth, v => { o.depth = v; apply(); }, { min: 1, max: 400, label: 'Depth', unit: 'px' }),
+      numInput(o.amount * 100, v => { o.amount = v / 100; apply(); }, { min: 0, max: 100, label: 'Strength', unit: '%' }),
+      numInput(o.hueShift * 100, v => { o.hueShift = v / 100; apply(); }, { min: 0, max: 300, label: 'Hue shift', unit: '%' }),
+      numInput(o.soft, v => { o.soft = v; apply(); }, { min: 0, max: 60, label: 'Softness', unit: 'px', step: 0.5 }),
+      row('Blend', select(o.blend as any, [{ v: 'normal', l: 'Normal' }, { v: 'multiply', l: 'Multiply' }, { v: 'screen', l: 'Screen' }, { v: 'overlay', l: 'Overlay' }, { v: 'soft-light', l: 'Soft light' }], v => { o.blend = v; apply(); })),
+      h('div', { class: 'hint' }, 'Shading pieces are clipped inside each shape, so you can keep editing them with the Reshape tool.')));
+  placeDot();
+  apply();
+  modal('Auto Shade', body, [{ label: 'Cancel', run: () => { if (preview.length) store.undo(); } }, { label: 'Apply', primary: true, run: () => { shadeOpts = { ...o }; preview = []; } }], { wide: true, onClose: () => { /* keep */ } });
+}
+
+// ---------- step & repeat ----------
+let repOpts: RepeatOpts = { count: 5, dx: 20, dy: 0, rot: 0, scale: 100, fade: 0, pivot: 'self' };
+export function repeatDialog(radial = false) {
+  if (!store.selection.length) { (window as any).tpToast?.('Select something to repeat'); return; }
+  const o: RepeatOpts = radial ? { count: 7, dx: 0, dy: 0, rot: 45, scale: 100, fade: 0, pivot: 'self' } : { ...repOpts };
+  let previewing = false;
+  const apply = () => { if (previewing) store.undo(); stepRepeat(o); previewing = true; };
+  if (radial) { const n = 8; o.count = n - 1; o.rot = 360 / n; }
+  const body = h('div', { class: 'grid2' },
+    numInput(o.count, v => { o.count = Math.round(v); if (radial) o.rot = 360 / (o.count + 1); apply(); }, { min: 1, max: 200, label: 'Copies' }),
+    numInput(o.rot, v => { o.rot = v; apply(); }, { min: -360, max: 360, label: 'Rotate', unit: '°' }),
+    numInput(o.dx, v => { o.dx = v; apply(); }, { label: 'Offset X', unit: 'px' }),
+    numInput(o.dy, v => { o.dy = v; apply(); }, { label: 'Offset Y', unit: 'px' }),
+    numInput(o.scale, v => { o.scale = v; apply(); }, { min: 1, max: 400, label: 'Scale', unit: '%' }),
+    numInput(o.fade, v => { o.fade = v; apply(); }, { min: 0, max: 100, label: 'Fade', unit: '%' }),
+    row('Pivot', segmented(o.pivot, [{ v: 'self', l: 'Selection centre' }, { v: 'artboard', l: 'Page centre' }], v => { o.pivot = v; apply(); })));
+  apply();
+  modal(radial ? 'Radial Repeat' : 'Step & Repeat', body, [{ label: 'Cancel', run: () => { if (previewing) store.undo(); } }, { label: 'Apply', primary: true, run: () => { if (!radial) repOpts = { ...o }; } }]);
+}
+
+// ---------- simple parametric path dialogs ----------
+export function paramDialog(title: string, fields: { key: string; label: string; v: number; min?: number; max?: number; step?: number; unit?: string }[], run: (vals: Record<string, number>) => void) {
+  const vals: Record<string, number> = {}; fields.forEach(f => (vals[f.key] = f.v));
+  let previewing = false;
+  const apply = () => { if (previewing) store.undo(); run(vals); previewing = true; };
+  const body = h('div', { class: 'grid1' }, fields.map(f => numInput(f.v, v => { vals[f.key] = v; apply(); }, { min: f.min, max: f.max, step: f.step, label: f.label, unit: f.unit })));
+  apply();
+  modal(title, body, [{ label: 'Cancel', run: () => { if (previewing) store.undo(); } }, { label: 'Apply', primary: true }]);
+}
+let offsetV = 6;
+export const offsetDialog = () => paramDialog('Offset Path', [{ key: 'd', label: 'Offset', v: offsetV, min: -200, max: 200, unit: 'px' }], v => { offsetV = v.d; offsetPath(v.d); });
+export const roughenDialog = () => paramDialog('Roughen', [{ key: 's', label: 'Size', v: 4, min: 0, max: 100, unit: 'px' }, { key: 'd', label: 'Detail', v: 10, min: 1, max: 60 }], v => roughen(v.s, v.d));
+export const zigzagDialog = () => paramDialog('Zig-zag', [{ key: 'a', label: 'Size', v: 5, min: 0, max: 100, unit: 'px' }, { key: 'f', label: 'Spacing', v: 10, min: 2, max: 200, unit: 'px' }], v => wiggle(v.a, v.f));
+export const simplifyDialog = () => paramDialog('Simplify', [{ key: 't', label: 'Tolerance', v: 2.5, min: 0.1, max: 50, step: 0.1 }], v => simplify(v.t));
+export const castShadowDialog = () => paramDialog('Cast Shadow', [{ key: 'a', label: 'Lean', v: 35, min: -80, max: 80, unit: '°' }, { key: 'l', label: 'Length', v: 50, min: 5, max: 200, unit: '%' }, { key: 'o', label: 'Opacity', v: 30, min: 0, max: 100, unit: '%' }, { key: 'b', label: 'Blur', v: 3, min: 0, max: 40, unit: 'px' }], v => castShadow(v.a, v.l / 100, v.o / 100, v.b));
+
+export function confirmDialog(title: string, text: string, ok: string, run: () => void) {
+  modal(title, h('p', { class: 'para' }, text), [{ label: 'Cancel' }, { label: ok, primary: true, run }]);
+}
+export function promptDialog(title: string, value: string, run: (v: string) => void) {
+  const i = h('input', { class: 'text-in', value }) as HTMLInputElement;
+  i.addEventListener('keydown', e => e.stopPropagation());
+  modal(title, i, [{ label: 'Cancel' }, { label: 'OK', primary: true, run: () => run(i.value) }]);
+  setTimeout(() => i.select(), 10);
+}

@@ -1,0 +1,436 @@
+import { h, numInput, select, slider, checkbox, iconBtn, popover, menu, segmented, closePopover } from './dom';
+import { store } from '../store';
+import { I } from './icons';
+import { Item, PathItem, TextItem, ImageItem, BLENDS, FONTS, Paint, Layer, Effect, NONE } from '../model';
+import { paintPicker, paintCss } from './colorpicker';
+import { EFFECTS, effectDef, newEffect } from '../effects';
+import * as ops from '../ops';
+import { decompose, translate, scaleM, rotateM, mul } from '../geom';
+import { renderItems } from '../render';
+import { run, shortcutFor } from '../commands';
+import { promptDialog } from './dialogs';
+
+let suppress = 0;
+/** Run a panel-originated live update without rebuilding the panel underneath the user. */
+export function quiet(fn: () => void) { suppress++; try { fn(); } finally { suppress--; } }
+const live = () => quiet(() => store.live());
+const commit = (label: string) => quiet(() => store.commit(label));
+
+const section = (title: string, body: (HTMLElement | null | false)[], extra?: HTMLElement, open = true) => {
+  const sec = h('section', { class: 'psec' + (open ? '' : ' closed') },
+    h('div', { class: 'psec-head', onclick: (e: MouseEvent) => { if ((e.target as HTMLElement).closest('.psec-extra')) return; sec.classList.toggle('closed'); collapsed[title] = sec.classList.contains('closed'); } },
+      h('span', { class: 'psec-caret', html: I.chevronDown }), h('span', { class: 'psec-title' }, title), extra ? h('span', { class: 'psec-extra' }, extra) : null),
+    h('div', { class: 'psec-body' }, ...body.filter(Boolean) as HTMLElement[]));
+  if (collapsed[title]) sec.classList.add('closed');
+  return sec;
+};
+const collapsed: Record<string, boolean> = {};
+
+export function paintButton(get: () => Paint, set: (p: Paint, final: boolean) => void, label: string, o: { allowNone?: boolean } = {}) {
+  const sw = h('span', { class: 'paint-sw' });
+  const b = h('button', { class: 'paint-btn', 'data-tip': label }, sw, h('span', { class: 'paint-caret', html: I.chevronDown }));
+  const paint = () => (sw.style.background = paintCss(get()));
+  paint();
+  b.addEventListener('click', () => {
+    popover(b, paintPicker(get(), (p, final) => { set(p, final); paint(); }, { title: label, ...o }), { cls: 'picker-pop' });
+  });
+  (b as any).refresh = paint;
+  return b;
+}
+
+// ======================= Properties =======================
+export const propsEl = h('div', { class: 'props' });
+let queued = false;
+export function renderProps() {
+  if (queued) return; queued = true;
+  requestAnimationFrame(() => { queued = false; buildProps(); });
+}
+function buildProps() {
+  const sel = store.selected();
+  const scroll = propsEl.scrollTop;
+  propsEl.innerHTML = '';
+  if (!sel.length) { propsEl.append(...pageProps()); propsEl.scrollTop = scroll; return; }
+  const first = sel[0];
+  const head = h('div', { class: 'props-head' },
+    h('span', { class: 'props-kind' }, sel.length > 1 ? `${sel.length} objects` : kindLabel(first)),
+    sel.length === 1 ? h('input', { class: 'props-name', value: first.name, onkeydown: (e: KeyboardEvent) => { e.stopPropagation(); if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }, onchange: (e: Event) => { first.name = (e.target as HTMLInputElement).value; commit('Rename'); renderLayers(); } }) : null);
+  propsEl.append(head);
+  propsEl.append(transformSection());
+  const shapeSec = shapeSection(sel); if (shapeSec) propsEl.append(shapeSec);
+  if (sel.some(i => i.type === 'path' || i.type === 'text')) propsEl.append(appearanceSection(sel));
+  else propsEl.append(layerLikeSection(sel));
+  if (first.type === 'text' && sel.length === 1) propsEl.append(textSection(first));
+  if (first.type === 'image' && sel.length === 1) propsEl.append(imageSection(first));
+  propsEl.append(effectsSection(sel));
+  propsEl.append(actionsSection(sel));
+  propsEl.scrollTop = scroll;
+}
+const kindLabel = (i: Item) => i.type === 'path' ? (i.shape ? { rect: 'Rectangle', ellipse: 'Ellipse', polygon: 'Polygon', star: 'Star' }[i.shape.k] : 'Path') : i.type === 'text' ? 'Text' : i.type === 'image' ? 'Bitmap' : 'Group';
+
+function transformSection() {
+  const b = store.selectionBounds() || { x: 0, y: 0, w: 0, h: 0 };
+  const single = store.selection.length === 1 ? store.selected()[0] : null;
+  const rot = single ? Math.round((decompose(store.worldMatrix(single.id)).rot * 180) / Math.PI * 10) / 10 : 0;
+  let ratio = keepRatio;
+  const apply = (W: number[], final: boolean, label: string) => {
+    if (!final) { if (!liveT) liveT = new Map(store.selection.map(id => [id, JSON.stringify(store.get(id))])); else restoreLive(); }
+    else if (liveT) restoreLive();
+    ops.transformSelection(W as any);
+    if (final) { liveT = null; commit(label); renderProps(); } else live();
+  };
+  const cur = () => store.selectionBounds() || b;
+  const xIn = numInput(b.x, (v, f) => { const c = liveT ? b : cur(); apply(translate(v - c.x, 0), f, 'Move'); }, { label: 'X', width: '100%' });
+  const yIn = numInput(b.y, (v, f) => { const c = liveT ? b : cur(); apply(translate(0, v - c.y), f, 'Move'); }, { label: 'Y', width: '100%' });
+  const wIn = numInput(b.w, (v, f) => { const c = liveT ? b : cur(); const s = v / (c.w || 1); apply(scaleM(s, ratio ? s : 1, c.x, c.y), f, 'Resize'); }, { label: 'W', min: 0.1, width: '100%' });
+  const hIn = numInput(b.h, (v, f) => { const c = liveT ? b : cur(); const s = v / (c.h || 1); apply(scaleM(ratio ? s : 1, s, c.x, c.y), f, 'Resize'); }, { label: 'H', min: 0.1, width: '100%' });
+  const rIn = numInput(rot, (v, f) => { const c = liveT ? b : cur(); apply(rotateM(((v - rot) * Math.PI) / 180, c.x + c.w / 2, c.y + c.h / 2), f, 'Rotate'); }, { label: '∠', unit: '°', width: '100%' });
+  const lockBtn = h('button', { class: 'mini-btn ratio' + (ratio ? ' on' : ''), 'data-tip': 'Keep proportions', html: ratio ? I.lock : I.unlock, onclick: () => { ratio = keepRatio = !keepRatio; lockBtn.classList.toggle('on', ratio); lockBtn.innerHTML = ratio ? I.lock : I.unlock; } });
+  return section('Transform', [
+    h('div', { class: 'grid-xy' }, xIn, yIn, wIn, hIn, rIn, h('div', { class: 'tr-btns' }, lockBtn,
+      iconBtn(I.flipH, 'Flip horizontal', () => ops.flip('h'), { key: shortcutFor('obj.flipH'), cls: 'mini' }),
+      iconBtn(I.flipV, 'Flip vertical', () => ops.flip('v'), { key: shortcutFor('obj.flipV'), cls: 'mini' }),
+      iconBtn(I.rotate, 'Rotate 90°', () => ops.rotateSelection(90), { key: shortcutFor('obj.rotCW'), cls: 'mini' }))),
+    h('div', { class: 'align-row' },
+      ...(['left', 'hcenter', 'right', 'top', 'vcenter', 'bottom'] as const).map(k => iconBtn((I.align as any)[k], ({ left: 'Align left', hcenter: 'Align centre', right: 'Align right', top: 'Align top', vcenter: 'Align middle', bottom: 'Align bottom' })[k], () => ops.align(k), { key: shortcutFor('align.' + k), cls: 'mini' })),
+      iconBtn(I.align.distH, 'Distribute horizontally', () => ops.distribute('h'), { cls: 'mini', disabled: store.selection.length < 3 }),
+      iconBtn(I.align.distV, 'Distribute vertically', () => ops.distribute('v'), { cls: 'mini', disabled: store.selection.length < 3 })),
+    store.selection.length === 1 ? h('div', { class: 'hint' }, 'A single object aligns to the page.') : null,
+  ]);
+}
+let keepRatio = false;
+let liveT: Map<string, string> | null = null;
+function restoreLive() { if (!liveT) return; for (const [id, j] of liveT) { const f = store.find(id); if (f) f.parent[f.index] = JSON.parse(j); } }
+
+function shapeSection(sel: Item[]) {
+  const shapes = sel.filter(i => i.type === 'path' && i.shape) as PathItem[];
+  if (!shapes.length || shapes.length !== sel.length) return null;
+  const s = shapes[0].shape!;
+  const set = (fn: (p: PathItem) => void, final: boolean, label: string) => { shapes.forEach(p => { if (p.shape && p.shape.k === s.k) fn(p); }); final ? commit(label) : live(); };
+  const kids: HTMLElement[] = [];
+  if (s.k === 'rect') {
+    const maxR = Math.min(Math.abs(s.w), Math.abs(s.h)) / 2;
+    let indiv = !s.r.every(v => v === s.r[0]);
+    const all = numInput(s.r[0], (v, f) => set(p => { if (p.shape?.k === 'rect') p.shape.r = [v, v, v, v]; }, f, 'Corner radius'), { label: 'Radius', min: 0, max: maxR, unit: 'px' });
+    const four = h('div', { class: 'grid4' }, ...[0, 1, 2, 3].map(i => numInput(s.r[i], (v, f) => set(p => { if (p.shape?.k === 'rect') p.shape.r[i] = v; }, f, 'Corner radius'), { min: 0, max: maxR, width: '100%' })));
+    four.style.display = indiv ? '' : 'none';
+    kids.push(h('div', { class: 'row' }, all, h('button', { class: 'mini-btn', 'data-tip': 'Individual corners', onclick: () => { indiv = !indiv; four.style.display = indiv ? '' : 'none'; } }, '⌗')), four);
+    kids.push(slider(s.r[0], 0, Math.max(1, maxR), 0.5, (v, f) => set(p => { if (p.shape?.k === 'rect') p.shape.r = [v, v, v, v]; }, f, 'Corner radius')));
+  }
+  if (s.k === 'polygon' || s.k === 'star') {
+    kids.push(numInput(s.n, (v, f) => set(p => { if (p.shape && (p.shape.k === 'polygon' || p.shape.k === 'star')) p.shape.n = Math.max(3, Math.round(v)); }, f, s.k === 'star' ? 'Star points' : 'Sides'), { label: s.k === 'star' ? 'Points' : 'Sides', min: 3, max: 100, precision: 0 }));
+    kids.push(slider(s.n, 3, 24, 1, (v, f) => set(p => { if (p.shape && (p.shape.k === 'polygon' || p.shape.k === 'star')) p.shape.n = v; }, f, 'Sides')));
+    if (s.k === 'star') kids.push(numInput((s.ir / s.r) * 100, (v, f) => set(p => { if (p.shape?.k === 'star') p.shape.ir = (p.shape.r * v) / 100; }, f, 'Inner radius'), { label: 'Inner', min: 1, max: 100, unit: '%' }),
+      slider((s.ir / s.r) * 100, 1, 100, 1, (v, f) => set(p => { if (p.shape?.k === 'star') p.shape.ir = (p.shape.r * v) / 100; }, f, 'Inner radius')));
+    kids.push(numInput(s.cr, (v, f) => set(p => { if (p.shape && (p.shape.k === 'polygon' || p.shape.k === 'star')) p.shape.cr = v; }, f, 'Round corners'), { label: 'Rounding', min: 0, max: 500, unit: 'px' }));
+  }
+  kids.push(h('button', { class: 'btn small', onclick: () => ops.convertToPath() }, 'Convert to editable path'));
+  return section('Shape', kids);
+}
+
+function appearanceSection(sel: Item[]) {
+  const st = sel.filter(i => i.type === 'path' || i.type === 'text') as (PathItem | TextItem)[];
+  const f = st[0];
+  const setAll = (fn: (i: PathItem | TextItem) => void, final: boolean, label: string) => { st.forEach(fn); final ? commit(label) : live(); };
+  const fillBtn = paintButton(() => f.fill, (p, fin) => { setAll(i => (i.fill = JSON.parse(JSON.stringify(p))), fin, 'Fill'); if (fin) { store.fill = p; store.emit('paint'); } }, 'Fill');
+  const strokeBtn = paintButton(() => f.stroke, (p, fin) => { setAll(i => { i.stroke = JSON.parse(JSON.stringify(p)); if (p.t !== 'none' && !i.sw) i.sw = 2; }, fin, 'Outline'); if (fin) { store.stroke = p; store.emit('paint'); } }, 'Outline');
+  const sw = numInput(f.sw, (v, fin) => setAll(i => (i.sw = v), fin, 'Outline width'), { min: 0, max: 400, step: 0.5, label: 'Width', unit: 'px' });
+  const path = f.type === 'path' ? f : null;
+  const strokeOpts = path ? h('div', { class: 'stroke-opts' },
+    segmented(path.cap, [{ v: 'butt', l: 'Butt', tip: 'Flat cap' }, { v: 'round', l: 'Round', tip: 'Round cap' }, { v: 'square', l: 'Square', tip: 'Square cap' }], v => setAll(i => { if (i.type === 'path') i.cap = v; }, true, 'Line cap')),
+    segmented(path.join, [{ v: 'miter', l: 'Miter' }, { v: 'round', l: 'Round' }, { v: 'bevel', l: 'Bevel' }], v => setAll(i => { if (i.type === 'path') i.join = v; }, true, 'Line join')),
+    h('div', { class: 'row' }, h('span', { class: 'field-label' }, 'Dash'),
+      select(path.dash.length ? path.dash.join(' ') : '', [{ v: '', l: 'Solid' }, { v: '4 4', l: '— — —' }, { v: '1 6', l: '· · · ·' }, { v: '12 6', l: '—— ——' }, { v: '12 4 2 4', l: '—·—·' }, { v: '0.1 8', l: 'Dots (round cap)' }], v => setAll(i => { if (i.type === 'path') { i.dash = v ? v.split(' ').map(Number) : []; if (v === '0.1 8') i.cap = 'round'; } }, true, 'Dash')))) : null;
+  const op = Math.round(f.opacity * 100);
+  return section('Appearance', [
+    h('div', { class: 'paint-row' }, h('div', { class: 'paint-col' }, h('span', { class: 'field-label' }, 'Fill'), fillBtn), h('div', { class: 'paint-col' }, h('span', { class: 'field-label' }, 'Outline'), strokeBtn), sw),
+    strokeOpts,
+    h('div', { class: 'row' }, numInput(op, (v, fin) => setAll(i => (i.opacity = v / 100), fin, 'Opacity'), { label: 'Opacity', min: 0, max: 100, unit: '%' }),
+      slider(op, 0, 100, 1, (v, fin) => setAll(i => (i.opacity = v / 100), fin, 'Opacity'))),
+    blendRow(sel),
+    path ? h('div', { class: 'row' }, h('span', { class: 'field-label' }, 'Fill rule'), segmented(path.rule, [{ v: 'nonzero', l: 'Non-zero' }, { v: 'evenodd', l: 'Even-odd' }], v => setAll(i => { if (i.type === 'path') i.rule = v; }, true, 'Fill rule'))) : null,
+  ]);
+}
+function blendRow(sel: Item[]) {
+  return h('div', { class: 'row' },
+    h('span', { class: 'field-label' }, 'Blend'),
+    select(sel[0].blend, BLENDS.map(b => ({ v: b, l: b.replace('-', ' ').replace(/^\w/, c => c.toUpperCase()) })), v => { sel.forEach(i => (i.blend = v)); commit('Blend mode'); }),
+    checkbox(!!sel[0].clip, 'Clip to below', v => { sel.forEach(i => (i.clip = v)); commit(v ? 'Clip to below' : 'Release clip'); renderLayers(); }));
+}
+function layerLikeSection(sel: Item[]) {
+  const op = Math.round(sel[0].opacity * 100);
+  return section('Appearance', [
+    h('div', { class: 'row' }, numInput(op, (v, fin) => { sel.forEach(i => (i.opacity = v / 100)); fin ? commit('Opacity') : live(); }, { label: 'Opacity', min: 0, max: 100, unit: '%' }),
+      slider(op, 0, 100, 1, (v, fin) => { sel.forEach(i => (i.opacity = v / 100)); fin ? commit('Opacity') : live(); })),
+    blendRow(sel),
+    sel[0].type === 'group' ? h('div', { class: 'row' },
+      paintButton(() => ({ t: 'solid', c: '#9966ffff' }), (p, fin) => { if (fin) { const visit = (i: Item) => { if (i.type === 'group') i.children.forEach(visit); else if (i.type !== 'image') { if (i.fill.t !== 'none') i.fill = p; } }; sel.forEach(visit); commit('Recolor group'); } }, 'Recolour all fills'),
+      h('span', { class: 'hint' }, 'Recolour every fill in the group')) : null,
+  ]);
+}
+function textSection(t: TextItem) {
+  const set = (fn: (t: TextItem) => void, final: boolean, label: string) => { fn(t); final ? commit(label) : live(); };
+  return section('Text', [
+    h('textarea', { class: 'text-area', rows: 2, onkeydown: (e: KeyboardEvent) => e.stopPropagation(), oninput: (e: Event) => set(x => (x.text = (e.target as HTMLTextAreaElement).value), false, 'Text'), onchange: () => commit('Edit text') }, t.text),
+    h('div', { class: 'row' }, select(t.font, FONTS.map(f => ({ v: f.label, l: f.label })), v => { set(x => (x.font = v), true, 'Font'); store.opts.textFont = v; }),
+      numInput(t.size, (v, f) => set(x => (x.size = v), f, 'Font size'), { min: 1, max: 1000, unit: 'px', width: '3.5rem' })),
+    h('div', { class: 'row' },
+      select(String(t.weight), [300, 400, 500, 600, 700, 800, 900].map(w => ({ v: String(w), l: ({ 300: 'Light', 400: 'Regular', 500: 'Medium', 600: 'Semibold', 700: 'Bold', 800: 'Extra bold', 900: 'Black' } as any)[w] })), v => set(x => (x.weight = +v), true, 'Font weight')),
+      h('button', { class: 'mini-btn' + (t.italic ? ' on' : ''), style: { fontStyle: 'italic' }, onclick: () => set(x => (x.italic = !x.italic), true, 'Italic') }, 'I'),
+      segmented(t.align, [{ v: 'start', l: '⯇' , tip: 'Align left' }, { v: 'middle', l: '≡', tip: 'Centre' }, { v: 'end', l: '⯈', tip: 'Align right' }], v => set(x => (x.align = v), true, 'Text align'))),
+    h('div', { class: 'grid2' },
+      numInput(t.ls, (v, f) => set(x => (x.ls = v), f, 'Letter spacing'), { label: 'Spacing', step: 0.5, unit: 'px' }),
+      numInput(t.lh, (v, f) => set(x => (x.lh = v), f, 'Line height'), { label: 'Line', step: 0.05, min: 0.5, max: 4, precision: 2 })),
+  ]);
+}
+function imageSection(im: ImageItem) {
+  return section('Bitmap', [
+    checkbox(!!im.pixelated, 'Pixel art (no smoothing)', v => { im.pixelated = v; commit('Pixelated'); }),
+    h('div', { class: 'hint' }, 'Bitmaps support opacity, blend modes, clipping and all effects.'),
+  ]);
+}
+
+// ---------- effects ----------
+const fxOpen = new Set<string>();
+function effectsSection(sel: Item[]) {
+  const it = sel[0];
+  const addBtn = h('button', { class: 'mini-btn add', 'data-tip': 'Add effect', html: I.plus });
+  addBtn.addEventListener('click', e => {
+    e.stopPropagation();
+    const groups = [...new Set(EFFECTS.map(x => x.group))];
+    menu(addBtn, groups.map(g => ({ label: g, sub: EFFECTS.filter(x => x.group === g).map(x => ({ label: x.label, run: () => { const ne = newEffect(x.type); fxOpen.add(ne.id); sel.forEach(i => i.fx.push({ ...ne, p: { ...ne.p }, id: i === it ? ne.id : ne.id + i.id.slice(-3) })); commit('Add ' + x.label); renderProps(); } })) })));
+  });
+  const list = h('div', { class: 'fx-list' });
+  if (!it.fx.length) list.append(h('div', { class: 'fx-empty' }, 'No effects. Add shadows, glows, bevels, grain, blur…', h('div', { class: 'fx-quick' },
+    ...(['dropShadow', 'innerShadow', 'bevel', 'outerGlow', 'noise'] as const).map(t => h('button', { class: 'chip-btn', onclick: () => { const ne = newEffect(t); fxOpen.add(ne.id); sel.forEach(i => i.fx.push({ ...ne, p: { ...ne.p } })); commit('Add effect'); renderProps(); } }, effectDef(t).label)))));
+  it.fx.forEach((fx, idx) => list.append(effectRow(sel, fx, idx)));
+  return section(`Effects${it.fx.length ? ` (${it.fx.length})` : ''}`, [list], addBtn);
+}
+function effectRow(sel: Item[], fx: Effect, idx: number) {
+  const def = effectDef(fx.type);
+  const eachFx = (fn: (e: Effect) => void) => sel.forEach(i => { const e = i.fx[idx]; if (e && e.type === fx.type) fn(e); });
+  const open = fxOpen.has(fx.id);
+  const body = h('div', { class: 'fx-body' });
+  def.params.forEach(p => {
+    if (p.kind === 'color') {
+      body.append(h('div', { class: 'row' }, h('span', { class: 'field-label' }, p.label), paintButton(() => ({ t: 'solid', c: String(fx.p[p.key]) }), (pp, fin) => { if (pp.t === 'solid') { eachFx(e => (e.p[p.key] = pp.c)); fin ? commit('Effect colour') : live(); } }, p.label, { allowNone: false })));
+    } else {
+      const v = +fx.p[p.key];
+      const n = numInput(v, (nv, fin) => { eachFx(e => (e.p[p.key] = nv)); s.value = String(nv); fin ? commit(def.label) : live(); }, { label: p.label, min: p.min, max: p.max, step: p.step, precision: (p.step || 1) < 0.1 ? 2 : 1 });
+      const s = slider(v, p.min!, p.max!, p.step || 1, (nv, fin) => { eachFx(e => (e.p[p.key] = nv)); (n as any).set(nv); fin ? commit(def.label) : live(); });
+      body.append(h('div', { class: 'fx-param' }, n, s));
+    }
+  });
+  body.style.display = open ? '' : 'none';
+  const row = h('div', { class: 'fx-item' + (fx.on ? '' : ' off') },
+    h('div', { class: 'fx-head' },
+      h('button', { class: 'fx-caret' + (open ? ' open' : ''), html: I.chevronRight, onclick: (e: MouseEvent) => { if (fxOpen.has(fx.id)) fxOpen.delete(fx.id); else fxOpen.add(fx.id); body.style.display = fxOpen.has(fx.id) ? '' : 'none'; (e.currentTarget as HTMLElement).classList.toggle('open'); } }),
+      h('input', { type: 'checkbox', checked: fx.on, 'data-tip': 'Enable', onchange: (e: Event) => { eachFx(x => (x.on = (e.target as HTMLInputElement).checked)); commit('Toggle effect'); renderProps(); } }),
+      h('span', { class: 'fx-name', ondblclick: () => body.style.display = body.style.display ? '' : 'none' }, def.label),
+      h('button', { class: 'mini-btn', 'data-tip': 'Move up', disabled: idx === 0 ? true : undefined, onclick: () => { sel.forEach(i => { if (idx > 0) [i.fx[idx - 1], i.fx[idx]] = [i.fx[idx], i.fx[idx - 1]]; }); commit('Reorder effects'); renderProps(); } }, '↑'),
+      h('button', { class: 'mini-btn', 'data-tip': 'Move down', onclick: () => { sel.forEach(i => { if (idx < i.fx.length - 1) [i.fx[idx + 1], i.fx[idx]] = [i.fx[idx], i.fx[idx + 1]]; }); commit('Reorder effects'); renderProps(); } }, '↓'),
+      h('button', { class: 'mini-btn', 'data-tip': 'Remove', html: I.close, onclick: () => { sel.forEach(i => i.fx.splice(idx, 1)); commit('Remove effect'); renderProps(); } })),
+    body);
+  return row;
+}
+
+function actionsSection(sel: Item[]) {
+  const paths = sel.filter(i => i.type === 'path').length;
+  const b = (icon: string, tipText: string, cmd: string, dis = false) => iconBtn(icon, tipText, () => run(cmd), { key: shortcutFor(cmd), cls: 'mini', disabled: dis });
+  return section('Shape tools', [
+    h('div', { class: 'action-grid' },
+      b(I.unite, 'Union', 'path.unite', paths < 2), b(I.subtract, 'Subtract front', 'path.subtract', paths < 2), b(I.intersect, 'Intersect', 'path.intersect', paths < 2),
+      b(I.exclude, 'Exclude', 'path.exclude', paths < 2), b(I.divide, 'Divide', 'path.divide', paths < 2)),
+    h('div', { class: 'chip-row' },
+      ...[['Auto shade…', 'shade.auto'], ['Gradient shade', 'shade.gradient'], ['Cast shadow…', 'shade.cast'], ['Offset…', 'path.offset'], ['Outline stroke', 'path.outline'], ['Simplify…', 'path.simplify'], ['Smooth', 'path.smooth'], ['Roughen…', 'path.roughen'], ['Step & repeat…', 'obj.repeat'], ['Radial repeat…', 'obj.radial'], ['Clip group', 'obj.clipGroup'], ['To bitmap', 'obj.rasterize']]
+        .map(([l, c]) => h('button', { class: 'chip-btn', 'data-tip': l, 'data-key': shortcutFor(c), onclick: () => run(c) }, l))),
+  ], undefined, true);
+}
+
+function pageProps(): HTMLElement[] {
+  const p = store.page;
+  const bgBtn = paintButton(() => (p.bg ? { t: 'solid', c: p.bg } : NONE), (pp, fin) => { p.bg = pp.t === 'solid' ? pp.c : null; fin ? commit('Background') : live(); }, 'Background', { allowNone: true });
+  return [
+    h('div', { class: 'props-head' }, h('span', { class: 'props-kind' }, 'Page'), h('input', { class: 'props-name', value: p.name, onkeydown: (e: KeyboardEvent) => e.stopPropagation(), onchange: (e: Event) => { p.name = (e.target as HTMLInputElement).value; commit('Rename page'); store.emit('pages'); } })),
+    section('Page', [
+      h('div', { class: 'grid2' },
+        numInput(p.w, v => { p.w = v; commit('Page size'); }, { label: 'W', min: 1, max: 20000, unit: 'px' }),
+        numInput(p.h, v => { p.h = v; commit('Page size'); }, { label: 'H', min: 1, max: 20000, unit: 'px' })),
+      h('div', { class: 'row' }, h('span', { class: 'field-label' }, 'Background'), bgBtn, h('button', { class: 'btn small', onclick: () => run('page.size') }, 'Presets…')),
+    ]),
+    section('Snapping & guides', [
+      checkbox(store.prefs.snapObjects, 'Smart guides', v => { store.prefs.snapObjects = v; store.savePrefs(); store.emit('prefs'); }),
+      checkbox(store.prefs.snapGrid, 'Snap to grid', v => { store.prefs.snapGrid = v; store.savePrefs(); store.emit('prefs'); }),
+      checkbox(store.prefs.showGrid, 'Show grid', v => { store.prefs.showGrid = v; store.savePrefs(); store.live(); store.emit('prefs'); }),
+      checkbox(store.prefs.snapPixel, 'Snap to whole pixels', v => { store.prefs.snapPixel = v; store.savePrefs(); store.emit('prefs'); }),
+      numInput(store.prefs.gridSize, v => { store.prefs.gridSize = Math.max(2, v); store.savePrefs(); store.live(); }, { label: 'Grid', min: 2, max: 500, unit: 'px' }),
+    ]),
+    section('Tips', [h('div', { class: 'tips' },
+      tipLine('Shade Brush', 'U', 'paints shadows that stay inside a shape'),
+      tipLine('Auto shade', shortcutFor('shade.auto'), 'cel-shades selected shapes from a light angle'),
+      tipLine('Fill region', 'Alt+click', 'with Fill fills where shapes overlap'),
+      tipLine('Command palette', shortcutFor('help.palette'), 'runs anything by name'),
+      tipLine('Shortcuts', '?', 'lists and rebinds every key'))]),
+  ];
+}
+const tipLine = (a: string, k: string, b: string) => h('div', { class: 'tip-line' }, h('b', null, a), ' ', h('kbd', null, k), ' ', b);
+
+// ======================= Layers =======================
+export const layersEl = h('div', { class: 'layers' });
+let lQueued = false;
+export function renderLayers() { if (lQueued) return; lQueued = true; requestAnimationFrame(() => { lQueued = false; buildLayers(); }); }
+const expanded = new Set<string>();
+let dragSrc: { kind: 'item' | 'layer'; id: string } | null = null;
+
+function thumb(it: Item): HTMLElement {
+  const box = h('span', { class: 'lthumb' });
+  const b = store.localBox(it.id);
+  if (!b || (!b.w && !b.h)) return box;
+  const { defs, body } = renderItems(store.doc, [{ ...it, m: [1, 0, 0, 1, 0, 0], fx: [], opacity: 1, clip: false, visible: true } as Item]);
+  const pad = Math.max(b.w, b.h) * 0.08 + 1;
+  box.innerHTML = `<svg viewBox="${b.x - pad} ${b.y - pad} ${b.w + pad * 2} ${b.h + pad * 2}" preserveAspectRatio="xMidYMid meet"><defs>${defs.replace(/id="/g, 'id="t' + it.id).replace(/url\(#/g, 'url(#t' + it.id)}</defs>${body.replace(/ id="el-[^"]+"/g, '').replace(/url\(#/g, 'url(#t' + it.id)}</svg>`;
+  return box;
+}
+function buildLayers() {
+  const p = store.page;
+  layersEl.innerHTML = '';
+  const list = h('div', { class: 'layer-list' });
+  const selSet = new Set(store.selection);
+  [...p.layers].reverse().forEach(l => {
+    const active = l.id === store.layer.id;
+    const open = !l.collapsed;
+    const lrow = h('div', { class: 'lrow layer' + (active ? ' active' : '') + (l.visible ? '' : ' hidden-row'), draggable: 'true', 'data-layer': l.id },
+      h('button', { class: 'lcaret' + (open ? ' open' : ''), html: I.chevronRight, onclick: (e: MouseEvent) => { e.stopPropagation(); l.collapsed = !l.collapsed; buildLayers(); } }),
+      h('span', { class: 'lname', ondblclick: () => promptDialog('Rename layer', l.name, v => { l.name = v || l.name; commit('Rename layer'); buildLayers(); }) }, l.name, l.clip ? h('span', { class: 'ltag' }, 'clip') : null, l.opacity < 1 ? h('span', { class: 'ltag' }, Math.round(l.opacity * 100) + '%') : null),
+      h('span', { class: 'lcount' }, String(l.items.length)),
+      toggleBtn(l.locked ? I.lock : I.unlock, 'Lock layer', l.locked, () => { l.locked = !l.locked; commit('Lock layer'); }),
+      toggleBtn(l.visible ? I.eye : I.eyeOff, 'Show/hide layer', !l.visible, () => { l.visible = !l.visible; commit('Layer visibility'); }));
+    lrow.addEventListener('click', () => { store.activeLayer = l.id; store.scope = null; buildLayers(); store.emit('layer'); });
+    lrow.addEventListener('contextmenu', e => { e.preventDefault(); store.activeLayer = l.id; layerMenu(e, l); });
+    dnd(lrow, { kind: 'layer', id: l.id });
+    list.append(lrow);
+    if (open) itemRows(l.items, 1, list, selSet, l);
+  });
+  const al = store.layer;
+  const footer = h('div', { class: 'layer-foot' },
+    h('div', { class: 'row' },
+      numInput(Math.round(al.opacity * 100), (v, f) => { al.opacity = v / 100; f ? commit('Layer opacity') : live(); }, { label: 'Opacity', min: 0, max: 100, unit: '%' }),
+      select(al.blend, BLENDS.map(b => ({ v: b, l: b.replace('-', ' ') })), v => { al.blend = v; commit('Layer blend'); })),
+    h('div', { class: 'layer-btns' },
+      iconBtn(I.plus, 'New layer', () => run('layer.new'), { key: shortcutFor('layer.new'), cls: 'mini' }),
+      iconBtn(I.duplicate, 'Duplicate layer', () => run('layer.duplicate'), { cls: 'mini' }),
+      iconBtn(I.merge, 'Merge down', () => run('layer.mergeDown'), { key: shortcutFor('layer.mergeDown'), cls: 'mini' }),
+      iconBtn(I.clip, 'Clip layer to layer below', () => { al.clip = !al.clip; commit('Clip layer'); buildLayers(); }, { cls: 'mini', active: !!al.clip }),
+      h('span', { class: 'grow' }),
+      iconBtn(I.trash, 'Delete layer', () => run('layer.delete'), { cls: 'mini' })));
+  layersEl.append(list, footer);
+  const selRow = list.querySelector('.lrow.sel'); if (selRow) (selRow as HTMLElement).scrollIntoView({ block: 'nearest' });
+}
+function toggleBtn(icon: string, tipText: string, on: boolean, fn: () => void) {
+  return h('button', { class: 'ltoggle' + (on ? ' on' : ''), 'data-tip': tipText, html: icon, onclick: (e: MouseEvent) => { e.stopPropagation(); fn(); buildLayers(); } });
+}
+function itemRows(items: Item[], depth: number, list: HTMLElement, selSet: Set<string>, layer: Layer) {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i];
+    const isGroup = it.type === 'group';
+    const open = expanded.has(it.id);
+    const row = h('div', { class: 'lrow item' + (selSet.has(it.id) ? ' sel' : '') + (it.visible ? '' : ' hidden-row') + (it.clip ? ' clipped' : ''), draggable: 'true', style: { paddingLeft: depth * 14 + 'px' } },
+      isGroup ? h('button', { class: 'lcaret' + (open ? ' open' : ''), html: I.chevronRight, onclick: (e: MouseEvent) => { e.stopPropagation(); open ? expanded.delete(it.id) : expanded.add(it.id); buildLayers(); } }) : h('span', { class: 'lcaret-sp' }),
+      it.clip ? h('span', { class: 'lclip', 'data-tip': 'Clipped to the item below' }, '↳') : null,
+      thumb(it),
+      h('span', { class: 'lname', ondblclick: (e: MouseEvent) => { e.stopPropagation(); promptDialog('Rename', it.name, v => { it.name = v || it.name; commit('Rename'); buildLayers(); renderProps(); }); } }, it.name, it.fx.length ? h('span', { class: 'ltag fx', html: I.fx }) : null),
+      toggleBtn(it.locked ? I.lock : I.unlock, 'Lock', it.locked, () => { it.locked = !it.locked; if (it.locked) store.selection = store.selection.filter(x => x !== it.id); commit('Lock'); store.emit('selection'); }),
+      toggleBtn(it.visible ? I.eye : I.eyeOff, 'Show/hide', !it.visible, () => { it.visible = !it.visible; commit('Visibility'); }));
+    row.addEventListener('click', e => {
+      store.scope = null;
+      const f = store.find(it.id);
+      if (f && f.path.length) store.scope = f.path[f.path.length - 1].id;
+      if (e.shiftKey || e.ctrlKey || e.metaKey) store.toggle(it.id); else store.select([it.id]);
+      store.activeLayer = layer.id;
+    });
+    row.addEventListener('contextmenu', e => { e.preventDefault(); if (!store.selection.includes(it.id)) store.select([it.id]); (window as any).tpContext?.(e); });
+    dnd(row, { kind: 'item', id: it.id });
+    list.append(row);
+    if (isGroup && open) itemRows(it.children, depth + 1, list, selSet, layer);
+  }
+}
+function dnd(row: HTMLElement, src: { kind: 'item' | 'layer'; id: string }) {
+  row.addEventListener('dragstart', e => { dragSrc = src; e.dataTransfer!.effectAllowed = 'move'; row.classList.add('dragging'); });
+  row.addEventListener('dragend', () => { dragSrc = null; row.classList.remove('dragging'); });
+  row.addEventListener('dragover', e => {
+    if (!dragSrc || dragSrc.id === src.id) return;
+    e.preventDefault();
+    const r = row.getBoundingClientRect();
+    const pos = e.clientY < r.top + r.height / 3 ? 'above' : e.clientY > r.bottom - r.height / 3 ? 'below' : 'into';
+    row.dataset.drop = pos;
+  });
+  row.addEventListener('dragleave', () => delete row.dataset.drop);
+  row.addEventListener('drop', e => {
+    e.preventDefault();
+    const pos = row.dataset.drop; delete row.dataset.drop;
+    if (!dragSrc) return;
+    const p = store.page;
+    if (dragSrc.kind === 'layer') {
+      if (src.kind !== 'layer') return;
+      const from = p.layers.findIndex(l => l.id === dragSrc!.id); const [l] = p.layers.splice(from, 1);
+      let to = p.layers.findIndex(x => x.id === src.id);
+      // list is displayed top-first, so "above" means higher index
+      if (pos !== 'below') to += 1;
+      p.layers.splice(to, 0, l);
+      commit('Reorder layers'); buildLayers(); return;
+    }
+    const f = store.find(dragSrc.id); if (!f) return;
+    const W = store.parentMatrix(dragSrc.id);
+    if (src.kind === 'layer') {
+      const dst = store.findLayer(src.id)!;
+      f.parent.splice(f.index, 1); ops.applyTransform(f.item, W, false); dst.items.push(f.item);
+    } else {
+      if (src.id === dragSrc.id) return;
+      const t = store.find(src.id); if (!t) return;
+      if (t.path.some(g => g.id === dragSrc!.id)) return; // cannot drop into own child
+      f.parent.splice(f.index, 1);
+      ops.applyTransform(f.item, W, false);
+      if (pos === 'into' && t.item.type === 'group') {
+        ops.applyTransform(f.item, mul(invM(store.worldMatrix(t.item.id)), [1, 0, 0, 1, 0, 0]), false);
+        t.item.children.push(f.item); expanded.add(t.item.id);
+      } else {
+        const t2 = store.find(src.id)!;
+        ops.applyTransform(f.item, invM(store.parentMatrix(src.id)), false);
+        t2.parent.splice(pos === 'above' ? t2.index + 1 : t2.index, 0, f.item);
+      }
+    }
+    commit('Reorder'); buildLayers();
+  });
+}
+import { inv as invM } from '../geom';
+function layerMenu(e: MouseEvent, l: Layer) {
+  menu({ x: e.clientX, y: e.clientY }, [
+    { label: 'Rename…', run: () => promptDialog('Rename layer', l.name, v => { l.name = v || l.name; commit('Rename layer'); buildLayers(); }) },
+    { label: 'Duplicate', run: () => ops.duplicateLayer(l.id) },
+    { label: 'Merge down', run: () => ops.mergeDown(l.id) },
+    { label: 'Select all on layer', run: () => store.select(l.items.filter(i => !i.locked && i.visible).map(i => i.id)) },
+    { label: 'Move selection here', run: () => ops.moveToLayer(l.id), disabled: !store.selection.length },
+    { sep: true },
+    { label: 'Clip to layer below', checked: !!l.clip, run: () => { l.clip = !l.clip; commit('Clip layer'); buildLayers(); } },
+    { label: 'Delete', run: () => ops.deleteLayer(l.id) },
+  ]);
+}
+
+// ======================= History =======================
+export const historyEl = h('div', { class: 'history' });
+export function renderHistory() {
+  const { undo, redo } = store.historyLabels;
+  historyEl.innerHTML = '';
+  const add = (label: string, cls: string, fn?: () => void) => historyEl.append(h('div', { class: 'hrow ' + cls, onclick: fn }, label));
+  add('Open', undo.length ? '' : 'cur', undo.length ? () => store.jumpHistory(undo.length) : undefined);
+  undo.forEach((l, i) => add(l, i === undo.length - 1 ? 'cur' : '', () => store.jumpHistory(undo.length - 1 - i)));
+  [...redo].reverse().forEach((l, i) => add(l, 'redo', () => store.jumpRedo(i + 1)));
+  historyEl.scrollTop = historyEl.scrollHeight;
+}
+
+store.on(w => {
+  if (w === 'selection') { renderProps(); renderLayers(); }
+  else if (w === 'doc') { if (!suppress) renderProps(); renderLayers(); }
+  else if (w === 'history') renderHistory();
+  else if (w === 'layer' || w === 'pages') { renderLayers(); renderProps(); }
+});
+void closePopover;

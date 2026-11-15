@@ -1,0 +1,238 @@
+import { store } from './store';
+import * as ops from './ops';
+import * as io from './io';
+import * as dlg from './ui/dialogs';
+import { fit, zoomAt, zoomTo, zoomToRect, isTyping, requestOverlay } from './canvas';
+import { tools, KEvt } from './tools/tool';
+import { EFFECTS, newEffect } from './effects';
+import { newPage, cloneItem, uid } from './model';
+import { shade } from './color';
+import { setNodeType, deleteSelectedNodes, directSelectionCount } from './tools/direct';
+
+export interface Command { id: string; label: string; cat: string; keys: string[]; run: () => void; when?: () => boolean }
+export const commands: Command[] = [];
+export const cmdMap = new Map<string, Command>();
+function add(id: string, label: string, cat: string, keys: string[], run: () => void, when?: () => boolean) {
+  const c = { id, label, cat, keys, run, when }; commands.push(c); cmdMap.set(id, c);
+}
+export function run(id: string) { const c = cmdMap.get(id); if (c && (!c.when || c.when())) c.run(); }
+(window as any).tpRun = run;
+export const keysFor = (id: string) => (store.prefs.keys[id] ?? cmdMap.get(id)?.keys ?? []);
+export function keyLabel(k: string) {
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+  return k.split('+').map(p => ({ mod: mac ? '⌘' : 'Ctrl', shift: mac ? '⇧' : 'Shift', alt: mac ? '⌥' : 'Alt', arrowleft: '←', arrowright: '→', arrowup: '↑', arrowdown: '↓', delete: 'Del', backspace: '⌫', escape: 'Esc', enter: 'Enter', ' ': 'Space', pageup: 'PgUp', pagedown: 'PgDn', tab: 'Tab' } as Record<string, string>)[p] || p.toUpperCase()).join(mac ? '' : '+');
+}
+export const shortcutFor = (id: string) => { const k = keysFor(id)[0]; return k ? keyLabel(k) : ''; };
+
+const has = () => store.selection.length > 0;
+const hasPaths = () => store.selectedPaths().length > 0;
+const two = () => store.selection.length > 1;
+
+// ---------- file ----------
+add('file.new', 'New drawing…', 'File', ['mod+alt+n'], () => dlg.sizeDialog('new'));
+add('file.open', 'Open…', 'File', ['mod+o'], () => io.openProject());
+add('file.save', 'Save project', 'File', ['mod+s'], () => io.saveProject());
+add('file.import', 'Import image / SVG…', 'File', ['mod+i'], async () => { const fs = await io.pickFile('image/*,.svg', true); for (const f of fs) await io.importFile(f); });
+add('file.export', 'Export…', 'File', ['mod+e'], () => dlg.exportDialog());
+add('file.export1k', 'Quick export PNG 1K', 'File', [], () => dlg.quickExport(1024));
+add('file.export2k', 'Quick export PNG 2K', 'File', ['mod+shift+e'], () => dlg.quickExport(2048));
+add('file.export3k', 'Quick export PNG 3K', 'File', [], () => dlg.quickExport(3072));
+add('file.export4k', 'Quick export PNG 4K', 'File', [], () => dlg.quickExport(4096));
+add('file.exportSvg', 'Export SVG', 'File', [], () => io.doExport({ format: 'svg', transparent: true, selectionOnly: false, pages: 'current', quality: 1, padding: 0 }));
+add('file.copyPng', 'Copy as PNG', 'File', ['mod+shift+c'], () => io.copyAsPNG());
+add('page.size', 'Page size…', 'File', [], () => dlg.sizeDialog('page'));
+
+// ---------- edit ----------
+add('edit.undo', 'Undo', 'Edit', ['mod+z'], () => store.undo());
+add('edit.redo', 'Redo', 'Edit', ['mod+shift+z', 'mod+y'], () => store.redo());
+add('edit.cut', 'Cut', 'Edit', ['mod+x'], () => ops.cut(), has);
+add('edit.copy', 'Copy', 'Edit', ['mod+c'], () => ops.copy(), has);
+add('edit.paste', 'Paste', 'Edit', ['mod+v'], () => ops.paste());
+add('edit.pasteInPlace', 'Paste in place', 'Edit', ['mod+shift+v'], () => ops.paste(true));
+add('edit.duplicate', 'Duplicate', 'Edit', ['mod+d'], () => ops.duplicate(), has);
+add('edit.delete', 'Delete', 'Edit', ['delete', 'backspace'], () => { if (store.tool === 'direct' && directSelectionCount()) deleteSelectedNodes(); else ops.del(); });
+add('edit.selectAll', 'Select all', 'Edit', ['mod+a'], () => ops.selectAll());
+add('edit.deselect', 'Deselect', 'Edit', ['mod+shift+a'], () => store.deselect());
+add('edit.invert', 'Invert selection', 'Edit', ['mod+shift+i'], () => ops.invertSelection());
+add('edit.sameFill', 'Select same fill', 'Edit', [], () => ops.selectSame('fill'), has);
+add('edit.sameStroke', 'Select same outline', 'Edit', [], () => ops.selectSame('stroke'), has);
+
+// ---------- object ----------
+add('obj.group', 'Group', 'Object', ['mod+g'], () => ops.group(), has);
+add('obj.ungroup', 'Ungroup', 'Object', ['mod+shift+g'], () => ops.ungroup(), has);
+add('obj.forward', 'Bring forward', 'Object', ['mod+]'], () => ops.arrange('forward'), has);
+add('obj.backward', 'Send backward', 'Object', ['mod+['], () => ops.arrange('backward'), has);
+add('obj.front', 'Bring to front', 'Object', ['mod+shift+]'], () => ops.arrange('front'), has);
+add('obj.back', 'Send to back', 'Object', ['mod+shift+['], () => ops.arrange('back'), has);
+add('obj.flipH', 'Flip horizontal', 'Object', ['shift+h'], () => ops.flip('h'), has);
+add('obj.flipV', 'Flip vertical', 'Object', ['shift+v'], () => ops.flip('v'), has);
+add('obj.rotCW', 'Rotate 90° clockwise', 'Object', ['shift+r'], () => ops.rotateSelection(90), has);
+add('obj.rotCCW', 'Rotate 90° counter-clockwise', 'Object', ['alt+shift+r'], () => ops.rotateSelection(-90), has);
+add('obj.lock', 'Lock / unlock', 'Object', ['mod+l'], () => { const s = store.selected(); const v = !s[0]?.locked; s.forEach(i => (i.locked = v)); if (v) store.selection = []; store.commit(v ? 'Lock' : 'Unlock'); store.emit('selection'); }, has);
+add('obj.unlockAll', 'Unlock all', 'Object', ['mod+alt+l'], () => { store.page.layers.forEach(l => l.items.forEach(i => (i.locked = false))); store.commit('Unlock all'); });
+add('obj.hide', 'Hide / show', 'Object', ['mod+shift+h'], () => { store.selected().forEach(i => (i.visible = !i.visible)); store.commit('Toggle visibility'); }, has);
+add('obj.showAll', 'Show all', 'Object', ['mod+alt+h'], () => { store.page.layers.forEach(l => l.items.forEach(i => (i.visible = true))); store.commit('Show all'); });
+add('obj.clip', 'Clip to shape below', 'Object', ['mod+alt+g'], () => ops.toggleClip(), has);
+add('obj.clipGroup', 'Make clipping group (top shape masks)', 'Object', ['mod+7'], () => ops.makeClipGroup(), two);
+add('obj.repeat', 'Step & repeat…', 'Object', ['mod+alt+d'], () => dlg.repeatDialog(), has);
+add('obj.radial', 'Radial repeat…', 'Object', ['mod+alt+r'], () => dlg.repeatDialog(true), has);
+add('obj.rasterize', 'Convert to bitmap', 'Object', [], () => ops.rasterizeSelection(2), has);
+add('obj.bake', 'Apply transform', 'Object', [], () => ops.bakeTransform(), has);
+for (const [k, l, key] of [['left', 'Align left', 'alt+a'], ['hcenter', 'Align horizontal centres', 'alt+h'], ['right', 'Align right', 'alt+d'], ['top', 'Align top', 'alt+w'], ['vcenter', 'Align vertical centres', 'alt+v'], ['bottom', 'Align bottom', 'alt+s']] as const)
+  add('align.' + k, l, 'Align', [key], () => ops.align(k), has);
+add('align.distH', 'Distribute horizontally', 'Align', ['alt+shift+h'], () => ops.distribute('h'), () => store.selection.length > 2);
+add('align.distV', 'Distribute vertically', 'Align', ['alt+shift+v'], () => ops.distribute('v'), () => store.selection.length > 2);
+add('align.center', 'Centre on page', 'Align', ['alt+c'], () => { ops.align('hcenter', true); ops.align('vcenter', true); }, has);
+
+// ---------- path ----------
+add('path.unite', 'Union', 'Path', ['mod+alt+u'], () => ops.booleanOp('unite'), two);
+add('path.subtract', 'Subtract front', 'Path', ['mod+alt+s'], () => ops.booleanOp('subtract'), two);
+add('path.intersect', 'Intersect', 'Path', ['mod+alt+i'], () => ops.booleanOp('intersect'), two);
+add('path.exclude', 'Exclude overlap', 'Path', ['mod+alt+x'], () => ops.booleanOp('exclude'), two);
+add('path.divide', 'Divide into pieces', 'Path', ['mod+alt+/'], () => ops.booleanOp('divide'), two);
+add('path.compound', 'Make compound path', 'Path', ['mod+8'], () => ops.makeCompound(), two);
+add('path.break', 'Break apart', 'Path', ['mod+shift+8'], () => ops.breakApart(), hasPaths);
+add('path.outline', 'Outline stroke', 'Path', ['mod+shift+o'], () => ops.outlineStroke(), hasPaths);
+add('path.offset', 'Offset path…', 'Path', ['mod+alt+o'], () => dlg.offsetDialog(), hasPaths);
+add('path.simplify', 'Simplify…', 'Path', ['alt+shift+s'], () => dlg.simplifyDialog(), hasPaths);
+add('path.smooth', 'Smooth', 'Path', ['alt+shift+m'], () => ops.smooth(), hasPaths);
+add('path.roughen', 'Roughen…', 'Path', [], () => dlg.roughenDialog(), hasPaths);
+add('path.zigzag', 'Zig-zag…', 'Path', [], () => dlg.zigzagDialog(), hasPaths);
+add('path.flatten', 'Flatten curves', 'Path', [], () => ops.flattenCurves(), hasPaths);
+add('path.reverse', 'Reverse direction', 'Path', [], () => ops.reversePath(), hasPaths);
+add('path.close', 'Close / open path', 'Path', ['mod+shift+j'], () => ops.toggleClosed(), hasPaths);
+add('path.convert', 'Convert shape to path', 'Path', ['mod+shift+p'], () => ops.convertToPath(), hasPaths);
+add('path.corner', 'Points: make corner', 'Path', [], () => setNodeType('corner'));
+add('path.smoothPts', 'Points: make smooth', 'Path', [], () => setNodeType('smooth'));
+
+// ---------- shading ----------
+add('shade.auto', 'Auto shade…', 'Shading', ['mod+shift+k'], () => dlg.autoShadeDialog(), hasPaths);
+add('shade.gradient', 'Gradient shade', 'Shading', ['alt+shift+g'], () => ops.gradientShade(), has);
+add('shade.cast', 'Cast shadow…', 'Shading', ['alt+shift+c'], () => dlg.castShadowDialog(), has);
+add('shade.darker', 'Darken colours (shadow tint)', 'Shading', ['alt+shift+['], () => ops.recolorSelection(c => shade(c, -0.15), 'Darken'), has);
+add('shade.lighter', 'Lighten colours (light tint)', 'Shading', ['alt+shift+]'], () => ops.recolorSelection(c => shade(c, 0.15), 'Lighten'), has);
+add('shade.inside', 'Toggle "draw inside selection"', 'Shading', ['alt+i'], () => { store.opts.brushInside = !store.opts.brushInside; store.savePrefs(); store.emit('opts'); });
+
+// ---------- effects ----------
+for (const e of EFFECTS) add('fx.' + e.type, 'Add effect: ' + e.label, 'Effects', [], () => { store.selected().forEach(i => i.fx.push(newEffect(e.type))); store.commit('Add ' + e.label); store.emit('selection'); }, has);
+add('fx.clear', 'Clear effects', 'Effects', [], () => { store.selected().forEach(i => (i.fx = [])); store.commit('Clear effects'); store.emit('selection'); }, has);
+add('fx.copy', 'Copy appearance', 'Effects', ['mod+alt+c'], () => { const s = store.selected()[0] as any; if (s) appearanceClip = JSON.stringify({ fill: s.fill, stroke: s.stroke, sw: s.sw, fx: s.fx, opacity: s.opacity, blend: s.blend }); }, has);
+add('fx.paste', 'Paste appearance', 'Effects', ['mod+alt+v'], () => {
+  if (!appearanceClip) return;
+  const a = JSON.parse(appearanceClip);
+  store.selected().forEach((i: any) => { if (i.type !== 'group' && i.type !== 'image') { if (a.fill) i.fill = a.fill; if (a.stroke) i.stroke = a.stroke; if (a.sw !== undefined) i.sw = a.sw; } i.fx = a.fx.map((e: any) => ({ ...e, id: uid('fx') })); i.opacity = a.opacity; i.blend = a.blend; });
+  store.commit('Paste appearance'); store.emit('selection');
+}, has);
+let appearanceClip = '';
+
+// ---------- layers & pages ----------
+add('layer.new', 'New layer', 'Layer', ['mod+shift+n'], () => ops.addLayer());
+add('layer.duplicate', 'Duplicate layer', 'Layer', [], () => ops.duplicateLayer());
+add('layer.delete', 'Delete layer', 'Layer', [], () => ops.deleteLayer());
+add('layer.mergeDown', 'Merge layer down', 'Layer', ['mod+alt+e'], () => ops.mergeDown());
+add('page.new', 'New page', 'Page', [], () => { const p = newPage('costume' + (store.doc.pages.length + 1), store.page.w, store.page.h); store.doc.pages.splice(store.pageIdx + 1, 0, p); store.commit('New page'); store.setPage(store.pageIdx + 1); });
+add('page.duplicate', 'Duplicate page', 'Page', [], () => {
+  const src = store.page; const p = JSON.parse(JSON.stringify(src)); p.id = uid('P'); p.name = src.name + ' copy';
+  p.layers.forEach((l: any) => { l.id = uid('L'); l.items = l.items.map((i: any) => cloneItem(i)); });
+  store.doc.pages.splice(store.pageIdx + 1, 0, p); store.commit('Duplicate page'); store.setPage(store.pageIdx + 1);
+});
+add('page.delete', 'Delete page', 'Page', [], () => { if (store.doc.pages.length < 2) return; store.doc.pages.splice(store.pageIdx, 1); store.commit('Delete page'); store.setPage(Math.max(0, store.pageIdx - 1)); });
+add('page.next', 'Next page', 'Page', ['pagedown'], () => store.setPage(store.pageIdx + 1));
+add('page.prev', 'Previous page', 'Page', ['pageup'], () => store.setPage(store.pageIdx - 1));
+
+// ---------- view ----------
+add('view.zoomIn', 'Zoom in', 'View', ['mod+=', '='], () => zoomAt(1.25));
+add('view.zoomOut', 'Zoom out', 'View', ['mod+-', '-'], () => zoomAt(0.8));
+add('view.fit', 'Fit page', 'View', ['mod+0', 'shift+1'], () => fit());
+add('view.actual', 'Actual size (100%)', 'View', ['mod+1'], () => zoomTo(1));
+add('view.selection', 'Zoom to selection', 'View', ['shift+2'], () => { const b = store.selectionBounds(); if (b) zoomToRect(b); }, has);
+add('view.grid', 'Show grid', 'View', ["'"], () => togglePref('showGrid'));
+add('view.snapGrid', 'Snap to grid', 'View', ["shift+'"], () => togglePref('snapGrid'));
+add('view.snapObj', 'Smart guides (snap to objects)', 'View', [';'], () => togglePref('snapObjects'));
+add('view.snapPixel', 'Snap to pixels', 'View', ['shift+;'], () => togglePref('snapPixel'));
+add('view.outline', 'Outline view', 'View', ['mod+shift+y'], () => { togglePref('outlineView'); store.live(); });
+add('view.dim', 'Dim outside page', 'View', [], () => { togglePref('dimOutside'); store.live(); });
+add('view.panels', 'Toggle side panels', 'View', ['tab'], () => { togglePref('dockCollapsed'); });
+add('view.theme', 'Toggle light / dark theme', 'View', [], () => { store.prefs.theme = store.prefs.theme === 'dark' ? 'light' : 'dark'; store.savePrefs(); store.emit('theme'); });
+
+// ---------- colour ----------
+add('color.swap', 'Swap fill and outline', 'Colour', ['x'], () => { [store.fill, store.stroke] = [store.stroke, store.fill]; if (store.fill.t === 'none' && store.stroke.t === 'none') store.stroke = { t: 'solid', c: '#000000ff' }; applyPaintsToSelection(); store.emit('paint'); });
+add('color.default', 'Default colours', 'Colour', ['d'], () => { store.fill = { t: 'solid', c: '#9966ffff' }; store.stroke = { t: 'solid', c: '#000000ff' }; store.strokeWidth = 4; store.emit('paint'); });
+add('color.noFill', 'No fill', 'Colour', ['/'], () => { store.fill = { t: 'none' }; applyPaintsToSelection(); store.emit('paint'); });
+
+// ---------- tool options ----------
+add('brush.bigger', 'Increase brush size', 'Tools', [']'], () => sizeStep(1));
+add('brush.smaller', 'Decrease brush size', 'Tools', ['['], () => sizeStep(-1));
+add('brush.symmetry', 'Cycle symmetry mode', 'Tools', ['alt+m'], () => { const m = ['off', 'x', 'y', 'xy', 'radial'] as const; store.opts.symmetry = m[(m.indexOf(store.opts.symmetry) + 1) % m.length]; store.savePrefs(); store.emit('opts'); requestOverlay(); (window as any).tpToast?.('Symmetry: ' + store.opts.symmetry); });
+add('tool.prev', 'Previous tool', 'Tools', ['alt+`'], () => { if (store.prevTool) store.setTool(store.prevTool); });
+
+// ---------- nudge ----------
+for (const [k, dx, dy] of [['arrowleft', -1, 0], ['arrowright', 1, 0], ['arrowup', 0, -1], ['arrowdown', 0, 1]] as const) {
+  add('nudge.' + k, 'Nudge ' + k.slice(5), 'Edit', [k], () => ops.moveSelection(dx, dy, 'Nudge'), has);
+  add('nudgeBig.' + k, 'Nudge ' + k.slice(5) + ' ×10', 'Edit', ['shift+' + k], () => ops.moveSelection(dx * 10, dy * 10, 'Nudge'), has);
+}
+
+// ---------- help ----------
+add('help.shortcuts', 'Keyboard shortcuts', 'Help', ['shift+/', 'f1'], () => (window as any).tpShortcuts?.());
+add('help.palette', 'Command palette', 'Help', ['mod+k', 'mod+shift+p'], () => (window as any).tpPalette?.());
+add('edit.escape', 'Exit group / deselect', 'Edit', ['escape'], () => { if (store.scope) { const g = store.scope; store.scope = null; store.select([g]); } else store.deselect(); });
+
+// tool commands are added after tools are registered
+export function registerToolCommands() {
+  for (const t of Object.values(tools)) add('tool.' + t.id, 'Tool: ' + t.label, 'Tools', [t.key], () => store.setTool(t.id));
+}
+
+function togglePref(k: 'showGrid' | 'snapGrid' | 'snapObjects' | 'snapPixel' | 'outlineView' | 'dimOutside' | 'dockCollapsed') {
+  (store.prefs as any)[k] = !store.prefs[k]; store.savePrefs(); store.emit('prefs'); store.live();
+}
+function sizeStep(dir: number) {
+  const o = store.opts;
+  const k = store.tool === 'eraser' ? 'eraserSize' : store.tool === 'shade' ? 'shadeSize' : 'brushSize';
+  const v = o[k]; const step = v < 10 ? 1 : v < 40 ? 2 : v < 100 ? 5 : 10;
+  o[k] = Math.max(1, Math.min(500, v + dir * step));
+  store.savePrefs(); store.emit('opts'); requestOverlay();
+}
+export function applyPaintsToSelection() {
+  const sel = store.selected(); if (!sel.length) return;
+  const visit = (i: any) => { if (i.type === 'group') i.children.forEach(visit); else if (i.type !== 'image') { i.fill = JSON.parse(JSON.stringify(store.fill)); i.stroke = JSON.parse(JSON.stringify(store.stroke)); } };
+  sel.forEach(visit); store.commit('Colour');
+}
+
+// ---------- key dispatch ----------
+const CODE: Record<string, string> = { BracketLeft: '[', BracketRight: ']', Equal: '=', Minus: '-', Quote: "'", Semicolon: ';', Slash: '/', Backslash: '\\', Comma: ',', Period: '.', Backquote: '`', NumpadAdd: '=', NumpadSubtract: '-' };
+export function eventKey(e: KeyboardEvent): string {
+  let k = CODE[e.code] || (e.code.startsWith('Key') ? e.code.slice(3).toLowerCase() : e.code.startsWith('Digit') ? e.code.slice(5) : e.key.toLowerCase());
+  if (k === 'esc') k = 'escape';
+  const parts: string[] = [];
+  if (e.ctrlKey || e.metaKey) parts.push('mod');
+  if (e.altKey) parts.push('alt');
+  if (e.shiftKey) parts.push('shift');
+  if (['control', 'meta', 'alt', 'shift'].includes(k)) return '';
+  parts.push(k);
+  return parts.join('+');
+}
+function normalize(k: string) {
+  const ps = k.toLowerCase().split('+'); const key = ps.pop()!;
+  const mods = ['mod', 'alt', 'shift'].filter(m => ps.includes(m));
+  return [...mods, key].join('+');
+}
+let keyIndex: Map<string, string> | null = null;
+export function rebuildKeyIndex() {
+  keyIndex = new Map();
+  for (const c of commands) for (const k of keysFor(c.id)) if (k) keyIndex.set(normalize(k), c.id);
+}
+store.on(w => { if (w === 'keys') rebuildKeyIndex(); });
+
+window.addEventListener('keydown', e => {
+  if (document.querySelector('.modal-wrap')) return;
+  if (isTyping(e)) return;
+  const k = eventKey(e); if (!k) return;
+  const t = tools[store.tool];
+  const ke: KEvt = { key: e.key, shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey || e.metaKey, raw: e };
+  if (t?.keydown?.(ke)) { e.preventDefault(); requestOverlay(); return; }
+  if (!keyIndex) rebuildKeyIndex();
+  const id = keyIndex!.get(k);
+  if (!id) return;
+  e.preventDefault();
+  run(id);
+});

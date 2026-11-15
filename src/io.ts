@@ -1,0 +1,239 @@
+import { store } from './store';
+import { Doc, Item, newPath, newGroup, newText, newImage, solid, NONE, Paint, uid, PathItem, walkItems, newPage } from './model';
+import { paper, fromPaper, mul, translate, scaleM } from './geom';
+import { pageToSVG } from './render';
+import { svgToCanvas, applyTransform, toast } from './ops';
+
+// ---------- download helpers ----------
+export function download(name: string, data: Blob | string) {
+  const a = document.createElement('a');
+  a.href = typeof data === 'string' ? data : URL.createObjectURL(data);
+  a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  if (typeof data !== 'string') setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+export function pickFile(accept: string, multiple = false): Promise<File[]> {
+  return new Promise(res => {
+    const i = document.createElement('input'); i.type = 'file'; i.accept = accept; i.multiple = multiple;
+    i.onchange = () => res([...(i.files || [])]);
+    i.click();
+  });
+}
+const readText = (f: Blob) => f.text();
+const readDataURL = (f: Blob) => new Promise<string>((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result as string); r.onerror = rej; r.readAsDataURL(f); });
+const safe = (s: string) => (s || 'drawing').replace(/[^\w\- ]+/g, '').trim() || 'drawing';
+
+// ---------- project ----------
+export function saveProject() {
+  const json = JSON.stringify(store.doc);
+  download(safe(store.doc.name) + '.tpaint', new Blob([json], { type: 'application/json' }));
+  store.dirty = false;
+  toast('Project saved');
+}
+export async function openProject() {
+  const [f] = await pickFile('.tpaint,.json,.svg,image/*');
+  if (!f) return;
+  if (f.name.endsWith('.svg') || f.type === 'image/svg+xml') { await importFile(f); return; }
+  if (f.type.startsWith('image/')) { await importFile(f); return; }
+  try {
+    const d = JSON.parse(await readText(f)) as Doc;
+    if (!d.pages) throw new Error('not a project');
+    store.loadDoc(d);
+    toast('Opened ' + f.name);
+  } catch { toast('Could not open that file'); }
+}
+
+// ---------- export ----------
+export type ExportFormat = 'png' | 'jpeg' | 'webp' | 'svg';
+export interface ExportOpts { format: ExportFormat; longEdge?: number; scale?: number; transparent: boolean; selectionOnly: boolean; pages: 'current' | 'all'; quality: number; padding: number }
+export function exportBox(pageIdx: number, selectionOnly: boolean, padding = 0) {
+  const page = store.doc.pages[pageIdx];
+  if (selectionOnly && pageIdx === store.pageIdx && store.selection.length) {
+    const b = store.selectionBounds();
+    if (b) return { x: b.x - padding, y: b.y - padding, w: b.w + padding * 2, h: b.h + padding * 2 };
+  }
+  return { x: 0, y: 0, w: page.w, h: page.h };
+}
+export function exportSize(box: { w: number; h: number }, o: Pick<ExportOpts, 'longEdge' | 'scale'>) {
+  const s = o.longEdge ? o.longEdge / Math.max(box.w, box.h) : o.scale || 1;
+  return { w: Math.max(1, Math.round(box.w * s)), h: Math.max(1, Math.round(box.h * s)), s };
+}
+export async function renderExport(pageIdx: number, o: ExportOpts): Promise<{ blob: Blob; name: string }> {
+  const page = store.doc.pages[pageIdx];
+  const box = exportBox(pageIdx, o.selectionOnly, o.padding);
+  const only = o.selectionOnly && pageIdx === store.pageIdx && store.selection.length ? new Set(store.selection) : null;
+  const svg = pageToSVG(store.doc, page, { bg: !o.transparent, only, box });
+  const base = safe(store.doc.name) + (store.doc.pages.length > 1 ? '-' + safe(page.name) : '');
+  if (o.format === 'svg') return { blob: new Blob([svg], { type: 'image/svg+xml' }), name: base + '.svg' };
+  const { w, h } = exportSize(box, o);
+  const bg = o.format === 'jpeg' ? (page.bg || '#ffffff') : (!o.transparent ? page.bg : null);
+  const canvas = await svgToCanvas(svg, w, h, bg);
+  const blob = await new Promise<Blob>((res, rej) => canvas.toBlob(b => (b ? res(b) : rej(new Error('encode failed'))), 'image/' + o.format, o.quality));
+  const tag = o.longEdge ? `-${Math.round(o.longEdge / 1024)}k` : o.scale && o.scale !== 1 ? `@${o.scale}x` : '';
+  return { blob, name: `${base}${tag}.${o.format === 'jpeg' ? 'jpg' : o.format}` };
+}
+export async function doExport(o: ExportOpts) {
+  const idxs = o.pages === 'all' ? store.doc.pages.map((_, i) => i) : [store.pageIdx];
+  for (const i of idxs) {
+    const r = await renderExport(i, o);
+    download(r.name, r.blob);
+  }
+  toast(idxs.length > 1 ? `Exported ${idxs.length} pages` : 'Exported');
+}
+export async function copyAsPNG() {
+  try {
+    const r = await renderExport(store.pageIdx, { format: 'png', scale: 2, transparent: true, selectionOnly: store.selection.length > 0, pages: 'current', quality: 1, padding: 4 });
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': r.blob })]);
+    toast('Copied image to clipboard');
+  } catch { toast('Clipboard not available'); }
+}
+
+// ---------- import ----------
+export async function importFile(f: File, at?: { x: number; y: number }) {
+  if (f.name.endsWith('.tpaint')) {
+    try { store.loadDoc(JSON.parse(await readText(f))); } catch { toast('Invalid project'); }
+    return;
+  }
+  if (f.type === 'image/svg+xml' || f.name.endsWith('.svg')) { importSVG(await readText(f), f.name.replace(/\.svg$/i, '')); return; }
+  if (f.type.startsWith('image/')) { await importImage(await readDataURL(f), f.name, at); return; }
+  toast('Unsupported file type');
+}
+export async function importImage(url: string, name = 'Image', at?: { x: number; y: number }) {
+  const img = new Image();
+  await new Promise<void>((res, rej) => { img.onload = () => res(); img.onerror = () => rej(); img.src = url; });
+  const aid = uid('A');
+  store.doc.assets[aid] = url;
+  const p = store.page;
+  let w = img.naturalWidth, h = img.naturalHeight;
+  const fitS = Math.min(1, (p.w * 0.9) / w, (p.h * 0.9) / h);
+  w *= fitS; h *= fitS;
+  const it = newImage(aid, w, h);
+  it.name = name.replace(/\.[a-z]+$/i, '').slice(0, 40) || 'Image';
+  const cx = at?.x ?? p.w / 2, cy = at?.y ?? p.h / 2;
+  it.m = [1, 0, 0, 1, cx - w / 2, cy - h / 2];
+  if (w < 64 && h < 64) it.pixelated = true;
+  store.layer.items.push(it);
+  store.assetsChanged();
+  store.selection = [it.id];
+  store.commit('Import image'); store.emit('selection');
+}
+
+function paintFrom(c: paper.Color | null, item: paper.Item, opacity = 1): Paint {
+  if (!c) return NONE;
+  if (c.gradient) {
+    const b = item.bounds;
+    const o = (c as any).origin as paper.Point, d = (c as any).destination as paper.Point;
+    const u = (p: paper.Point) => ({ x: (p.x - b.x) / (b.width || 1), y: (p.y - b.y) / (b.height || 1) });
+    const uo = u(o), ud = u(d);
+    return { t: c.gradient.radial ? 'radial' : 'linear', x1: uo.x, y1: uo.y, x2: ud.x, y2: ud.y,
+      stops: c.gradient.stops.map(s => ({ o: s.offset ?? 0, c: colorHex(s.color, opacity) })) };
+  }
+  return solid(colorHex(c, opacity));
+}
+function colorHex(c: paper.Color, op = 1) {
+  const a = Math.round(Math.max(0, Math.min(1, (c.alpha ?? 1) * op)) * 255).toString(16).padStart(2, '0');
+  return c.toCSS(true) + a;
+}
+function convertPaper(it: paper.Item): Item | null {
+  if (!it.visible) return null;
+  if (it instanceof paper.Group || (it as any).className === 'Layer') {
+    const kids: Item[] = [];
+    let first = true;
+    for (const c of it.children) {
+      const k = convertPaper(c);
+      if (!k) continue;
+      if ((it as paper.Group).clipped && !first) k.clip = true;
+      if ((it as paper.Group).clipped && first) { if (k.type === 'path') { k.fill = solid('#000000ff'); k.stroke = NONE; } }
+      first = false;
+      kids.push(k);
+    }
+    if (!kids.length) return null;
+    if (kids.length === 1 && !(it as paper.Group).clipped && it.opacity === 1) return kids[0];
+    const g = newGroup(kids, it.name || 'Group');
+    g.opacity = it.opacity;
+    return g;
+  }
+  if (it instanceof paper.Path || it instanceof paper.CompoundPath) {
+    const sub = fromPaper(it);
+    if (!sub.length) return null;
+    const p: PathItem = newPath(sub, paintFrom(it.fillColor, it), it.strokeWidth ? paintFrom(it.strokeColor, it) : NONE, it.strokeColor ? it.strokeWidth : 0, it.name || 'Path');
+    p.rule = (it as any).fillRule === 'evenodd' ? 'evenodd' : 'nonzero';
+    p.cap = (it.strokeCap as any) || 'butt'; p.join = (it.strokeJoin as any) || 'miter';
+    if (it.dashArray?.length) p.dash = it.dashArray;
+    p.opacity = it.opacity;
+    if (it.blendMode && it.blendMode !== 'normal') p.blend = it.blendMode as any;
+    return p;
+  }
+  if (it instanceof paper.PointText) {
+    const t = newText(it.content, paintFrom(it.fillColor, it), it.fontSize as number);
+    const m = it.matrix;
+    t.m = [m.a, m.b, m.c, m.d, it.point.x - 0, it.point.y - (it.fontSize as number) * 0.85];
+    t.weight = typeof it.fontWeight === 'number' ? it.fontWeight : (String(it.fontWeight).includes('bold') ? 700 : 400);
+    return t;
+  }
+  if (it instanceof paper.Raster) {
+    const src = (it as any).source as string;
+    if (!src) return null;
+    const aid = uid('A'); store.doc.assets[aid] = src;
+    const im = newImage(aid, it.width, it.height);
+    const m = it.matrix;
+    im.m = [m.a, m.b, m.c, m.d, m.tx, m.ty];
+    im.m = mul(im.m, translate(-it.width / 2, -it.height / 2));
+    return im;
+  }
+  return null;
+}
+export function importSVG(text: string, name = 'Imported SVG') {
+  let root: paper.Item;
+  try { root = paper.project.importSVG(text, { insert: false, expandShapes: true, applyMatrix: true } as any) as paper.Item; }
+  catch { toast('Could not read that SVG'); return; }
+  if (!root) { toast('Empty SVG'); return; }
+  // strip the background clip that paper adds for the svg viewport
+  const it = convertPaper(root);
+  if (!it) { toast('Nothing to import'); return; }
+  it.name = name;
+  store.layer.items.push(it);
+  store.live();
+  const b = store.bounds(it.id);
+  const p = store.page;
+  if (b && (b.w > p.w || b.h > p.h || b.x < -p.w || b.y < -p.h)) {
+    const s = Math.min(1, (p.w * 0.9) / b.w, (p.h * 0.9) / b.h);
+    applyTransform(it, mul(translate(p.w / 2, p.h / 2), mul(scaleM(s, s), translate(-(b.x + b.w / 2), -(b.y + b.h / 2)))), true);
+  }
+  store.assetsChanged();
+  store.selection = [it.id];
+  store.commit('Import SVG'); store.emit('selection');
+}
+export function newDocument(w: number, h: number, name = 'Untitled') {
+  const d: Doc = { version: 1, name, pages: [newPage('costume1', w, h)], assets: {}, swatches: [...store.doc.swatches] };
+  store.loadDoc(d);
+  store.emit('fit');
+}
+
+// ---------- autosave ----------
+const DB = 'turbopaint', STORE = 'autosave';
+function idb(): Promise<IDBDatabase> {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open(DB, 1);
+    r.onupgradeneeded = () => r.result.createObjectStore(STORE);
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+}
+export async function autosave() {
+  try {
+    const db = await idb();
+    const tx = db.transaction(STORE, 'readwrite');
+    tx.objectStore(STORE).put(JSON.stringify(store.doc), 'doc');
+    tx.objectStore(STORE).put(Date.now(), 'time');
+  } catch { /* storage unavailable */ }
+}
+export async function loadAutosave(): Promise<{ doc: Doc; time: number } | null> {
+  try {
+    const db = await idb();
+    const get = (k: string) => new Promise<any>(res => { const r = db.transaction(STORE).objectStore(STORE).get(k); r.onsuccess = () => res(r.result); r.onerror = () => res(null); });
+    const d = await get('doc'), t = await get('time');
+    if (!d) return null;
+    return { doc: JSON.parse(d), time: t || 0 };
+  } catch { return null; }
+}
+export function countItems(d: Doc) { let n = 0; d.pages.forEach(p => p.layers.forEach(l => walkItems(l.items, () => { n++; }))); return n; }

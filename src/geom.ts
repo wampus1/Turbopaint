@@ -1,0 +1,220 @@
+import paper from 'paper';
+import { Mat, IDENTITY, PNode, SubPath, ShapeMeta, Item, PathItem } from './model';
+
+export interface Pt { x: number; y: number }
+export interface Rect { x: number; y: number; w: number; h: number }
+
+paper.setup(new paper.Size(1, 1));
+(paper.settings as any).insertItems = false;
+export { paper };
+
+// ---------- matrices ----------
+export function mul(a: Mat, b: Mat): Mat {
+  return [
+    a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1],
+    a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3],
+    a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5],
+  ];
+}
+export function inv(m: Mat): Mat {
+  const det = m[0] * m[3] - m[1] * m[2] || 1e-12;
+  return [m[3] / det, -m[1] / det, -m[2] / det, m[0] / det,
+    (m[2] * m[5] - m[3] * m[4]) / det, (m[1] * m[4] - m[0] * m[5]) / det];
+}
+export const ap = (m: Mat, x: number, y: number): Pt => ({ x: m[0] * x + m[2] * y + m[4], y: m[1] * x + m[3] * y + m[5] });
+export const apv = (m: Mat, x: number, y: number): Pt => ({ x: m[0] * x + m[2] * y, y: m[1] * x + m[3] * y });
+export const translate = (x: number, y: number): Mat => [1, 0, 0, 1, x, y];
+export const scaleM = (sx: number, sy: number, cx = 0, cy = 0): Mat => [sx, 0, 0, sy, cx - sx * cx, cy - sy * cy];
+export function rotateM(a: number, cx = 0, cy = 0): Mat {
+  const c = Math.cos(a), s = Math.sin(a);
+  return [c, s, -s, c, cx - c * cx + s * cy, cy - s * cx - c * cy];
+}
+export const isIdentity = (m: Mat) => m.every((v, i) => Math.abs(v - IDENTITY[i]) < 1e-9);
+export function decompose(m: Mat) {
+  const [a, b, c, d, e, f] = m;
+  const sx = Math.hypot(a, b);
+  const rot = Math.atan2(b, a);
+  const det = a * d - b * c;
+  const sy = det / (sx || 1e-12);
+  const skew = Math.atan2(a * c + b * d, sx * sx) ; // tan(skew)*... approx
+  return { tx: e, ty: f, sx, sy, rot, skew: Math.abs(a * c + b * d) / (sx * Math.abs(sy) || 1) };
+}
+export const matStr = (m: Mat) => `matrix(${m.map(v => +v.toFixed(5)).join(' ')})`;
+
+// ---------- paths ----------
+export const P = (x: number, y: number, ix = 0, iy = 0, ox = 0, oy = 0, k?: PNode['k']): PNode => ({ x, y, ix, iy, ox, oy, k });
+const f = (n: number) => +n.toFixed(3);
+
+export function subToD(sub: SubPath[]): string {
+  let d = '';
+  for (const s of sub) {
+    const p = s.pts; if (!p.length) continue;
+    d += `M${f(p[0].x)} ${f(p[0].y)}`;
+    const n = s.closed ? p.length : p.length - 1;
+    for (let i = 0; i < n; i++) {
+      const a = p[i], b = p[(i + 1) % p.length];
+      if (!a.ox && !a.oy && !b.ix && !b.iy) d += `L${f(b.x)} ${f(b.y)}`;
+      else d += `C${f(a.x + a.ox)} ${f(a.y + a.oy)} ${f(b.x + b.ix)} ${f(b.y + b.iy)} ${f(b.x)} ${f(b.y)}`;
+    }
+    if (s.closed) d += 'Z';
+  }
+  return d;
+}
+
+export function transformSub(sub: SubPath[], m: Mat): SubPath[] {
+  return sub.map(s => ({
+    closed: s.closed, pts: s.pts.map(p => {
+      const q = ap(m, p.x, p.y), hi = apv(m, p.ix, p.iy), ho = apv(m, p.ox, p.oy);
+      return { x: q.x, y: q.y, ix: hi.x, iy: hi.y, ox: ho.x, oy: ho.y, k: p.k };
+    }),
+  }));
+}
+
+function cubicExtrema(p0: number, p1: number, p2: number, p3: number, out: number[]) {
+  const a = -p0 + 3 * p1 - 3 * p2 + p3, b = 2 * (p0 - 2 * p1 + p2), c = p1 - p0;
+  const roots: number[] = [];
+  if (Math.abs(a) < 1e-12) { if (Math.abs(b) > 1e-12) roots.push(-c / b); }
+  else {
+    const disc = b * b - 4 * a * c;
+    if (disc >= 0) { const s = Math.sqrt(disc); roots.push((-b + s) / (2 * a), (-b - s) / (2 * a)); }
+  }
+  for (const t of roots) if (t > 0 && t < 1) {
+    const mt = 1 - t;
+    out.push(mt * mt * mt * p0 + 3 * mt * mt * t * p1 + 3 * mt * t * t * p2 + t * t * t * p3);
+  }
+}
+export function subBounds(sub: SubPath[], m?: Mat): Rect | null {
+  const s2 = m ? transformSub(sub, m) : sub;
+  const xs: number[] = [], ys: number[] = [];
+  for (const s of s2) {
+    const p = s.pts; const n = s.closed ? p.length : p.length - 1;
+    p.forEach(q => { xs.push(q.x); ys.push(q.y); });
+    for (let i = 0; i < n; i++) {
+      const a = p[i], b = p[(i + 1) % p.length];
+      cubicExtrema(a.x, a.x + a.ox, b.x + b.ix, b.x, xs);
+      cubicExtrema(a.y, a.y + a.oy, b.y + b.iy, b.y, ys);
+    }
+  }
+  if (!xs.length) return null;
+  const x = Math.min(...xs), y = Math.min(...ys);
+  return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+}
+export function unionRect(a: Rect | null, b: Rect | null): Rect | null {
+  if (!a) return b; if (!b) return a;
+  const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y);
+  return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y };
+}
+export function rectCorners(r: Rect, m?: Mat): Pt[] {
+  const c = [{ x: r.x, y: r.y }, { x: r.x + r.w, y: r.y }, { x: r.x + r.w, y: r.y + r.h }, { x: r.x, y: r.y + r.h }];
+  return m ? c.map(p => ap(m, p.x, p.y)) : c;
+}
+export function ptsBounds(pts: Pt[]): Rect {
+  const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
+  const x = Math.min(...xs), y = Math.min(...ys);
+  return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+}
+export const rectsIntersect = (a: Rect, b: Rect) => a.x <= b.x + b.w && b.x <= a.x + a.w && a.y <= b.y + b.h && b.y <= a.y + a.h;
+export const rectContains = (a: Rect, b: Rect) => b.x >= a.x && b.y >= a.y && b.x + b.w <= a.x + a.w && b.y + b.h <= a.y + a.h;
+
+// ---------- shapes ----------
+const K = 0.5522847498;
+export function shapeToSub(s: ShapeMeta): SubPath[] {
+  if (s.k === 'rect') {
+    const { w, h } = s; const lim = Math.min(Math.abs(w), Math.abs(h)) / 2;
+    const r = s.r.map(v => Math.max(0, Math.min(v, lim)));
+    if (r.every(v => v === 0)) return [{ closed: true, pts: [P(0, 0), P(w, 0), P(w, h), P(0, h)] }];
+    const sx = Math.sign(w) || 1, sy = Math.sign(h) || 1;
+    const pts: PNode[] = [];
+    const corner = (cx: number, cy: number, rr: number, ax: number, ay: number, bx: number, by: number) => {
+      // corner at (cx,cy); a = direction to previous edge, b = direction to next edge
+      if (rr <= 0) { pts.push(P(cx, cy)); return; }
+      pts.push(P(cx + ax * rr, cy + ay * rr, 0, 0, -ax * rr * K, -ay * rr * K));
+      pts.push(P(cx + bx * rr, cy + by * rr, -bx * rr * K, -by * rr * K, 0, 0));
+    };
+    corner(0, 0, r[0], 0, sy, sx, 0);
+    corner(w, 0, r[1], -sx, 0, 0, sy);
+    corner(w, h, r[2], 0, -sy, -sx, 0);
+    corner(0, h, r[3], sx, 0, 0, -sy);
+    return [{ closed: true, pts }];
+  }
+  if (s.k === 'ellipse') {
+    const rx = s.w / 2, ry = s.h / 2, cx = rx, cy = ry;
+    return [{ closed: true, pts: [
+      P(cx, cy - ry, -rx * K, 0, rx * K, 0, 'sym'), P(cx + rx, cy, 0, -ry * K, 0, ry * K, 'sym'),
+      P(cx, cy + ry, rx * K, 0, -rx * K, 0, 'sym'), P(cx - rx, cy, 0, ry * K, 0, -ry * K, 'sym')] }];
+  }
+  const n = Math.max(3, Math.round(s.n));
+  const raw: Pt[] = [];
+  if (s.k === 'polygon') for (let i = 0; i < n; i++) { const a = -Math.PI / 2 + (i * 2 * Math.PI) / n; raw.push({ x: s.r * Math.cos(a), y: s.r * Math.sin(a) }); }
+  else for (let i = 0; i < n * 2; i++) {
+    const a = -Math.PI / 2 + (i * Math.PI) / n; const rr = i % 2 ? s.ir : s.r;
+    raw.push({ x: rr * Math.cos(a), y: rr * Math.sin(a) });
+  }
+  return [{ closed: true, pts: roundCorners(raw, s.cr) }];
+}
+export function roundCorners(raw: Pt[], cr: number): PNode[] {
+  if (!cr) return raw.map(p => P(p.x, p.y));
+  const out: PNode[] = [];
+  const n = raw.length;
+  for (let i = 0; i < n; i++) {
+    const p = raw[i], a = raw[(i - 1 + n) % n], b = raw[(i + 1) % n];
+    const la = Math.hypot(a.x - p.x, a.y - p.y), lb = Math.hypot(b.x - p.x, b.y - p.y);
+    const r = Math.min(cr, la / 2, lb / 2);
+    const ua = { x: (a.x - p.x) / la, y: (a.y - p.y) / la }, ub = { x: (b.x - p.x) / lb, y: (b.y - p.y) / lb };
+    out.push(P(p.x + ua.x * r, p.y + ua.y * r, 0, 0, -ua.x * r * K, -ua.y * r * K));
+    out.push(P(p.x + ub.x * r, p.y + ub.y * r, -ub.x * r * K, -ub.y * r * K, 0, 0));
+  }
+  return out;
+}
+
+// ---------- paper.js conversion ----------
+export function toPaper(sub: SubPath[], m?: Mat, rule: 'nonzero' | 'evenodd' = 'nonzero'): paper.PathItem {
+  const s2 = m ? transformSub(sub, m) : sub;
+  const paths = s2.filter(s => s.pts.length).map(s => {
+    const p = new paper.Path({ insert: false } as any);
+    p.addSegments(s.pts.map(q => new paper.Segment(new paper.Point(q.x, q.y), new paper.Point(q.ix, q.iy), new paper.Point(q.ox, q.oy))));
+    p.closed = s.closed;
+    return p;
+  });
+  if (paths.length === 1) { (paths[0] as any).fillRule = rule; return paths[0]; }
+  const c = new paper.CompoundPath({ children: paths, insert: false } as any);
+  c.fillRule = rule;
+  return c;
+}
+export function fromPaper(item: paper.Item | null): SubPath[] {
+  if (!item) return [];
+  const out: SubPath[] = [];
+  const visit = (it: paper.Item) => {
+    if (it instanceof paper.Path) {
+      if (!it.segments.length) return;
+      out.push({ closed: it.closed, pts: it.segments.map(s => ({
+        x: s.point.x, y: s.point.y, ix: s.handleIn.x, iy: s.handleIn.y, ox: s.handleOut.x, oy: s.handleOut.y,
+        k: s.handleIn.isZero() && s.handleOut.isZero() ? 'corner' : (s.handleIn.isCollinear(s.handleOut) ? 'smooth' : 'corner'),
+      } as PNode)) });
+    } else if (it.children) it.children.forEach(visit);
+  };
+  visit(item);
+  return out;
+}
+export function itemSub(it: PathItem): SubPath[] {
+  return it.shape ? shapeToSub(it.shape) : it.sub;
+}
+export function pathArea(sub: SubPath[]): number {
+  if (!sub.length) return 0;
+  return Math.abs((toPaper(sub) as any).area || 0);
+}
+
+// ---------- misc ----------
+export const dist = (a: Pt, b: Pt) => Math.hypot(a.x - b.x, a.y - b.y);
+export const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
+export const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+export function snapAngle(from: Pt, to: Pt, step = Math.PI / 12): Pt {
+  const a = Math.atan2(to.y - from.y, to.x - from.x), d = dist(from, to);
+  const s = Math.round(a / step) * step;
+  return { x: from.x + Math.cos(s) * d, y: from.y + Math.sin(s) * d };
+}
+export function itemLocalBoundsNoDom(it: Item): Rect | null {
+  if (it.type === 'path') return subBounds(itemSub(it));
+  if (it.type === 'image') return { x: 0, y: 0, w: it.w, h: it.h };
+  return null;
+}

@@ -1,0 +1,237 @@
+import { Doc, Item, Layer, Page, Paint, newDoc, solid, NONE, GroupItem, Mat, IDENTITY, PathItem } from './model';
+import { Rect, mul, unionRect, rectCorners, ptsBounds, Pt } from './geom';
+
+type Listener = (what: string) => void;
+
+export interface ToolOpts {
+  brushSize: number; brushSmoothing: number; brushTaper: number; brushPressure: boolean; brushMerge: boolean;
+  brushInside: boolean; symmetry: 'off' | 'x' | 'y' | 'xy' | 'radial'; symmetryN: number;
+  eraserSize: number; eraserMode: 'shapes' | 'all';
+  shadeSize: number; shadeAmount: number; shadeMode: 'shadow' | 'light'; shadeBlend: 'normal' | 'multiply' | 'screen' | 'overlay' | 'soft-light'; shadeSoft: number;
+  rectRadius: number; polySides: number; starPoints: number; starInner: number;
+  lineArrowEnd: boolean; lineArrowStart: boolean;
+  fillMode: 'fill' | 'stroke'; fillRegion: boolean;
+  gradientType: 'linear' | 'radial';
+  textSize: number; textFont: string;
+  penSmooth: boolean;
+  scaleStrokes: boolean;
+}
+
+export interface Prefs {
+  snapGrid: boolean; snapObjects: boolean; snapPixel: boolean; gridSize: number; showGrid: boolean;
+  outlineView: boolean; dimOutside: boolean; theme: 'dark' | 'light'; accent: 'red' | 'purple' | 'blue' | 'green';
+  keys: Record<string, string[]>;
+  pagesCollapsed: boolean; dockCollapsed: boolean;
+}
+
+const LS_PREFS = 'turbopaint.prefs.v1';
+const LS_OPTS = 'turbopaint.toolopts.v1';
+const loadJSON = <T>(k: string, d: T): T => { try { const v = localStorage.getItem(k); return v ? { ...d, ...JSON.parse(v) } : d; } catch { return d; } };
+
+export const DEFAULT_OPTS: ToolOpts = {
+  brushSize: 10, brushSmoothing: 0.5, brushTaper: 0, brushPressure: true, brushMerge: true, brushInside: false,
+  symmetry: 'off', symmetryN: 6,
+  eraserSize: 20, eraserMode: 'shapes',
+  shadeSize: 28, shadeAmount: 0.35, shadeMode: 'shadow', shadeBlend: 'normal', shadeSoft: 0,
+  rectRadius: 0, polySides: 6, starPoints: 5, starInner: 0.5,
+  lineArrowEnd: false, lineArrowStart: false,
+  fillMode: 'fill', fillRegion: false, gradientType: 'linear',
+  textSize: 36, textFont: 'Sans Serif', penSmooth: true, scaleStrokes: false,
+};
+
+class Store {
+  doc: Doc = newDoc();
+  pageIdx = 0;
+  activeLayer = '';
+  selection: string[] = [];
+  scope: string | null = null; // id of the group being edited in isolation
+  tool = 'select';
+  prevTool = '';
+  view = { zoom: 1, x: 0, y: 0 };
+  fill: Paint = solid('#9966ffff');
+  stroke: Paint = solid('#000000ff');
+  strokeWidth = 4;
+  opts: ToolOpts = loadJSON(LS_OPTS, DEFAULT_OPTS);
+  prefs: Prefs = loadJSON(LS_PREFS, {
+    snapGrid: false, snapObjects: true, snapPixel: false, gridSize: 20, showGrid: false,
+    outlineView: false, dimOutside: true, theme: 'dark', accent: 'red', keys: {}, pagesCollapsed: false, dockCollapsed: false,
+  } as Prefs);
+  recentColors: string[] = [];
+  clipboard: Item[] = [];
+  lastDup: Mat | null = null;
+  dirty = false;
+  private ls = new Set<Listener>();
+
+  on(fn: Listener) { this.ls.add(fn); return () => this.ls.delete(fn); }
+  emit(what: string) { this.ls.forEach(f => f(what)); }
+  savePrefs() { try { localStorage.setItem(LS_PREFS, JSON.stringify(this.prefs)); localStorage.setItem(LS_OPTS, JSON.stringify(this.opts)); } catch { /* ignore */ } }
+
+  get page(): Page { return this.doc.pages[this.pageIdx] || this.doc.pages[0]; }
+  get layer(): Layer {
+    const p = this.page;
+    return p.layers.find(l => l.id === this.activeLayer) || p.layers[p.layers.length - 1];
+  }
+
+  // ---------- lookup ----------
+  find(id: string): { item: Item; parent: Item[]; index: number; layer: Layer; path: GroupItem[] } | null {
+    for (const layer of this.page.layers) {
+      const r = findIn(layer.items, id, []);
+      if (r) return { ...r, layer };
+    }
+    return null;
+  }
+  get(id: string): Item | null { return this.find(id)?.item || null; }
+  findLayer(id: string) { return this.page.layers.find(l => l.id === id) || null; }
+  /** Matrix from an item's parent coordinate space to the page. */
+  parentMatrix(id: string): Mat {
+    const f = this.find(id); if (!f) return [...IDENTITY] as Mat;
+    return f.path.reduce<Mat>((m, g) => mul(m, g.m), [...IDENTITY] as Mat);
+  }
+  worldMatrix(id: string): Mat { const it = this.get(id); return it ? mul(this.parentMatrix(id), it.m) : [...IDENTITY] as Mat; }
+  selected(): Item[] { return this.selection.map(id => this.get(id)).filter(Boolean) as Item[]; }
+  selectedPaths(): PathItem[] { return this.selected().filter(i => i.type === 'path') as PathItem[]; }
+  /** Container items currently in scope (top-level layer items or an isolated group). */
+  scopeContainer(): Item[] {
+    if (this.scope) { const g = this.get(this.scope); if (g && g.type === 'group') return g.children; this.scope = null; }
+    return this.layer.items;
+  }
+
+  /** World bounds of an item, measured from the rendered DOM. */
+  bounds(id: string): Rect | null {
+    const el = document.getElementById('el-' + id) as unknown as SVGGraphicsElement | null;
+    if (!el || !el.getBBox) return null;
+    let b: DOMRect;
+    try { b = el.getBBox(); } catch { return null; }
+    if (!b.width && !b.height && el.tagName === 'g') return null;
+    const m = this.worldMatrix(id);
+    return ptsBounds(rectCorners({ x: b.x, y: b.y, w: b.width, h: b.height }, m));
+  }
+  localBox(id: string): Rect | null {
+    const el = document.getElementById('el-' + id) as unknown as SVGGraphicsElement | null;
+    if (!el || !el.getBBox) return null;
+    try { const b = el.getBBox(); return { x: b.x, y: b.y, w: b.width, h: b.height }; } catch { return null; }
+  }
+  selectionBounds(ids = this.selection): Rect | null {
+    let r: Rect | null = null;
+    for (const id of ids) r = unionRect(r, this.bounds(id));
+    return r;
+  }
+  allItemsFlat(): { item: Item; layer: Layer }[] {
+    const out: { item: Item; layer: Layer }[] = [];
+    for (const layer of this.page.layers) layer.items.forEach(item => out.push({ item, layer }));
+    return out;
+  }
+
+  // ---------- selection ----------
+  select(ids: string[], add = false) {
+    const s = add ? [...new Set([...this.selection, ...ids])] : ids;
+    this.selection = s;
+    const first = s[0] && this.find(s[0]);
+    if (first) this.activeLayer = first.layer.id;
+    this.emit('selection');
+  }
+  toggle(id: string) {
+    this.selection = this.selection.includes(id) ? this.selection.filter(x => x !== id) : [...this.selection, id];
+    this.emit('selection');
+  }
+  deselect() { if (this.selection.length) { this.selection = []; this.emit('selection'); } }
+
+  setTool(t: string) {
+    if (t === this.tool) return;
+    this.prevTool = this.tool;
+    this.tool = t;
+    this.emit('tool');
+  }
+  setView(v: Partial<Store['view']>) { Object.assign(this.view, v); this.emit('view'); }
+  screenToWorld(p: Pt): Pt { return { x: (p.x - this.view.x) / this.view.zoom, y: (p.y - this.view.y) / this.view.zoom }; }
+  worldToScreen(p: Pt): Pt { return { x: p.x * this.view.zoom + this.view.x, y: p.y * this.view.zoom + this.view.y }; }
+
+  // ---------- history ----------
+  private undoStack: { label: string; snap: string; sel: string[]; page: number }[] = [];
+  private redoStack: { label: string; snap: string; sel: string[]; page: number }[] = [];
+  private current = '';
+  private assetsKey = '';
+  get historyLabels() { return { undo: this.undoStack.map(h => h.label), redo: this.redoStack.map(h => h.label) }; }
+
+  private snap() { const { assets, ...rest } = this.doc; return JSON.stringify(rest); }
+  resetHistory() { this.undoStack = []; this.redoStack = []; this.current = this.snap(); this.emit('history'); }
+  /** Call after mutating the document to record an undo step. */
+  commit(label: string) {
+    const s = this.snap();
+    if (s === this.current) { this.emit('doc'); return; }
+    this.undoStack.push({ label, snap: this.current, sel: [...this.selection], page: this.pageIdx });
+    if (this.undoStack.length > 200) this.undoStack.shift();
+    this.redoStack = [];
+    this.current = s;
+    this.dirty = true;
+    this.emit('doc');
+    this.emit('history');
+  }
+  /** Emits a re-render without recording history (used while dragging). */
+  live() { this.emit('doc'); }
+  private restore(snap: string) {
+    const assets = this.doc.assets;
+    this.doc = { ...JSON.parse(snap), assets };
+    this.current = snap;
+    this.pageIdx = Math.min(this.pageIdx, this.doc.pages.length - 1);
+    this.selection = this.selection.filter(id => this.get(id));
+    if (this.scope && !this.get(this.scope)) this.scope = null;
+  }
+  undo() {
+    const h = this.undoStack.pop(); if (!h) return;
+    this.redoStack.push({ label: h.label, snap: this.current, sel: [...this.selection], page: this.pageIdx });
+    this.pageIdx = h.page; this.restore(h.snap); this.selection = h.sel.filter(id => this.get(id));
+    this.emit('doc'); this.emit('history'); this.emit('selection');
+  }
+  redo() {
+    const h = this.redoStack.pop(); if (!h) return;
+    this.undoStack.push({ label: h.label, snap: this.current, sel: [...this.selection], page: this.pageIdx });
+    this.pageIdx = h.page; this.restore(h.snap); this.selection = h.sel.filter(id => this.get(id));
+    this.emit('doc'); this.emit('history'); this.emit('selection');
+  }
+  jumpHistory(undoCount: number) { for (let i = 0; i < undoCount; i++) this.undo(); }
+  jumpRedo(n: number) { for (let i = 0; i < n; i++) this.redo(); }
+  /** Discards uncommitted live edits (e.g. on Escape mid-drag). */
+  revert() { this.restore(this.current); this.emit('doc'); this.emit('selection'); }
+
+  loadDoc(d: Doc) {
+    this.doc = d; this.pageIdx = 0; this.selection = []; this.scope = null;
+    this.activeLayer = this.page.layers[this.page.layers.length - 1]?.id || '';
+    this.resetHistory(); this.dirty = false;
+    this.emit('doc'); this.emit('selection'); this.emit('pages'); this.emit('assets');
+  }
+  setPage(i: number) {
+    this.pageIdx = Math.max(0, Math.min(i, this.doc.pages.length - 1));
+    this.selection = []; this.scope = null;
+    this.activeLayer = this.page.layers[this.page.layers.length - 1]?.id || '';
+    this.emit('doc'); this.emit('selection'); this.emit('pages'); this.emit('fit');
+  }
+  assetsChanged() { const k = Object.keys(this.doc.assets).join(); if (k !== this.assetsKey) { this.assetsKey = k; this.emit('assets'); } }
+
+  /** Insert an item into the active container, above the topmost selected item when possible. */
+  insert(it: Item, container = this.scopeContainer()) {
+    container.push(it);
+    return it;
+  }
+  remove(id: string) {
+    const f = this.find(id); if (!f) return;
+    f.parent.splice(f.index, 1);
+  }
+  defaultFill(): Paint { return JSON.parse(JSON.stringify(this.fill)); }
+  defaultStroke(): Paint { return this.strokeWidth > 0 ? JSON.parse(JSON.stringify(this.stroke)) : NONE; }
+  pushRecent(c: string) {
+    this.recentColors = [c, ...this.recentColors.filter(x => x !== c)].slice(0, 12);
+  }
+}
+
+function findIn(items: Item[], id: string, path: GroupItem[]): { item: Item; parent: Item[]; index: number; path: GroupItem[] } | null {
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    if (it.id === id) return { item: it, parent: items, index: i, path };
+    if (it.type === 'group') { const r = findIn(it.children, id, [...path, it]); if (r) return r; }
+  }
+  return null;
+}
+
+export const store = new Store();
+(window as any).tpStore = store;

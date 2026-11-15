@@ -1,0 +1,323 @@
+import { getStroke } from 'perfect-freehand';
+import { registerTool, PEvt, Tool } from './tool';
+import { store } from '../store';
+import { I } from '../ui/icons';
+import { hitTest, requestOverlay, lastPointer } from '../canvas';
+import { brushCursor, sp } from './helpers';
+import { paper, fromPaper, toPaper, itemSub, mul, inv, Pt, subBounds, rectsIntersect } from '../geom';
+import type { Mat } from '../model';
+import { PathItem, Item, newPath, solid, NONE, uid, newGroup } from '../model';
+import { shade, normHex } from '../color';
+import { basePaintColor } from '../ops';
+import { newEffect } from '../effects';
+import { PaperOffset } from 'paperjs-offset';
+
+type SP = [number, number, number];
+let pts: SP[] = [];
+let drawing = false;
+
+function outline(points: SP[], size: number, o: { taper?: number; pressure?: boolean; smoothing?: number; thin?: number } = {}): Pt[] {
+  const out = getStroke(points, {
+    size, thinning: o.pressure ? (o.thin ?? 0.6) : 0, smoothing: o.smoothing ?? 0.5, streamline: o.smoothing ?? 0.5,
+    simulatePressure: false, last: true,
+    start: { taper: o.taper ? o.taper * size * 4 : 0, cap: true }, end: { taper: o.taper ? o.taper * size * 4 : 0, cap: true },
+  });
+  return out.map(([x, y]) => ({ x, y }));
+}
+/** Smooth, compact path from a freehand outline polygon. */
+function polyToPaper(poly: Pt[]): paper.Path | null {
+  if (poly.length < 3) return null;
+  const p = new paper.Path({ segments: poly.map(q => [q.x, q.y]), closed: true, insert: false } as any);
+  p.simplify(0.35);
+  return p;
+}
+function strokeGeom(points: SP[], size: number, o: Parameters<typeof outline>[2]): paper.PathItem | null {
+  const g = polyToPaper(outline(points, size, o));
+  if (!g) return null;
+  // resolve self-intersections so booleans behave
+  return g.unite(g.clone({ insert: false } as any) as paper.PathItem) || g;
+}
+function polyD(poly: Pt[]) {
+  if (!poly.length) return '';
+  return 'M' + poly.map(p => { const s = sp(p); return `${s.x.toFixed(1)} ${s.y.toFixed(1)}`; }).join('L') + 'Z';
+}
+
+// ---------- symmetry ----------
+function mirrored(points: SP[]): SP[][] {
+  const mode = store.opts.symmetry; if (mode === 'off') return [points];
+  const cx = store.page.w / 2, cy = store.page.h / 2;
+  const out: SP[][] = [points];
+  if (mode === 'x' || mode === 'xy') out.push(points.map(([x, y, p]) => [2 * cx - x, y, p]));
+  if (mode === 'y' || mode === 'xy') out.push(points.map(([x, y, p]) => [x, 2 * cy - y, p]));
+  if (mode === 'xy') out.push(points.map(([x, y, p]) => [2 * cx - x, 2 * cy - y, p]));
+  if (mode === 'radial') {
+    const n = Math.max(2, store.opts.symmetryN);
+    for (let k = 1; k < n; k++) {
+      const a = (k * 2 * Math.PI) / n, c = Math.cos(a), s = Math.sin(a);
+      out.push(points.map(([x, y, p]) => [cx + (x - cx) * c - (y - cy) * s, cy + (x - cx) * s + (y - cy) * c, p]));
+    }
+  }
+  return out;
+}
+export function symmetryOverlay(): string {
+  const mode = store.opts.symmetry; if (mode === 'off') return '';
+  const p = store.page, c = sp({ x: p.w / 2, y: p.h / 2 });
+  let s = '';
+  const line = (a: Pt, b: Pt) => { const A = sp(a), B = sp(b); s += `<line x1="${A.x}" y1="${A.y}" x2="${B.x}" y2="${B.y}" class="ov-sym"/>`; };
+  if (mode === 'x' || mode === 'xy') line({ x: p.w / 2, y: 0 }, { x: p.w / 2, y: p.h });
+  if (mode === 'y' || mode === 'xy') line({ x: 0, y: p.h / 2 }, { x: p.w, y: p.h / 2 });
+  if (mode === 'radial') { const n = store.opts.symmetryN, r = Math.max(p.w, p.h); for (let k = 0; k < n; k++) { const a = (k * 2 * Math.PI) / n - Math.PI / 2; line({ x: p.w / 2, y: p.h / 2 }, { x: p.w / 2 + Math.cos(a) * r, y: p.h / 2 + Math.sin(a) * r }); } }
+  return s + `<circle cx="${c.x}" cy="${c.y}" r="3" class="ov-symc"/>`;
+}
+
+// ---------- helpers ----------
+/** Geometry of an item in page space. */
+function worldGeom(it: PathItem): paper.PathItem { return toPaper(itemSub(it), store.worldMatrix(it.id), it.rule); }
+function setFromWorld(it: PathItem, g: paper.PathItem) {
+  const P = store.parentMatrix(it.id);
+  g.transform(new paper.Matrix(inv(P)));
+  it.sub = fromPaper(g); delete it.shape; it.m = [1, 0, 0, 1, 0, 0];
+}
+function intoParent(g: paper.PathItem, P: Mat) { g.transform(new paper.Matrix(inv(P))); return g; }
+const area = (g: paper.PathItem | null) => (g ? Math.abs((g as any).area || 0) : 0);
+function container() { return store.scopeContainer(); }
+
+// ---------- brush ----------
+export const brushTool: Tool = {
+  id: 'brush', label: 'Brush', key: 'b', icon: I.brush, cursor: 'crosshair',
+  hint: 'Draw filled strokes · Pen pressure supported · [ and ] change size · Shift+click draws a straight line from the last point',
+  down(e) {
+    drawing = true;
+    if (e.shift && lastEnd) pts = [[lastEnd.x, lastEnd.y, 0.5], [e.x, e.y, e.pressure]];
+    else pts = [[e.x, e.y, e.pressure]];
+  },
+  move(e) { if (drawing) pts.push([e.x, e.y, e.pressure]); },
+  up() {
+    drawing = false;
+    const o = store.opts;
+    if (!pts.length) return;
+    if (pts.length === 1) pts.push([pts[0][0] + 0.1, pts[0][1] + 0.1, pts[0][2]]);
+    lastEnd = { x: pts[pts.length - 1][0], y: pts[pts.length - 1][1] };
+    let g: paper.PathItem | null = null;
+    for (const m of mirrored(pts)) {
+      const sg = strokeGeom(m, o.brushSize, { taper: o.brushTaper, pressure: o.brushPressure, smoothing: o.brushSmoothing });
+      if (sg) g = g ? g.unite(sg) : sg;
+    }
+    pts = [];
+    if (!g) return;
+    const fillPaint = store.fill.t === 'none' ? solid('#000000ff') : JSON.parse(JSON.stringify(store.fill));
+    // "draw inside": clip the stroke to the selected shape
+    if (o.brushInside) {
+      const target = store.selectedPaths()[0];
+      if (target) { g = g.intersect(worldGeom(target)); if (area(g) < 0.5) return; }
+    }
+    const cont = container();
+    const P = store.scope ? store.worldMatrix(store.scope) : [1, 0, 0, 1, 0, 0] as Mat;
+    // merge with touching shapes of the same solid colour (blob brush)
+    if (o.brushMerge && fillPaint.t === 'solid') {
+      const gb = g.bounds;
+      const gr = { x: gb.x, y: gb.y, w: gb.width, h: gb.height };
+      const key = normHex(fillPaint.c);
+      for (let i = cont.length - 1; i >= 0; i--) {
+        const it = cont[i];
+        if (it.type !== 'path' || it.locked || !it.visible || it.fill.t !== 'solid' || normHex(it.fill.c) !== key || it.stroke.t !== 'none' || it.fx.length || it.opacity < 1 || it.clip) continue;
+        const b = subBounds(itemSub(it), store.worldMatrix(it.id)); if (!b || !rectsIntersect(b, gr)) continue;
+        const wg = worldGeom(it);
+        if (!wg.intersects(g) && !wg.contains(g.interiorPoint) && !g.contains(wg.interiorPoint)) continue;
+        const merged = wg.unite(g);
+        setFromWorld(it, merged);
+        // move merged item to the top so the new stroke stays visible
+        cont.splice(i, 1); cont.push(it);
+        store.select([it.id]);
+        store.commit('Brush');
+        return;
+      }
+    }
+    const it = newPath(fromPaper(intoParent(g, P)), fillPaint, NONE, 0, 'Brush stroke');
+    cont.push(it);
+    store.selection = [];
+    store.commit('Brush');
+  },
+  overlay() {
+    let s = symmetryOverlay();
+    if (drawing && pts.length) {
+      const o = store.opts;
+      for (const m of mirrored(pts)) s += `<path d="${polyD(outline(m, o.brushSize, { taper: o.brushTaper, pressure: o.brushPressure, smoothing: o.brushSmoothing }))}" class="ov-stroke" style="fill:${previewColor()}"/>`;
+    }
+    return s + brushCursor(store.opts.brushSize, lastPointer);
+  },
+};
+let lastEnd: Pt | null = null;
+function previewColor() {
+  const f = store.fill;
+  if (f.t === 'solid') return f.c.slice(0, 7);
+  if (f.t === 'none') return '#000';
+  return f.stops[0]?.c.slice(0, 7) || '#000';
+}
+
+// ---------- eraser ----------
+export const eraserTool: Tool = {
+  id: 'eraser', label: 'Eraser', key: 'e', icon: I.eraser, cursor: 'crosshair',
+  hint: 'Erase parts of shapes and lines · [ and ] change size',
+  down(e) { drawing = true; pts = [[e.x, e.y, 0.5]]; },
+  move(e) { if (drawing) pts.push([e.x, e.y, 0.5]); },
+  up() {
+    drawing = false;
+    if (pts.length === 1) pts.push([pts[0][0] + 0.1, pts[0][1], 0.5]);
+    let g: paper.PathItem | null = null;
+    for (const m of mirrored(pts)) { const sg = strokeGeom(m, store.opts.eraserSize, { smoothing: 0.3 }); if (sg) g = g ? g.unite(sg) : sg; }
+    pts = [];
+    if (!g) return;
+    const gb = g.bounds, gr = { x: gb.x, y: gb.y, w: gb.width, h: gb.height };
+    let changed = false;
+    const visit = (items: Item[], locked: boolean) => {
+      for (let i = items.length - 1; i >= 0; i--) {
+        const it = items[i];
+        if (!it.visible || it.locked || locked) continue;
+        if (it.type === 'group') { visit(it.children, false); if (!it.children.length) { items.splice(i, 1); changed = true; } continue; }
+        if (it.type !== 'path') continue;
+        const b = store.bounds(it.id); if (!b || !rectsIntersect(b, gr)) continue;
+        const wg = worldGeom(it);
+        const open = it.sub.some(s => !s.closed) && !it.shape;
+        let r: paper.PathItem;
+        try { r = (wg as any).subtract(g, { trace: !open }); } catch { continue; }
+        const subs = fromPaper(r);
+        if (!subs.length || (!open && area(r) < 0.5)) { items.splice(i, 1); changed = true; continue; }
+        setFromWorld(it, r);
+        changed = true;
+      }
+    };
+    if (store.opts.eraserMode === 'all') store.page.layers.forEach(l => visit(l.items, l.locked));
+    else visit(container(), store.layer.locked);
+    if (changed) { store.selection = store.selection.filter(id => store.get(id)); store.commit('Erase'); store.emit('selection'); }
+  },
+  overlay() {
+    let s = symmetryOverlay();
+    if (drawing && pts.length) for (const m of mirrored(pts)) s += `<path d="${polyD(outline(m, store.opts.eraserSize, { smoothing: 0.3 }))}" class="ov-erase"/>`;
+    return s + brushCursor(store.opts.eraserSize, lastPointer, 'ov-brush erase');
+  },
+};
+
+// ---------- shade brush ----------
+let shadeTarget: { id: string; color: string } | null = null;
+export const shadeTool: Tool = {
+  id: 'shade', label: 'Shade Brush', key: 'u', icon: I.shade, cursor: 'crosshair',
+  hint: 'Paint shadows/highlights that stay inside the shape you start on · Colour is derived from the shape · Hold Alt to swap shadow/light',
+  down(e) {
+    const id = hitTest(e.sx, e.sy, { deep: true });
+    const it = id ? store.get(id) : null;
+    shadeTarget = null;
+    if (!it || it.type !== 'path' || it.fill.t === 'none') return;
+    // when starting on an existing shade piece, shade its base instead
+    let base: PathItem = it;
+    if (it.clip) { const f = store.find(it.id)!; for (let i = f.index - 1; i >= 0; i--) { const c = f.parent[i]; if (!c.clip) { if (c.type === 'path') base = c; break; } } }
+    const light = (store.opts.shadeMode === 'light') !== e.alt;
+    const c = basePaintColor(base.fill);
+    shadeTarget = { id: base.id, color: shade(c, (light ? 1 : -1) * store.opts.shadeAmount) };
+    drawing = true; pts = [[e.x, e.y, e.pressure]];
+  },
+  move(e) { if (drawing) pts.push([e.x, e.y, e.pressure]); },
+  up() {
+    drawing = false;
+    if (!shadeTarget || pts.length < 1) { pts = []; return; }
+    const o = store.opts;
+    if (pts.length === 1) pts.push([pts[0][0] + 0.1, pts[0][1], pts[0][2]]);
+    let g = strokeGeom(pts, o.shadeSize, { pressure: true, smoothing: 0.6, taper: 0.15 });
+    pts = [];
+    const base = store.get(shadeTarget.id) as PathItem | null;
+    if (!g || !base) return;
+    g = g.intersect(worldGeom(base));
+    if (area(g) < 0.5) return;
+    const f = store.find(base.id)!;
+    const P = store.parentMatrix(base.id);
+    // merge into an existing shade piece of the same colour above this base
+    let idx = f.index + 1;
+    for (; idx < f.parent.length && f.parent[idx].clip; idx++) {
+      const c = f.parent[idx];
+      if (c.type === 'path' && c.name === 'Shade' && c.fill.t === 'solid' && normHex(c.fill.c) === normHex(shadeTarget.color) && c.blend === o.shadeBlend && (c.fx[0]?.p.r || 0) === o.shadeSoft) {
+        setFromWorld(c, worldGeom(c).unite(g));
+        store.commit('Shade');
+        return;
+      }
+    }
+    const s = newPath(fromPaper(intoParent(g, P)), solid(shadeTarget.color), NONE, 0, 'Shade');
+    s.clip = true;
+    s.blend = o.shadeBlend as any;
+    if (o.shadeSoft > 0) s.fx.push({ ...newEffect('blur'), id: uid('fx'), p: { r: o.shadeSoft } });
+    f.parent.splice(idx, 0, s);
+    store.commit('Shade');
+  },
+  overlay() {
+    let s = '';
+    if (drawing && pts.length && shadeTarget) s += `<path d="${polyD(outline(pts, store.opts.shadeSize, { pressure: true, smoothing: 0.6, taper: 0.15 }))}" class="ov-stroke" style="fill:${shadeTarget.color.slice(0, 7)}"/>`;
+    return s + brushCursor(store.opts.shadeSize, lastPointer, 'ov-brush shade');
+  },
+};
+
+// ---------- knife ----------
+export const knifeTool: Tool = {
+  id: 'knife', label: 'Knife', key: 'k', icon: I.knife, cursor: 'crosshair',
+  hint: 'Drag across shapes to slice them into separate pieces · Shift for a straight cut',
+  down(e) { drawing = true; pts = [[e.x, e.y, 0.5]]; knifeShift = e.shift; },
+  move(e) { if (!drawing) return; if (knifeShift || e.shift) pts = [pts[0], [e.x, e.y, 0.5]]; else pts.push([e.x, e.y, 0.5]); },
+  up() {
+    drawing = false;
+    if (pts.length < 2) { pts = []; return; }
+    const line = new paper.Path({ segments: pts.map(p => [p[0], p[1]]), insert: false } as any);
+    if (pts.length > 2) line.simplify(1);
+    pts = [];
+    let blade: paper.PathItem;
+    try { blade = PaperOffset.offsetStroke(line as any, 0.3 / Math.max(0.5, store.view.zoom), { cap: 'butt', insert: false } as any) as any; } catch { return; }
+    const cont = container();
+    const lb = line.bounds; const lr = { x: lb.x, y: lb.y, w: lb.width, h: lb.height };
+    let changed = false; const newIds: string[] = [];
+    for (let i = cont.length - 1; i >= 0; i--) {
+      const it = cont[i];
+      if (it.type !== 'path' || it.locked || !it.visible || it.clip) continue;
+      const b = store.bounds(it.id); if (!b || !rectsIntersect(b, lr)) continue;
+      const wg = worldGeom(it);
+      if (!wg.intersects(line)) continue;
+      const cut = wg.subtract(blade);
+      const islands = splitIslands(cut);
+      if (islands.length < 2) continue;
+      const P = store.parentMatrix(it.id);
+      const pieces = islands.map((g, k) => { const c: PathItem = { ...JSON.parse(JSON.stringify(it)), id: uid(), name: `${it.name} ${k + 1}`, clip: false }; c.sub = fromPaper(intoParent(g, P)); delete c.shape; c.m = [1, 0, 0, 1, 0, 0]; return c; });
+      if (it.clip || cont[i + 1]?.clip) {
+        // keep clipped shading working: pieces become a group that acts as the clip base
+        const grp = newGroup(pieces, it.name); grp.clip = it.clip;
+        cont.splice(i, 1, grp);
+        newIds.push(grp.id); changed = true; continue;
+      }
+      cont.splice(i, 1, ...pieces);
+      newIds.push(...pieces.map(p => p.id));
+      changed = true;
+    }
+    if (changed) { store.selection = newIds; store.commit('Knife'); store.emit('selection'); }
+  },
+  overlay() {
+    if (!drawing || pts.length < 1) return '';
+    return `<path d="M${pts.map(p => { const s = sp({ x: p[0], y: p[1] }); return `${s.x} ${s.y}`; }).join('L')}" class="ov-knife"/>`;
+  },
+};
+let knifeShift = false;
+
+/** Splits a (compound) path into islands, keeping holes attached to the outer shape that contains them. */
+export function splitIslands(g: paper.PathItem): paper.PathItem[] {
+  const kids: paper.Path[] = g instanceof paper.CompoundPath ? (g.children as paper.Path[]).slice() : [g as paper.Path];
+  if (kids.length <= 1) return kids.filter(k => Math.abs(k.area) > 0.3);
+  const sorted = kids.map(k => ({ k, a: Math.abs(k.area) })).sort((a, b) => b.a - a.a);
+  const outers: { k: paper.Path; holes: paper.Path[] }[] = [];
+  for (const { k, a } of sorted) {
+    if (a < 0.3) continue;
+    const host = outers.find(o => o.k.contains(k.interiorPoint) && !o.holes.some(h => h.contains(k.interiorPoint)));
+    if (host && host.k.clockwise !== k.clockwise) host.holes.push(k);
+    else outers.push({ k, holes: [] });
+  }
+  return outers.map(o => o.holes.length ? new paper.CompoundPath({ children: [o.k.clone({ insert: false } as any), ...o.holes.map(h => h.clone({ insert: false } as any))], insert: false } as any) : o.k.clone({ insert: false } as any));
+}
+void mul;
+
+registerTool(brushTool);
+registerTool(shadeTool);
+registerTool(eraserTool);
+registerTool(knifeTool);

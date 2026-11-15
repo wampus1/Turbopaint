@@ -1,0 +1,189 @@
+type Child = Node | string | number | null | undefined | false | Child[];
+type Attrs = Record<string, any> & { class?: string; style?: string | Partial<CSSStyleDeclaration> };
+
+export function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs?: Attrs | null, ...kids: Child[]): HTMLElementTagNameMap[K] {
+  const el = document.createElement(tag);
+  if (attrs) for (const [k, v] of Object.entries(attrs)) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2).toLowerCase(), v);
+    else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
+    else if (k === 'html') el.innerHTML = v;
+    else if (k in el && k !== 'list' && k !== 'type' && typeof v !== 'string') (el as any)[k] = v;
+    else el.setAttribute(k, v === true ? '' : String(v));
+  }
+  append(el, kids);
+  return el;
+}
+function append(el: Node, kids: Child[]) {
+  for (const k of kids) {
+    if (k === null || k === undefined || k === false) continue;
+    if (Array.isArray(k)) append(el, k);
+    else el.appendChild(typeof k === 'object' ? k : document.createTextNode(String(k)));
+  }
+}
+export const svgEl = (html: string) => { const t = document.createElement('template'); t.innerHTML = html.trim(); return t.content.firstElementChild as HTMLElement; };
+
+// ---------- tooltips ----------
+const tip = h('div', { class: 'tooltip' });
+document.body.appendChild(tip);
+let tipTimer = 0;
+document.addEventListener('pointerover', e => {
+  const t = (e.target as HTMLElement).closest?.('[data-tip]') as HTMLElement | null;
+  clearTimeout(tipTimer);
+  if (!t) { tip.classList.remove('on'); return; }
+  tipTimer = window.setTimeout(() => {
+    const txt = t.dataset.tip!; const key = t.dataset.key;
+    tip.innerHTML = '';
+    tip.append(txt);
+    if (key) tip.append(h('kbd', null, key));
+    const r = t.getBoundingClientRect();
+    tip.classList.add('on');
+    const tr = tip.getBoundingClientRect();
+    let x = r.left + r.width / 2 - tr.width / 2, y = r.bottom + 6;
+    if (t.dataset.tipSide === 'right') { x = r.right + 8; y = r.top + r.height / 2 - tr.height / 2; }
+    if (y + tr.height > innerHeight - 4) y = r.top - tr.height - 6;
+    tip.style.left = Math.max(4, Math.min(innerWidth - tr.width - 4, x)) + 'px';
+    tip.style.top = y + 'px';
+  }, 450);
+});
+document.addEventListener('pointerdown', () => { clearTimeout(tipTimer); tip.classList.remove('on'); }, true);
+
+// ---------- popovers ----------
+let openPop: { el: HTMLElement; anchor: HTMLElement | null; close: () => void } | null = null;
+export function popover(anchor: HTMLElement | { x: number; y: number }, content: HTMLElement, opts: { side?: 'bottom' | 'right'; cls?: string; onClose?: () => void } = {}) {
+  closePopover();
+  const el = h('div', { class: 'popover ' + (opts.cls || '') }, content);
+  document.body.appendChild(el);
+  const place = () => {
+    const r = anchor instanceof HTMLElement ? anchor.getBoundingClientRect() : new DOMRect(anchor.x, anchor.y, 0, 0);
+    const pr = el.getBoundingClientRect();
+    let x = opts.side === 'right' ? r.right + 8 : r.left + r.width / 2 - pr.width / 2;
+    let y = opts.side === 'right' ? r.top : r.bottom + 10;
+    x = Math.max(6, Math.min(innerWidth - pr.width - 6, x));
+    if (y + pr.height > innerHeight - 6) y = Math.max(6, (opts.side === 'right' ? innerHeight - pr.height - 6 : r.top - pr.height - 10));
+    el.style.left = x + 'px'; el.style.top = y + 'px';
+    if (anchor instanceof HTMLElement && opts.side !== 'right') el.style.setProperty('--arrow-x', (r.left + r.width / 2 - x) + 'px');
+  };
+  place();
+  const onDown = (e: PointerEvent) => {
+    const t = e.target as Node;
+    if (el.contains(t) || (anchor instanceof HTMLElement && anchor.contains(t))) return;
+    if ((t as HTMLElement).closest?.('.popover, .modal-wrap')) return;
+    closePopover();
+  };
+  setTimeout(() => document.addEventListener('pointerdown', onDown, true));
+  openPop = { el, anchor: anchor instanceof HTMLElement ? anchor : null, close: () => { document.removeEventListener('pointerdown', onDown, true); el.remove(); opts.onClose?.(); } };
+  return { el, reposition: place };
+}
+export function closePopover() { const p = openPop; openPop = null; p?.close(); }
+export const popoverOpen = () => !!openPop;
+export const popoverAnchor = () => openPop?.anchor || null;
+
+// ---------- menus ----------
+export interface MenuItem { label?: string; key?: string; run?: () => void; disabled?: boolean; checked?: boolean; sep?: boolean; sub?: MenuItem[]; icon?: string }
+export function menu(at: HTMLElement | { x: number; y: number }, items: MenuItem[], side: 'bottom' | 'right' = 'bottom') {
+  const list = buildMenu(items);
+  const p = popover(at, list, { cls: 'menu-pop', side });
+  if (!(at instanceof HTMLElement)) { p.el.style.left = Math.min(at.x, innerWidth - p.el.offsetWidth - 6) + 'px'; p.el.style.top = Math.min(at.y, innerHeight - p.el.offsetHeight - 6) + 'px'; }
+  else if (side === 'bottom') { const r = at.getBoundingClientRect(); p.el.style.left = Math.min(r.left, innerWidth - p.el.offsetWidth - 6) + 'px'; p.el.style.top = r.bottom + 2 + 'px'; }
+  return p;
+}
+function buildMenu(items: MenuItem[]): HTMLElement {
+  const ul = h('div', { class: 'menu' });
+  for (const it of items) {
+    if (it.sep) { ul.appendChild(h('div', { class: 'menu-sep' })); continue; }
+    const row = h('div', { class: 'menu-item' + (it.disabled ? ' disabled' : '') + (it.sub ? ' has-sub' : '') },
+      h('span', { class: 'menu-check' }, it.checked ? '✓' : ''),
+      it.icon ? h('span', { class: 'menu-icon', html: it.icon }) : null,
+      h('span', { class: 'menu-label' }, it.label || ''),
+      it.key ? h('span', { class: 'menu-key' }, it.key) : null,
+      it.sub ? h('span', { class: 'menu-arrow' }, '▸') : null);
+    if (it.sub) {
+      let subEl: HTMLElement | null = null;
+      row.addEventListener('pointerenter', () => {
+        ul.querySelectorAll(':scope > .submenu').forEach(x => x.remove());
+        subEl = buildMenu(it.sub!); subEl.classList.add('submenu');
+        ul.appendChild(subEl);
+        const r = row.getBoundingClientRect(), ur = ul.getBoundingClientRect();
+        subEl.style.top = r.top - ur.top - 4 + 'px';
+        subEl.style.left = (r.right + 200 > innerWidth ? -subEl.offsetWidth : ur.width - 4) + 'px';
+      });
+    } else row.addEventListener('pointerenter', () => ul.querySelectorAll(':scope > .submenu').forEach(x => x.remove()));
+    if (!it.disabled && it.run) row.addEventListener('click', e => { e.stopPropagation(); closePopover(); it.run!(); });
+    ul.appendChild(row);
+  }
+  return ul;
+}
+
+// ---------- form widgets ----------
+export function numInput(value: number, onChange: (v: number, final: boolean) => void, o: { min?: number; max?: number; step?: number; unit?: string; cls?: string; label?: string; width?: string; precision?: number } = {}) {
+  const prec = o.precision ?? 1;
+  const fmt = (v: number) => String(Math.round(v * 10 ** prec) / 10 ** prec);
+  const inp = h('input', { class: 'num ' + (o.cls || ''), type: 'text', inputmode: 'decimal', value: fmt(value), style: o.width ? { width: o.width } : undefined }) as HTMLInputElement;
+  const clampV = (v: number) => Math.max(o.min ?? -Infinity, Math.min(o.max ?? Infinity, v));
+  const commit = (final: boolean) => {
+    let v: number;
+    try { v = Function(`"use strict";return (${inp.value.replace(/[^-+*/().\d\se]/g, '')})`)(); } catch { v = NaN; }
+    if (!isFinite(v)) { inp.value = fmt(value); return; }
+    v = clampV(v); value = v; inp.value = fmt(v); onChange(v, final);
+  };
+  inp.addEventListener('keydown', e => {
+    e.stopPropagation();
+    if (e.key === 'Enter') { commit(true); inp.blur(); }
+    if (e.key === 'Escape') { inp.value = fmt(value); inp.blur(); }
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      const st = (o.step ?? 1) * (e.shiftKey ? 10 : 1) * (e.key === 'ArrowUp' ? 1 : -1);
+      value = clampV(value + st); inp.value = fmt(value); onChange(value, true);
+    }
+  });
+  inp.addEventListener('change', () => commit(true));
+  inp.addEventListener('focus', () => inp.select());
+  // drag on label to scrub
+  const wrap = h('label', { class: 'field' + (o.label ? '' : ' nolabel') }, o.label ? h('span', { class: 'field-label scrub' }, o.label) : null, inp, o.unit ? h('span', { class: 'field-unit' }, o.unit) : null);
+  const lab = wrap.querySelector('.scrub') as HTMLElement | null;
+  if (lab) lab.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    const sx = e.clientX, v0 = value;
+    lab.setPointerCapture(e.pointerId);
+    const mv = (ev: PointerEvent) => { value = clampV(v0 + Math.round((ev.clientX - sx) / 2) * (o.step ?? 1) * (ev.shiftKey ? 10 : 1)); inp.value = fmt(value); onChange(value, false); };
+    const up = () => { lab.removeEventListener('pointermove', mv); lab.removeEventListener('pointerup', up); onChange(value, true); };
+    lab.addEventListener('pointermove', mv); lab.addEventListener('pointerup', up);
+  });
+  (wrap as any).set = (v: number) => { value = v; if (document.activeElement !== inp) inp.value = fmt(v); };
+  return wrap;
+}
+export function slider(value: number, min: number, max: number, step: number, onChange: (v: number, final: boolean) => void, cls = '') {
+  const s = h('input', { type: 'range', class: 'slider ' + cls, min, max, step, value }) as HTMLInputElement;
+  s.value = String(value);
+  s.addEventListener('input', () => onChange(+s.value, false));
+  s.addEventListener('change', () => onChange(+s.value, true));
+  s.addEventListener('keydown', e => e.stopPropagation());
+  return s;
+}
+export function select<T extends string>(value: T, options: { v: T; l: string }[], onChange: (v: T) => void, cls = '') {
+  const s = h('select', { class: 'sel ' + cls }, options.map(o => h('option', { value: o.v, selected: o.v === value ? true : undefined }, o.l))) as HTMLSelectElement;
+  s.value = value;
+  s.addEventListener('change', () => { onChange(s.value as T); s.blur(); });
+  s.addEventListener('keydown', e => e.stopPropagation());
+  return s;
+}
+export function checkbox(value: boolean, label: string, onChange: (v: boolean) => void) {
+  const c = h('input', { type: 'checkbox' }) as HTMLInputElement; c.checked = value;
+  c.addEventListener('change', () => onChange(c.checked));
+  return h('label', { class: 'check' }, c, h('span', null, label));
+}
+export function iconBtn(icon: string, tipText: string, run: (e: MouseEvent) => void, o: { key?: string; cls?: string; active?: boolean; disabled?: boolean; label?: string } = {}) {
+  const b = h('button', { class: 'icon-btn ' + (o.cls || '') + (o.active ? ' active' : ''), 'data-tip': tipText, 'data-key': o.key, disabled: o.disabled ? true : undefined, html: icon + (o.label ? `<span class="btn-label">${o.label}</span>` : '') });
+  b.addEventListener('click', e => run(e));
+  return b;
+}
+export function segmented<T extends string>(value: T, options: { v: T; l?: string; icon?: string; tip?: string }[], onChange: (v: T) => void) {
+  const wrap = h('div', { class: 'seg' });
+  options.forEach(o => {
+    const b = h('button', { class: 'seg-btn' + (o.v === value ? ' on' : ''), 'data-tip': o.tip, html: (o.icon || '') + (o.l ? `<span>${o.l}</span>` : '') });
+    b.addEventListener('click', () => { wrap.querySelectorAll('.seg-btn').forEach(x => x.classList.remove('on')); b.classList.add('on'); onChange(o.v); });
+    wrap.appendChild(b);
+  });
+  return wrap;
+}
