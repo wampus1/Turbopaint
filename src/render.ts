@@ -1,6 +1,6 @@
 import { Doc, Item, Layer, Page, Paint, fontCss, Effect } from './model';
 import { itemSub, matStr, subToD, isIdentity, subBounds } from './geom';
-import { buildFilter } from './effects';
+import { buildFilter, syncPatterns } from './effects';
 import { parseColor } from './color';
 
 export interface RenderOpts { exportMode?: boolean; outline?: boolean; only?: Set<string> | null; hidden?: Set<string> }
@@ -9,7 +9,7 @@ const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
 
 class Ctx {
   defs: string[] = [];
-  constructor(public doc: Doc, public o: RenderOpts) {}
+  constructor(public doc: Doc, public o: RenderOpts) { syncPatterns(doc.patterns); }
   paint(p: Paint, id: string): { v: string; op?: number } {
     if (p.t === 'none') return { v: 'none' };
     if (p.t === 'solid') { const c = parseColor(p.c); return { v: `rgb(${c.r | 0},${c.g | 0},${c.b | 0})`, op: c.a }; }

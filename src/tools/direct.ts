@@ -122,6 +122,21 @@ export function setNodeType(k: 'corner' | 'smooth') {
   store.commit('Point type');
 }
 export const directSelectionCount = () => sel.length;
+/** The single selected point in page coordinates (for the Properties panel). */
+export function selectedPoint(): { x: number; y: number; smooth: boolean } | null {
+  if (sel.length !== 1) return null;
+  const it = store.get(sel[0].id) as PathItem | null; const n = it?.sub[sel[0].s]?.pts[sel[0].i];
+  if (!it || !n) return null;
+  const w = ap(world(it), n.x, n.y);
+  return { x: w.x, y: w.y, smooth: !!(n.ix || n.iy || n.ox || n.oy) };
+}
+export function setSelectedPoint(x: number, y: number, final: boolean) {
+  if (sel.length !== 1) return;
+  const it = store.get(sel[0].id) as PathItem | null; const n = it?.sub[sel[0].s]?.pts[sel[0].i];
+  if (!it || !n) return;
+  const l = ap(inv(world(it)), x, y); n.x = l.x; n.y = l.y;
+  final ? store.commit('Move point') : store.live();
+}
 
 export const directTool: Tool = {
   id: 'direct', label: 'Reshape', key: 'a', icon: I.direct,
@@ -205,6 +220,7 @@ export const directTool: Tool = {
   up(e) {
     if (!drag) return;
     const d = drag; drag = null; clearGuides();
+    queueMicrotask(() => store.emit('nodes'));
     if (d.k === 'marquee') {
       const r = ptsBounds([d.start, d.cur]);
       const found: NodeRef[] = [];
@@ -240,7 +256,7 @@ export const directTool: Tool = {
     if ((e.key === 'Delete' || e.key === 'Backspace') && sel.length) return deleteSelectedNodes();
     if (e.key === 'Escape') { if (drag && drag.k !== 'marquee') { drag.live.reset(); drag = null; store.live(); return true; } if (sel.length) { sel = []; requestOverlay(); return true; } }
     if (sel.length && e.key.startsWith('Arrow')) {
-      const s = e.shift ? 10 : 1;
+      const s = e.shift ? 10 : e.alt ? 0.1 : 1;
       moveSelected(e.key === 'ArrowLeft' ? -s : e.key === 'ArrowRight' ? s : 0, e.key === 'ArrowUp' ? -s : e.key === 'ArrowDown' ? s : 0);
       store.commit('Nudge points'); return true;
     }

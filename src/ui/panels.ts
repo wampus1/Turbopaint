@@ -3,13 +3,15 @@ import { store } from '../store';
 import { I } from './icons';
 import { Item, PathItem, TextItem, ImageItem, BLENDS, FONTS, Paint, Layer, Effect, NONE } from '../model';
 import { paintPicker, paintCss } from './colorpicker';
-import { EFFECTS, effectDef, newEffect } from '../effects';
+import { EFFECTS, effectDef, newEffect, PATTERNS, patternTile } from '../effects';
 import * as ops from '../ops';
 import { decompose, translate, scaleM, rotateM, mul } from '../geom';
 import { renderItems } from '../render';
 import { run, shortcutFor } from '../commands';
 import { promptDialog } from './dialogs';
+import { patternEditor } from './patterns';
 import { isPressed } from '../canvas';
+import { selectedPoint, setSelectedPoint, setNodeType } from '../tools/direct';
 
 let suppress = 0;
 /** Run a panel-originated live update without rebuilding the panel underneath the user. */
@@ -56,6 +58,7 @@ function buildProps() {
     h('span', { class: 'props-kind' }, sel.length > 1 ? `${sel.length} objects` : kindLabel(first)),
     sel.length === 1 ? h('input', { class: 'props-name', value: first.name, onkeydown: (e: KeyboardEvent) => { e.stopPropagation(); if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }, onchange: (e: Event) => { first.name = (e.target as HTMLInputElement).value; commit('Rename'); renderLayers(); } }) : null);
   propsEl.append(head);
+  if (store.tool === 'direct') { const ps = pointSection(); if (ps) propsEl.append(ps); }
   propsEl.append(transformSection());
   const shapeSec = shapeSection(sel); if (shapeSec) propsEl.append(shapeSec);
   if (sel.some(i => i.type === 'path' || i.type === 'text')) propsEl.append(appearanceSection(sel));
@@ -68,6 +71,16 @@ function buildProps() {
 }
 const kindLabel = (i: Item) => i.type === 'path' ? (i.shape ? { rect: 'Rectangle', ellipse: 'Ellipse', polygon: 'Polygon', star: 'Star' }[i.shape.k] : 'Path') : i.type === 'text' ? 'Text' : i.type === 'image' ? 'Bitmap' : 'Group';
 
+function pointSection() {
+  const p = selectedPoint(); if (!p) return null;
+  return section('Point', [
+    h('div', { class: 'grid2' },
+      numInput(p.x, (v, f) => quiet(() => setSelectedPoint(v, selectedPoint()!.y, f)), { label: 'X', step: 0.1, precision: 2 }),
+      numInput(p.y, (v, f) => quiet(() => setSelectedPoint(selectedPoint()!.x, v, f)), { label: 'Y', step: 0.1, precision: 2 })),
+    h('div', { class: 'row' }, segmented(p.smooth ? 'smooth' : 'corner', [{ v: 'corner', l: 'Corner' }, { v: 'smooth', l: 'Smooth' }], v => setNodeType(v)),
+      h('span', { class: 'hint' }, 'Alt+arrows nudge 0.1 px')),
+  ]);
+}
 function transformSection() {
   const b = store.selectionBounds() || { x: 0, y: 0, w: 0, h: 0 };
   const single = store.selection.length === 1 ? store.selected()[0] : null;
@@ -212,7 +225,19 @@ function effectRow(sel: Item[], fx: Effect, idx: number) {
   const open = fxOpen.has(fx.id);
   const body = h('div', { class: 'fx-body' });
   def.params.forEach(p => {
-    if (p.kind === 'select') {
+    if (p.kind === 'select' && fx.type === 'pattern' && p.key === 'pattern') {
+      const cur = String(fx.p.pattern);
+      const custom = (store.doc.patterns || []).map(cp => ({ v: 'custom:' + cp.id, l: '★ ' + cp.name }));
+      const chip = h('span', { class: 'pat-chip' });
+      chip.style.backgroundImage = `url("${patternTile(cur, 24, +fx.p.thickness || 0.25)}")`;
+      const editBtn = cur.startsWith('custom:') && store.doc.patterns?.find(cp => cp.id === cur.slice(7))?.grid
+        ? h('button', { class: 'mini-btn', 'data-tip': 'Edit this pattern', onclick: () => patternEditor(store.doc.patterns!.find(cp => cp.id === cur.slice(7)), () => renderProps()) }, 'Edit') : null;
+      body.append(h('div', { class: 'row fx-sel' }, h('span', { class: 'field-label' }, p.label), chip,
+        select(cur, [...PATTERNS.map(o => ({ v: o, l: o[0].toUpperCase() + o.slice(1) })), ...custom], v => { eachFx(e => { e.p.pattern = v; const cp = v.startsWith('custom:') && store.doc.patterns?.find(x => x.id === v.slice(7)); if (cp && cp.colored) { e.p.mode = 'tile colours'; e.p.opacity = 1; } }); commit('Pattern'); renderProps(); })),
+        h('div', { class: 'row pat-actions' },
+          h('button', { class: 'mini-btn', 'data-tip': 'Paint your own repeating tile', onclick: () => patternEditor(undefined, cp => { eachFx(e => (e.p.pattern = 'custom:' + cp.id)); commit('Pattern'); renderProps(); }) }, '+ New pattern'),
+          editBtn));
+    } else if (p.kind === 'select') {
       body.append(h('div', { class: 'row fx-sel' }, h('span', { class: 'field-label' }, p.label), select(String(fx.p[p.key]), (p.options || []).map(o => ({ v: o, l: o[0].toUpperCase() + o.slice(1) })), v => { eachFx(e => (e.p[p.key] = v)); commit(def.label); })));
     } else if (p.kind === 'color') {
       body.append(h('div', { class: 'row' }, h('span', { class: 'field-label' }, p.label), paintButton(() => ({ t: 'solid', c: String(fx.p[p.key]) }), (pp, fin) => { if (pp.t === 'solid') { eachFx(e => (e.p[p.key] = pp.c)); fin ? commit('Effect colour') : live(); } }, p.label, { allowNone: false })));
@@ -267,15 +292,8 @@ function pageProps(): HTMLElement[] {
       checkbox(store.prefs.snapPixel, 'Snap to whole pixels', v => { store.prefs.snapPixel = v; store.savePrefs(); store.emit('prefs'); }),
       numInput(store.prefs.gridSize, v => { store.prefs.gridSize = Math.max(2, v); store.savePrefs(); store.live(); }, { label: 'Grid', min: 2, max: 500, unit: 'px' }),
     ]),
-    section('Tips', [h('div', { class: 'tips' },
-      tipLine('Shade Brush', 'U', 'paints shadows that stay inside a shape'),
-      tipLine('Auto shade', shortcutFor('shade.auto'), 'cel-shades selected shapes from a light angle'),
-      tipLine('Fill region', 'Alt+click', 'with Fill fills where shapes overlap'),
-      tipLine('Command palette', shortcutFor('help.palette'), 'runs anything by name'),
-      tipLine('Shortcuts', '?', 'lists and rebinds every key'))]),
   ];
 }
-const tipLine = (a: string, k: string, b: string) => h('div', { class: 'tip-line' }, h('b', null, a), ' ', h('kbd', null, k), ' ', b);
 
 // ======================= Layers =======================
 export const layersEl = h('div', { class: 'layers' });
@@ -435,5 +453,6 @@ store.on(w => {
   else if (w === 'doc') { if (isPressed()) return; if (!suppress) renderProps(); renderLayers(); }
   else if (w === 'history') renderHistory();
   else if (w === 'layer' || w === 'pages') { renderLayers(); renderProps(); }
+  else if (w === 'nodes' || w === 'tool') renderProps();
 });
 void closePopover;

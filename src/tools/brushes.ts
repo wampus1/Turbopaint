@@ -4,7 +4,7 @@ import { store } from '../store';
 import { I } from '../ui/icons';
 import { hitTest, requestOverlay, lastPointer } from '../canvas';
 import { brushCursor, sp } from './helpers';
-import { paper, fromPaper, toPaper, itemSub, mul, inv, Pt, subBounds, rectsIntersect } from '../geom';
+import { paper, fromPaper, toPaper, itemSub, mul, inv, Pt, subBounds, rectsIntersect, transformSub } from '../geom';
 import type { Mat } from '../model';
 import { PathItem, Item, newPath, solid, NONE, uid, newGroup } from '../model';
 import { shade, normHex } from '../color';
@@ -16,10 +16,31 @@ type SP = [number, number, number];
 let pts: SP[] = [];
 let drawing = false;
 
+/** Effective size in document units: optionally constant on screen, so zooming in gives finer strokes. */
+export const sz = (v: number) => (store.opts.sizeOnScreen ? v / store.view.zoom : v);
+// ---- stabilizer ("lazy brush"): the stroke trails the cursor on a string, which removes hand jitter ----
+let lazy: Pt | null = null;
+let penInput = false;
+function stabStart(e: PEvt) { lazy = { x: e.x, y: e.y }; penInput = e.pointerType === 'pen'; }
+function stab(e: PEvt): Pt | null {
+  const r = store.opts.stabilizer / store.view.zoom;
+  if (!lazy || r <= 0) return { x: e.x, y: e.y };
+  const dx = e.x - lazy.x, dy = e.y - lazy.y, d = Math.hypot(dx, dy);
+  if (d <= r) return null;
+  const k = (d - r) / d;
+  lazy = { x: lazy.x + dx * k, y: lazy.y + dy * k };
+  return { ...lazy };
+}
+export function stabOverlay(): string {
+  if (!drawing || !lazy || !lastPointer || store.opts.stabilizer <= 0) return '';
+  const a = sp(lazy), b = sp(lastPointer);
+  return `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" class="ov-lazy"/><circle cx="${b.x}" cy="${b.y}" r="${store.opts.stabilizer}" class="ov-lazy-r"/>`;
+}
 function outline(points: SP[], size: number, o: { taper?: number; pressure?: boolean; smoothing?: number; thin?: number } = {}): Pt[] {
+  const sim = !!o.pressure && store.opts.brushSimulate && !penInput;
   const out = getStroke(points, {
     size, thinning: o.pressure ? (o.thin ?? 0.6) : 0, smoothing: o.smoothing ?? 0.5, streamline: o.smoothing ?? 0.5,
-    simulatePressure: false, last: true,
+    simulatePressure: sim, last: true,
     start: { taper: o.taper ? o.taper * size * 4 : 0, cap: true }, end: { taper: o.taper ? o.taper * size * 4 : 0, cap: true },
   });
   return out.map(([x, y]) => ({ x, y }));
@@ -88,10 +109,11 @@ export const brushTool: Tool = {
   hint: 'Draw filled strokes · Pen pressure supported · [ and ] change size · Shift+click draws a straight line from the last point',
   down(e) {
     drawing = true;
+    stabStart(e);
     if (e.shift && lastEnd) pts = [[lastEnd.x, lastEnd.y, 0.5], [e.x, e.y, e.pressure]];
     else pts = [[e.x, e.y, e.pressure]];
   },
-  move(e) { if (drawing) pts.push([e.x, e.y, e.pressure]); },
+  move(e) { if (!drawing) return; const q = stab(e); if (q) pts.push([q.x, q.y, e.pressure]); },
   up() {
     drawing = false;
     const o = store.opts;
@@ -100,7 +122,7 @@ export const brushTool: Tool = {
     lastEnd = { x: pts[pts.length - 1][0], y: pts[pts.length - 1][1] };
     let g: paper.PathItem | null = null;
     for (const m of mirrored(pts)) {
-      const sg = strokeGeom(m, o.brushSize, { taper: o.brushTaper, pressure: o.brushPressure, smoothing: o.brushSmoothing });
+      const sg = strokeGeom(m, sz(o.brushSize), { taper: o.brushTaper, pressure: o.brushPressure, smoothing: o.brushSmoothing });
       if (sg) g = g ? g.unite(sg) : sg;
     }
     pts = [];
@@ -142,30 +164,125 @@ export const brushTool: Tool = {
     let s = symmetryOverlay();
     if (drawing && pts.length) {
       const o = store.opts;
-      for (const m of mirrored(pts)) s += `<path d="${polyD(outline(m, o.brushSize, { taper: o.brushTaper, pressure: o.brushPressure, smoothing: o.brushSmoothing }))}" class="ov-stroke" style="fill:${previewColor()}"/>`;
+      for (const m of mirrored(pts)) s += `<path d="${polyD(outline(m, sz(o.brushSize), { taper: o.brushTaper, pressure: o.brushPressure, smoothing: o.brushSmoothing }))}" class="ov-stroke" style="fill:${previewColor()}"/>`;
     }
-    return s + brushCursor(store.opts.brushSize, lastPointer);
+    return s + stabOverlay() + brushCursor(sz(store.opts.brushSize), lastPointer);
   },
 };
 let lastEnd: Pt | null = null;
-function previewColor() {
-  const f = store.fill;
+function previewColor(stroke = false) {
+  const f = stroke && store.stroke.t !== 'none' ? store.stroke : store.fill;
   if (f.t === 'solid') return f.c.slice(0, 7);
   if (f.t === 'none') return '#000';
   return f.stops[0]?.c.slice(0, 7) || '#000';
 }
 
+// ---------- pencil (thin stroked lines for line art & fine detail) ----------
+let pencilEnd: Pt | null = null;
+export const pencilTool: Tool = {
+  id: 'pencil', label: 'Pencil', key: 'n', icon: I.pencil, cursor: 'crosshair',
+  hint: 'Draw editable outlined lines for line art and details · Shift+click continues straight from the last point · Ends close the path when they meet',
+  down(e) {
+    drawing = true; stabStart(e);
+    pts = e.shift && pencilEnd ? [[pencilEnd.x, pencilEnd.y, 0.5], [e.x, e.y, 0.5]] : [[e.x, e.y, 0.5]];
+  },
+  move(e) { if (!drawing) return; const q = stab(e); if (q) pts.push([q.x, q.y, 0.5]); },
+  up() {
+    drawing = false;
+    const o = store.opts;
+    if (pts.length < 2) { pts = []; return; }
+    pencilEnd = { x: pts[pts.length - 1][0], y: pts[pts.length - 1][1] };
+    const tol = (0.4 + o.pencilSmoothing * 6) / store.view.zoom;
+    const subs = mirrored(pts).map(m => {
+      const path = new paper.Path({ segments: m.map(q => [q[0], q[1]]), insert: false } as any);
+      const a = path.firstSegment.point, b = path.lastSegment.point;
+      const close = m.length > 6 && a.getDistance(b) * store.view.zoom < 8;
+      if (close) { path.removeSegment(path.segments.length - 1); path.closed = true; }
+      if (m.length > 2) path.simplify(tol);
+      return path;
+    });
+    pts = [];
+    const compound = subs.length === 1 ? subs[0] : new paper.CompoundPath({ children: subs, insert: false } as any);
+    const strokePaint = store.stroke.t !== 'none' ? JSON.parse(JSON.stringify(store.stroke)) : store.fill.t !== 'none' ? JSON.parse(JSON.stringify(store.fill)) : solid('#000000ff');
+    const P = store.scope ? store.worldMatrix(store.scope) : [1, 0, 0, 1, 0, 0] as Mat;
+    const it = newPath(fromPaper(intoParent(compound, P)), NONE, strokePaint, sz(o.pencilWidth), 'Pencil line');
+    it.cap = 'round'; it.join = 'round';
+    container().push(it);
+    store.selection = [];
+    store.commit('Pencil');
+  },
+  overlay() {
+    let s = symmetryOverlay();
+    if (drawing && pts.length > 1) {
+      const w = Math.max(1, sz(store.opts.pencilWidth) * store.view.zoom);
+      for (const m of mirrored(pts)) s += `<path d="M${m.map(q => { const p = sp({ x: q[0], y: q[1] }); return `${p.x.toFixed(1)} ${p.y.toFixed(1)}`; }).join('L')}" fill="none" stroke="${previewColor(true)}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" opacity="0.8"/>`;
+    }
+    return s + stabOverlay() + brushCursor(sz(store.opts.pencilWidth), lastPointer);
+  },
+};
+
+// ---------- smooth brush (relax jagged points on existing paths) ----------
+let smoothTargets: string[] = [];
+let smoothMoved = false;
+export const smoothTool: Tool = {
+  id: 'smooth', label: 'Smooth', key: 'shift+n', icon: I.smoothTool, cursor: 'crosshair',
+  hint: 'Drag over a path to smooth out jagged points in that spot · Works on the selected paths (or the one you start on)',
+  down(e) {
+    smoothTargets = store.selectedPaths().filter(p => !p.locked).map(p => p.id);
+    if (!smoothTargets.length) {
+      const id = hitTest(e.sx, e.sy, { deep: true }); const it = id ? store.get(id) : null;
+      if (it && it.type === 'path') { store.select([it.id]); smoothTargets = [it.id]; }
+    }
+    for (const id of smoothTargets) {
+      const it = store.get(id) as PathItem;
+      it.sub = transformSub(itemSub(it), it.m);
+      delete it.shape; it.m = [1, 0, 0, 1, 0, 0];
+    }
+    drawing = smoothTargets.length > 0; smoothMoved = false;
+    if (drawing) this.move!(e);
+  },
+  move(e) {
+    if (!drawing) return;
+    const r = sz(store.opts.smoothSize) / 2, k = store.opts.smoothStrength;
+    for (const id of smoothTargets) {
+      const it = store.get(id) as PathItem | null; if (!it) continue;
+      const P = store.parentMatrix(id), Pi = inv(P);
+      const c = { x: Pi[0] * e.x + Pi[2] * e.y + Pi[4], y: Pi[1] * e.x + Pi[3] * e.y + Pi[5] };
+      const rr = r * Math.sqrt(Math.abs(Pi[0] * Pi[3] - Pi[1] * Pi[2]));
+      for (const sub of it.sub) {
+        const n = sub.pts.length; if (n < 3) continue;
+        const next = sub.pts.map(q => ({ ...q }));
+        for (let i = 0; i < n; i++) {
+          if (!sub.closed && (i === 0 || i === n - 1)) continue;
+          const q = sub.pts[i], d = Math.hypot(q.x - c.x, q.y - c.y); if (d > rr) continue;
+          const a = sub.pts[(i - 1 + n) % n], b = sub.pts[(i + 1) % n];
+          const f = k * (1 - d / rr);
+          const t = next[i];
+          t.x += ((a.x + b.x) / 2 - q.x) * f; t.y += ((a.y + b.y) / 2 - q.y) * f;
+          const tx = (b.x - a.x) / 6, ty = (b.y - a.y) / 6;
+          t.ix = t.ix + (-tx - t.ix) * f; t.iy = t.iy + (-ty - t.iy) * f; t.ox = t.ox + (tx - t.ox) * f; t.oy = t.oy + (ty - t.oy) * f; t.k = 'smooth';
+          smoothMoved = true;
+        }
+        sub.pts = next;
+      }
+    }
+    store.live();
+  },
+  up() { drawing = false; if (smoothMoved) store.commit('Smooth'); },
+  overlay() { return brushCursor(sz(store.opts.smoothSize), lastPointer, 'ov-brush shade'); },
+};
+
 // ---------- eraser ----------
 export const eraserTool: Tool = {
   id: 'eraser', label: 'Eraser', key: 'e', icon: I.eraser, cursor: 'crosshair',
   hint: 'Erase parts of shapes and lines · [ and ] change size',
-  down(e) { drawing = true; pts = [[e.x, e.y, 0.5]]; },
-  move(e) { if (drawing) pts.push([e.x, e.y, 0.5]); },
+  down(e) { drawing = true; stabStart(e); pts = [[e.x, e.y, 0.5]]; },
+  move(e) { if (!drawing) return; const q = stab(e); if (q) pts.push([q.x, q.y, 0.5]); },
   up() {
     drawing = false;
     if (pts.length === 1) pts.push([pts[0][0] + 0.1, pts[0][1], 0.5]);
     let g: paper.PathItem | null = null;
-    for (const m of mirrored(pts)) { const sg = strokeGeom(m, store.opts.eraserSize, { smoothing: 0.3 }); if (sg) g = g ? g.unite(sg) : sg; }
+    for (const m of mirrored(pts)) { const sg = strokeGeom(m, sz(store.opts.eraserSize), { smoothing: 0.3 }); if (sg) g = g ? g.unite(sg) : sg; }
     pts = [];
     if (!g) return;
     const gb = g.bounds, gr = { x: gb.x, y: gb.y, w: gb.width, h: gb.height };
@@ -193,8 +310,8 @@ export const eraserTool: Tool = {
   },
   overlay() {
     let s = symmetryOverlay();
-    if (drawing && pts.length) for (const m of mirrored(pts)) s += `<path d="${polyD(outline(m, store.opts.eraserSize, { smoothing: 0.3 }))}" class="ov-erase"/>`;
-    return s + brushCursor(store.opts.eraserSize, lastPointer, 'ov-brush erase');
+    if (drawing && pts.length) for (const m of mirrored(pts)) s += `<path d="${polyD(outline(m, sz(store.opts.eraserSize), { smoothing: 0.3 }))}" class="ov-erase"/>`;
+    return s + stabOverlay() + brushCursor(sz(store.opts.eraserSize), lastPointer, 'ov-brush erase');
   },
 };
 
@@ -213,7 +330,7 @@ function shadeColor(base: PathItem, light: boolean) {
   return shade(basePaintColor(base.fill), (light ? 1 : -1) * o.shadeAmount);
 }
 export const shadeTool: Tool = {
-  id: 'shade', label: 'Shade Brush', key: 'u', icon: I.shade, cursor: 'crosshair',
+  id: 'shade', label: 'Shade Brush', key: 's', icon: I.shade, cursor: 'crosshair',
   hint: 'Paint shadows/highlights that stay inside shapes · Colour comes from each shape · Alt swaps shadow/light · "Across shapes" shades every shape the stroke touches',
   down(e) {
     const id = hitTest(e.sx, e.sy, { deep: true });
@@ -223,16 +340,16 @@ export const shadeTool: Tool = {
     shadeTarget = null;
     if (!base && !store.opts.shadeAcross) return;
     shadeTarget = { id: base?.id || null, light, color: base ? shadeColor(base, light) : (light ? '#fff2c8' : '#3b2d6b') };
-    drawing = true; pts = [[e.x, e.y, e.pressure]];
+    drawing = true; stabStart(e); pts = [[e.x, e.y, e.pressure]];
   },
-  move(e) { if (drawing) pts.push([e.x, e.y, e.pressure]); },
+  move(e) { if (!drawing) return; const q = stab(e); if (q) pts.push([q.x, q.y, e.pressure]); },
   up() {
     drawing = false;
     const t = shadeTarget; shadeTarget = null;
     if (!t || pts.length < 1) { pts = []; return; }
     const o = store.opts;
     if (pts.length === 1) pts.push([pts[0][0] + 0.1, pts[0][1], pts[0][2]]);
-    const g = strokeGeom(pts, o.shadeSize, { pressure: true, smoothing: 0.6, taper: 0.15 });
+    const g = strokeGeom(pts, sz(o.shadeSize), { pressure: true, smoothing: 0.6, taper: 0.15 });
     pts = [];
     if (!g) return;
     const targets: PathItem[] = [];
@@ -256,8 +373,8 @@ export const shadeTool: Tool = {
   },
   overlay() {
     let s = '';
-    if (drawing && pts.length && shadeTarget) s += `<path d="${polyD(outline(pts, store.opts.shadeSize, { pressure: true, smoothing: 0.6, taper: 0.15 }))}" class="ov-stroke" style="fill:${shadeTarget.color.slice(0, 7)}"/>`;
-    return s + brushCursor(store.opts.shadeSize, lastPointer, 'ov-brush shade');
+    if (drawing && pts.length && shadeTarget) s += `<path d="${polyD(outline(pts, sz(store.opts.shadeSize), { pressure: true, smoothing: 0.6, taper: 0.15 }))}" class="ov-stroke" style="fill:${shadeTarget.color.slice(0, 7)}"/>`;
+    return s + stabOverlay() + brushCursor(sz(store.opts.shadeSize), lastPointer, 'ov-brush shade');
   },
 };
 
@@ -268,7 +385,7 @@ let sprayLight = false;
 let sprayTimer = 0;
 function sprayAt(x: number, y: number, pressure: number) {
   const o = store.opts;
-  const r = o.spraySize / 2;
+  const r = sz(o.spraySize) / 2;
   const n = Math.max(1, Math.round(o.sprayDensity * (0.5 + pressure)));
   for (let k = 0; k < n; k++) {
     // denser toward the centre, like an airbrush
@@ -326,7 +443,7 @@ export const sprayTool: Tool = {
       const col = sprayTarget && store.opts.sprayShade ? shade(basePaintColor(sprayTarget.fill), (sprayLight ? 1 : -1) * Math.max(0.25, store.opts.shadeAmount)) : (store.fill.t === 'solid' ? store.fill.c : '#000000');
       s += `<g style="fill:${col.slice(0, 7)}">` + dots.map(([x, y, r]) => { const p = sp({ x, y }); return `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${Math.max(0.5, r * z).toFixed(2)}"/>`; }).join('') + '</g>';
     }
-    return s + brushCursor(store.opts.spraySize, lastPointer, 'ov-brush shade');
+    return s + brushCursor(sz(store.opts.spraySize), lastPointer, 'ov-brush shade');
   },
 };
 
@@ -394,7 +511,9 @@ export function splitIslands(g: paper.PathItem): paper.PathItem[] {
 void mul;
 
 registerTool(brushTool);
+registerTool(pencilTool);
 registerTool(shadeTool);
 registerTool(sprayTool);
 registerTool(eraserTool);
 registerTool(knifeTool);
+registerTool(smoothTool);

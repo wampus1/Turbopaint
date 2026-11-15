@@ -2,6 +2,7 @@ import { store } from './store';
 import * as ops from './ops';
 import * as io from './io';
 import * as dlg from './ui/dialogs';
+import * as pat from './ui/patterns';
 import { fit, zoomAt, zoomTo, zoomToRect, isTyping, requestOverlay } from './canvas';
 import { tools, KEvt } from './tools/tool';
 import { EFFECTS, newEffect } from './effects';
@@ -68,7 +69,7 @@ add('obj.flipH', 'Flip horizontal', 'Object', ['shift+h'], () => ops.flip('h'), 
 add('obj.flipV', 'Flip vertical', 'Object', ['shift+v'], () => ops.flip('v'), has);
 add('obj.rotCW', 'Rotate 90° clockwise', 'Object', ['shift+r'], () => ops.rotateSelection(90), has);
 add('obj.rotCCW', 'Rotate 90° counter-clockwise', 'Object', ['alt+shift+r'], () => ops.rotateSelection(-90), has);
-add('obj.lock', 'Lock / unlock', 'Object', ['mod+l'], () => { const s = store.selected(); const v = !s[0]?.locked; s.forEach(i => (i.locked = v)); if (v) store.selection = []; store.commit(v ? 'Lock' : 'Unlock'); store.emit('selection'); }, has);
+add('obj.lock', 'Lock / unlock', 'Object', ['mod+shift+l', 'mod+l'], () => { const s = store.selected(); const v = !s[0]?.locked; s.forEach(i => (i.locked = v)); if (v) store.selection = []; store.commit(v ? 'Lock' : 'Unlock'); store.emit('selection'); }, has);
 add('obj.unlockAll', 'Unlock all', 'Object', ['mod+alt+l'], () => { store.page.layers.forEach(l => l.items.forEach(i => (i.locked = false))); store.commit('Unlock all'); });
 add('obj.hide', 'Hide / show', 'Object', ['mod+shift+h'], () => { store.selected().forEach(i => (i.visible = !i.visible)); store.commit('Toggle visibility'); }, has);
 add('obj.showAll', 'Show all', 'Object', ['mod+alt+h'], () => { store.page.layers.forEach(l => l.items.forEach(i => (i.visible = true))); store.commit('Show all'); });
@@ -106,7 +107,7 @@ add('path.corner', 'Points: make corner', 'Path', [], () => setNodeType('corner'
 add('path.smoothPts', 'Points: make smooth', 'Path', [], () => setNodeType('smooth'));
 
 // ---------- shading ----------
-add('shade.auto', 'Auto shade…', 'Shading', ['mod+shift+k'], () => dlg.autoShadeDialog(), hasPaths);
+add('shade.auto', 'Auto shade…', 'Shading', ['shift+s', 'mod+shift+k'], () => dlg.autoShadeDialog(), hasPaths);
 add('shade.gradient', 'Gradient shade', 'Shading', ['alt+shift+g'], () => ops.gradientShade(), has);
 add('shade.cast', 'Cast shadow…', 'Shading', ['alt+shift+c'], () => dlg.castShadowDialog(), has);
 add('shade.darker', 'Darken colours (shadow tint)', 'Shading', ['alt+shift+['], () => ops.recolorSelection(c => shade(c, -0.15), 'Darken'), has);
@@ -116,6 +117,8 @@ add('shade.inside', 'Toggle "draw inside selection"', 'Shading', ['alt+i'], () =
 
 // ---------- effects ----------
 for (const e of EFFECTS) add('fx.' + e.type, 'Add effect: ' + e.label, 'Effects', [], () => { store.selected().forEach(i => i.fx.push(newEffect(e.type))); store.commit('Add ' + e.label); store.emit('selection'); }, has);
+add('pattern.new', 'New custom pattern…', 'Effects', [], () => pat.patternEditor(undefined, p => { if (store.selection.length) pat.applyPattern(p); }));
+add('pattern.fromSelection', 'Make pattern from selection', 'Effects', ['mod+alt+p'], () => pat.patternFromSelection(), has);
 add('fx.clear', 'Clear effects', 'Effects', [], () => { store.selected().forEach(i => (i.fx = [])); store.commit('Clear effects'); store.emit('selection'); }, has);
 add('fx.copy', 'Copy appearance', 'Effects', ['mod+alt+c'], () => { const s = store.selected()[0] as any; if (s) appearanceClip = JSON.stringify({ fill: s.fill, stroke: s.stroke, sw: s.sw, fx: s.fx, opacity: s.opacity, blend: s.blend }); }, has);
 add('fx.paste', 'Paste appearance', 'Effects', ['mod+alt+v'], () => {
@@ -145,7 +148,7 @@ add('page.prev', 'Previous page', 'Page', ['pageup'], () => store.setPage(store.
 add('view.zoomIn', 'Zoom in', 'View', ['mod+=', '='], () => zoomAt(1.25));
 add('view.zoomOut', 'Zoom out', 'View', ['mod+-', '-'], () => zoomAt(0.8));
 add('view.fit', 'Fit page', 'View', ['mod+0', 'shift+1'], () => fit());
-add('view.actual', 'Actual size (100%)', 'View', ['mod+1'], () => zoomTo(1));
+add('view.actual', 'Actual size (100%)', 'View', ['shift+0', 'mod+1'], () => zoomTo(1));
 add('view.selection', 'Zoom to selection', 'View', ['shift+2'], () => { const b = store.selectionBounds(); if (b) zoomToRect(b); }, has);
 add('view.grid', 'Show grid', 'View', ["'"], () => togglePref('showGrid'));
 add('view.snapGrid', 'Snap to grid', 'View', ["shift+'"], () => togglePref('snapGrid'));
@@ -153,7 +156,7 @@ add('view.snapObj', 'Smart guides (snap to objects)', 'View', [';'], () => toggl
 add('view.snapPixel', 'Snap to pixels', 'View', ['shift+;'], () => togglePref('snapPixel'));
 add('view.outline', 'Outline view', 'View', ['mod+shift+y'], () => { togglePref('outlineView'); store.live(); });
 add('view.dim', 'Dim outside page', 'View', [], () => { togglePref('dimOutside'); store.live(); });
-add('view.panels', 'Toggle side panels', 'View', ['tab'], () => { togglePref('dockCollapsed'); });
+add('view.panels', 'Toggle side panels', 'View', ['tab', 'mod+\\'], () => { togglePref('dockCollapsed'); });
 add('view.theme', 'Toggle light / dark theme', 'View', [], () => { store.prefs.theme = store.prefs.theme === 'dark' ? 'light' : 'dark'; store.savePrefs(); store.emit('theme'); });
 
 // ---------- colour ----------
@@ -170,6 +173,7 @@ add('tool.prev', 'Previous tool', 'Tools', ['alt+`'], () => { if (store.prevTool
 // ---------- nudge ----------
 for (const [k, dx, dy] of [['arrowleft', -1, 0], ['arrowright', 1, 0], ['arrowup', 0, -1], ['arrowdown', 0, 1]] as const) {
   add('nudge.' + k, 'Nudge ' + k.slice(5), 'Edit', [k], () => ops.moveSelection(dx, dy, 'Nudge'), has);
+  add('nudgeFine.' + k, 'Nudge ' + k.slice(5) + ' ×0.1', 'Edit', ['alt+' + k], () => ops.moveSelection(dx * 0.1, dy * 0.1, 'Nudge'), has);
   add('nudgeBig.' + k, 'Nudge ' + k.slice(5) + ' ×10', 'Edit', ['shift+' + k], () => ops.moveSelection(dx * 10, dy * 10, 'Nudge'), has);
 }
 
@@ -177,12 +181,52 @@ for (const [k, dx, dy] of [['arrowleft', -1, 0], ['arrowright', 1, 0], ['arrowup
 add('pref.returnToSelect', 'Return to Select after clicking empty canvas', 'View', [], () => { store.prefs.returnToSelect = !store.prefs.returnToSelect; store.savePrefs(); store.emit('prefs'); (window as any).tpToast?.('Return to Select: ' + (store.prefs.returnToSelect ? 'on' : 'off')); });
 add('app.prefs', 'Preferences…', 'Edit', ['mod+,'], () => dlg.prefsDialog());
 add('help.shortcuts', 'Keyboard shortcuts', 'Help', ['shift+/', 'f1'], () => (window as any).tpShortcuts?.());
-add('help.palette', 'Command palette', 'Help', ['mod+k', 'mod+shift+p'], () => (window as any).tpPalette?.());
+add('help.palette', 'Command palette', 'Help', ['mod+k', 'mod+/', 'mod+shift+p'], () => (window as any).tpPalette?.());
+add('sel.enter', 'Edit inside (enter group / reshape path)', 'Edit', ['enter'], () => {
+  const s = store.selected();
+  if (s.length === 1 && s[0].type === 'group' && s[0].children.length) { store.scope = s[0].id; store.select(s[0].children.filter(c => !c.clip).map(c => c.id)); }
+  else if (s.length && s.every(i => i.type === 'path')) store.setTool('direct');
+  else if (s.length === 1 && s[0].type === 'text') (window as any).tpEditText?.(s[0].id);
+}, has);
+add('sel.parent', 'Select parent group', 'Edit', ['shift+enter'], () => { if (store.scope) { const g = store.scope; const f = store.find(g); store.scope = f && f.path.length ? f.path[f.path.length - 1].id : null; store.select([g]); } });
+add('sel.next', 'Select next object (above)', 'Edit', ['alt+]'], () => cycleSelection(1));
+add('sel.prev', 'Select previous object (below)', 'Edit', ['alt+['], () => cycleSelection(-1));
+add('stroke.thicker', 'Thicker outline', 'Colour', ['shift+]'], () => strokeStep(1));
+add('stroke.thinner', 'Thinner outline', 'Colour', ['shift+['], () => strokeStep(-1));
+for (let d = 0; d <= 9; d++) add('opacity.' + d, `Opacity ${d === 0 ? 100 : d * 10}%`, 'Colour', [String(d)], () => {
+  const v = d === 0 ? 1 : d / 10;
+  if (store.selection.length) { store.selected().forEach(i => (i.opacity = v)); store.commit('Opacity'); store.emit('selection'); (window as any).tpToast?.(`Opacity ${Math.round(v * 100)}%`); }
+});
 add('edit.escape', 'Exit group / deselect', 'Edit', ['escape'], () => { if (store.scope) { const g = store.scope; store.scope = null; store.select([g]); } else store.deselect(); });
 
 // tool commands are added after tools are registered
+// Pressing a group's key again cycles through the related tools (like Photoshop's tool groups).
+const TOOL_CYCLES: Record<string, string[]> = { rect: ['rect', 'polygon', 'star'], brush: ['brush', 'pencil'], shade: ['shade', 'spray'] };
+const TOOL_ALIASES: Record<string, string[]> = { shade: ['u'] };
 export function registerToolCommands() {
-  for (const t of Object.values(tools)) add('tool.' + t.id, 'Tool: ' + t.label, 'Tools', [t.key], () => store.setTool(t.id));
+  for (const t of Object.values(tools)) {
+    const cyc = TOOL_CYCLES[t.id];
+    add('tool.' + t.id, 'Tool: ' + t.label + (cyc ? ' (press again to cycle)' : ''), 'Tools', [t.key, ...(TOOL_ALIASES[t.id] || [])].filter(Boolean), () => {
+      if (cyc && cyc.includes(store.tool)) store.setTool(cyc[(cyc.indexOf(store.tool) + 1) % cyc.length]);
+      else store.setTool(t.id);
+    });
+  }
+}
+function cycleSelection(dir: number) {
+  const list = store.scopeContainer().filter(i => i.visible && !i.locked);
+  if (!list.length) return;
+  const cur = store.selection.length ? list.findIndex(i => i.id === store.selection[store.selection.length - 1]) : -1;
+  const next = list[(cur + dir + list.length) % list.length];
+  store.select([next.id]);
+}
+function strokeStep(dir: number) {
+  const s = store.selected().filter(i => i.type === 'path' || i.type === 'text') as any[];
+  const base = s.length ? s[0].sw : store.strokeWidth;
+  const step = base < 2 ? 0.25 : base < 10 ? 1 : 2;
+  const v = Math.max(0, Math.round((base + dir * step) * 100) / 100);
+  store.strokeWidth = v;
+  if (s.length) { s.forEach(i => { i.sw = v; if (v > 0 && i.stroke.t === 'none') i.stroke = { t: 'solid', c: '#000000ff' }; }); store.commit('Outline width'); }
+  store.emit('paint'); (window as any).tpToast?.(`Outline ${v} px`);
 }
 
 function togglePref(k: 'showGrid' | 'snapGrid' | 'snapObjects' | 'snapPixel' | 'outlineView' | 'dimOutside' | 'dockCollapsed') {
@@ -190,9 +234,9 @@ function togglePref(k: 'showGrid' | 'snapGrid' | 'snapObjects' | 'snapPixel' | '
 }
 function sizeStep(dir: number) {
   const o = store.opts;
-  const k = store.tool === 'eraser' ? 'eraserSize' : store.tool === 'shade' ? 'shadeSize' : store.tool === 'spray' ? 'spraySize' : 'brushSize';
-  const v = o[k]; const step = v < 10 ? 1 : v < 40 ? 2 : v < 100 ? 5 : 10;
-  o[k] = Math.max(1, Math.min(500, v + dir * step));
+  const k = store.tool === 'eraser' ? 'eraserSize' : store.tool === 'shade' ? 'shadeSize' : store.tool === 'spray' ? 'spraySize' : store.tool === 'pencil' ? 'pencilWidth' : 'brushSize';
+  const v = o[k]; const step = v < 2 ? 0.25 : v < 10 ? 1 : v < 40 ? 2 : v < 100 ? 5 : 10;
+  o[k] = Math.max(0.25, Math.min(500, Math.round((v + dir * step) * 100) / 100));
   store.savePrefs(); store.emit('opts'); requestOverlay();
 }
 export function applyPaintsToSelection() {
@@ -237,5 +281,41 @@ window.addEventListener('keydown', e => {
   const id = keyIndex!.get(k);
   if (!id) return;
   e.preventDefault();
+  if (id.startsWith('tool.')) {
+    if (e.repeat) return; // holding a tool key must not keep cycling
+    spring = { code: e.code, prev: store.tool, at: Date.now() };
+  }
   run(id);
 });
+// Spring-loaded tools: hold a tool's key, use it, and the previous tool comes back on release.
+let spring: { code: string; prev: string; at: number } | null = null;
+window.addEventListener('keyup', e => {
+  if (!spring || e.code !== spring.code) return;
+  const s = spring; spring = null;
+  if (Date.now() - s.at > 450 && s.prev !== store.tool && store.prefs.springTools) store.setTool(s.prev);
+});
+
+// ---------- keymap presets ----------
+export const KEYMAP_PRESETS: Record<string, { label: string; keys: Record<string, string[]> }> = {
+  default: { label: 'TurboPaint (default)', keys: {} },
+  illustrator: { label: 'Illustrator-style', keys: {
+    'tool.rect': ['m'], 'tool.ellipse': ['l'], 'tool.line': ['\\'], 'tool.eraser': ['shift+e'], 'tool.knife': ['shift+k'],
+    'tool.blend': ['w'], 'tool.fill': ['k'], 'tool.shade': ['s'], 'tool.spray': ['shift+s'], 'shade.auto': ['mod+shift+k'],
+    'obj.lock': ['mod+2'], 'obj.unlockAll': ['mod+alt+2'], 'obj.hide': ['mod+3'], 'obj.showAll': ['mod+alt+3'],
+    'obj.clipGroup': ['mod+7'], 'view.outline': ['mod+y'], 'path.compound': ['mod+8'], 'view.grid': ["mod+'"],
+  } },
+  figma: { label: 'Figma-style', keys: {
+    'tool.pencil': ['shift+p'], 'tool.eyedropper': ['i'], 'view.actual': ['shift+0'], 'view.fit': ['shift+1'],
+    'obj.lock': ['mod+shift+l'], 'obj.hide': ['mod+shift+h'], 'view.panels': ['mod+\\'], 'help.palette': ['mod+/', 'mod+k'],
+    'edit.pasteInPlace': ['mod+shift+v'], 'obj.ungroup': ['mod+shift+g', 'mod+backspace'],
+  } },
+};
+export function applyKeymapPreset(name: string) {
+  const p = KEYMAP_PRESETS[name]; if (!p) return;
+  store.prefs.keys = JSON.parse(JSON.stringify(p.keys));
+  store.prefs.keymap = name;
+  // drop the preset's keys from any other command so nothing is bound twice
+  const used = new Set(Object.values(p.keys).flat());
+  for (const c of commands) if (!p.keys[c.id]) { const ks = c.keys.filter(k => used.has(k)); if (ks.length) store.prefs.keys[c.id] = c.keys.filter(k => !used.has(k)); }
+  store.savePrefs(); rebuildKeyIndex(); store.emit('keys');
+}

@@ -468,9 +468,9 @@ export function styleEffects(style: ShadeStyle, soft: number): Effect[] {
   const fx: Effect[] = [];
   if (soft > 0) fx.push({ ...newEffect('blur'), p: { r: soft } });
   const pat = (pattern: string, size: number, thickness: number) => { const e = newEffect('pattern'); e.p = { ...e.p, pattern, mode: 'cut out', size, thickness }; return e; };
-  if (style === 'hatch') fx.push(pat('diagonal', 6, 0.38));
-  if (style === 'crosshatch') fx.push(pat('crosshatch', 7, 0.32));
-  if (style === 'dots') fx.push(pat('dots', 6, 0.55));
+  if (style === 'hatch') fx.push(pat('diagonal', 9, 0.3));
+  if (style === 'crosshatch') fx.push(pat('crosshatch', 11, 0.24));
+  if (style === 'dots') fx.push(pat('dots', 9, 0.45));
   if (style === 'stipple') { const e = newEffect('stipple'); e.p = { ...e.p, density: 0.5, scale: 1.2 }; fx.push(e); }
   return fx;
 }

@@ -73,7 +73,12 @@ export interface Layer {
   items: Item[];
 }
 export interface Page { id: string; name: string; w: number; h: number; bg: string | null; layers: Layer[] }
-export interface Doc { version: 1; name: string; pages: Page[]; assets: Record<string, string>; swatches: string[] }
+/** A user-made repeating tile. `body` is SVG markup drawn in the `vb` viewBox. */
+export interface CustomPattern {
+  id: string; name: string; vb: [number, number, number, number]; body: string; colored: boolean;
+  grid?: { n: number; cells: string; shape: 'square' | 'round'; repeat: 'grid' | 'brick' | 'halfdrop' };
+}
+export interface Doc { version: 1; name: string; pages: Page[]; assets: Record<string, string>; swatches: string[]; patterns?: CustomPattern[] }
 
 let idCounter = 0;
 export function uid(prefix = 'n'): string {

@@ -89,7 +89,7 @@ function shapeTool(id: 'rect' | 'ellipse' | 'polygon' | 'star', lbl: string, key
 registerTool(shapeTool('rect', 'Rectangle', 'r', I.rect));
 registerTool(shapeTool('ellipse', 'Ellipse', 'o', I.ellipse));
 registerTool(shapeTool('polygon', 'Polygon', 'y', I.polygon));
-registerTool(shapeTool('star', 'Star', 's', I.star));
+registerTool(shapeTool('star', 'Star', 'shift+y', I.star));
 
 // ---------- line ----------
 let lStart: Pt | null = null, lCur: Pt | null = null;

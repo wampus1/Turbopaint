@@ -1,4 +1,4 @@
-import { Effect, EffectType, uid } from './model';
+import { Effect, EffectType, uid, CustomPattern } from './model';
 import { parseColor } from './color';
 
 export interface ParamDef { key: string; label: string; kind: 'range' | 'color' | 'select' | 'check'; min?: number; max?: number; step?: number; options?: string[] }
@@ -25,15 +25,15 @@ export const EFFECTS: EffectDef[] = [
     params: [R('blur', 'Size', 0, 80, 0.5), C('color', 'Color'), R('opacity', 'Opacity', 0, 1, 0.01)] },
   { type: 'outline', label: 'Outline', group: 'Stylize', defaults: { width: 3, color: '#000000', opacity: 1 },
     params: [R('width', 'Width', 0.5, 40, 0.5), C('color', 'Color'), R('opacity', 'Opacity', 0, 1, 0.01)] },
-  { type: 'pattern', label: 'Pattern / Hatching', group: 'Texture', defaults: { pattern: 'diagonal', mode: 'multiply', size: 10, thickness: 0.3, color: '#2b2d42', opacity: 0.6 },
-    params: [SEL('pattern', 'Pattern', PATTERNS), SEL('mode', 'Mode', ['overlay', 'multiply', 'screen', 'cut out', 'knock out']), R('size', 'Size', 2, 120, 0.5), R('thickness', 'Weight', 0.05, 0.95, 0.01), C('color', 'Color'), R('opacity', 'Opacity', 0, 1, 0.01)] },
-  { type: 'texture', label: 'Surface Texture', group: 'Texture', defaults: { surface: 'paper', blend: 'overlay', scale: 1, strength: 0.6, contrast: 1.4, seed: 2 },
-    params: [SEL('surface', 'Surface', SURFACES), SEL('blend', 'Blend', ['overlay', 'multiply', 'soft-light', 'screen', 'luminosity']), R('scale', 'Scale', 0.1, 8, 0.05), R('strength', 'Strength', 0, 1, 0.01), R('contrast', 'Contrast', 0.2, 4, 0.05), R('seed', 'Seed', 1, 100)] },
-  { type: 'edgeWear', label: 'Edge Wear / Chalk', group: 'Texture', defaults: { amount: 0.5, edge: 4, scale: 0.08, seed: 4 },
+  { type: 'pattern', label: 'Pattern / Hatching', group: 'Texture', defaults: { pattern: 'diagonal', mode: 'multiply', size: 16, thickness: 0.22, color: '#2b2d42', opacity: 0.45 },
+    params: [SEL('pattern', 'Pattern', PATTERNS), SEL('mode', 'Mode', ['overlay', 'multiply', 'screen', 'cut out', 'knock out', 'tile colours']), R('size', 'Size', 4, 200, 0.5), R('thickness', 'Weight', 0.05, 0.95, 0.01), C('color', 'Color'), R('opacity', 'Opacity', 0, 1, 0.01)] },
+  { type: 'texture', label: 'Surface Texture', group: 'Texture', defaults: { surface: 'paper', blend: 'overlay', scale: 2, strength: 0.4, contrast: 1.2, detail: 2, seed: 2 },
+    params: [SEL('surface', 'Surface', SURFACES), SEL('blend', 'Blend', ['overlay', 'multiply', 'soft-light', 'screen', 'luminosity']), R('scale', 'Scale', 0.1, 8, 0.05), R('strength', 'Strength', 0, 1, 0.01), R('contrast', 'Contrast', 0.2, 4, 0.05), R('detail', 'Detail', 1, 6, 1), R('seed', 'Seed', 1, 100)] },
+  { type: 'edgeWear', label: 'Edge Wear / Chalk', group: 'Texture', defaults: { amount: 0.5, edge: 4, scale: 0.05, seed: 4 },
     params: [R('amount', 'Amount', 0, 1, 0.01), R('edge', 'Edge depth', 0.5, 40, 0.5), R('scale', 'Grain', 0.005, 0.6, 0.005), R('seed', 'Seed', 1, 100)] },
   { type: 'stipple', label: 'Stipple / Dissolve', group: 'Texture', defaults: { density: 0.5, scale: 1.4, seed: 7 },
     params: [R('density', 'Density', 0, 1, 0.01), R('scale', 'Dot size', 0.05, 2, 0.01), R('seed', 'Seed', 1, 100)] },
-  { type: 'noise', label: 'Grain / Noise', group: 'Texture', defaults: { amount: 0.25, scale: 0.9, seed: 1 },
+  { type: 'noise', label: 'Grain / Noise', group: 'Texture', defaults: { amount: 0.18, scale: 0.55, seed: 1 },
     params: [R('amount', 'Amount', 0, 1, 0.01), R('scale', 'Fineness', 0.05, 3, 0.01), R('seed', 'Seed', 1, 100)] },
   { type: 'posterize', label: 'Posterize', group: 'Stylize', defaults: { levels: 4 }, params: [R('levels', 'Levels', 2, 16)] },
   { type: 'colorOverlay', label: 'Color Overlay', group: 'Color', defaults: { color: '#ff4c4c', opacity: 0.5 },
@@ -143,6 +143,11 @@ export function buildFilter(id: string, fx: Effect[], origin = { x: 0, y: 0 }): 
         const tx = Math.floor(origin.x / size) * size, ty = Math.floor(origin.y / size) * size;
         s += `<feImage href="${url}" x="${tx}" y="${ty}" width="${size}" height="${size}" preserveAspectRatio="none" result="${t('i')}"/><feTile in="${t('i')}" result="${t('t')}"/>`;
         const mode = String(p.mode);
+        if (mode === 'tile colours') {
+          s += `<feComponentTransfer in="${t('t')}" result="${t('o')}"><feFuncA type="linear" slope="${n(p.opacity)}"/></feComponentTransfer>`
+            + `<feComposite in="${t('o')}" in2="${cur}" operator="in" result="${t('pc')}"/><feMerge result="${r}"><feMergeNode in="${cur}"/><feMergeNode in="${t('pc')}"/></feMerge>`;
+          break;
+        }
         if (mode === 'cut out') { s += `<feComposite in="${cur}" in2="${t('t')}" operator="in" result="${r}"/>`; break; }
         if (mode === 'knock out') { s += `<feComposite in="${cur}" in2="${t('t')}" operator="out" result="${r}"/>`; break; }
         s += flood(p.color as string, n(p.opacity), t('f')) + `<feComposite in="${t('f')}" in2="${t('t')}" operator="in" result="${t('p')}"/><feComposite in="${t('p')}" in2="${cur}" operator="in" result="${t('pc')}"/>`;
@@ -154,7 +159,7 @@ export function buildFilter(id: string, fx: Effect[], origin = { x: 0, y: 0 }): 
         const sf = SURFACE[String(p.surface)] || SURFACE.paper, sc = Math.max(0.05, n(p.scale));
         const freq = sf.f.map(v => (v / sc).toFixed(5)).join(' ');
         const c = n(p.contrast), st = n(p.strength);
-        s += `<feTurbulence type="${sf.t}" baseFrequency="${freq}" numOctaves="${sf.o}" seed="${n(p.seed)}" result="${t('n')}"/>`
+        s += `<feTurbulence type="${sf.t}" baseFrequency="${freq}" numOctaves="${Math.max(1, Math.min(sf.o, Math.round(n(p.detail) || sf.o)))}" seed="${n(p.seed)}" result="${t('n')}"/>`
           + `<feColorMatrix in="${t('n')}" type="matrix" values="1 0 0 0 0  1 0 0 0 0  1 0 0 0 0  0 0 0 0 1" result="${t('g')}"/>`;
         let g = t('g');
         if (sf.table) { s += `<feComponentTransfer in="${g}" result="${t('bd')}"><feFuncR type="table" tableValues="${sf.table}"/><feFuncG type="table" tableValues="${sf.table}"/><feFuncB type="table" tableValues="${sf.table}"/></feComponentTransfer>`; g = t('bd'); }
@@ -209,6 +214,7 @@ const SURFACE: Record<string, { t: 'turbulence' | 'fractalNoise'; f: number[]; o
 const tileCache = new Map<string, string>();
 /** Seamless pattern tile as a data URL (black shapes on transparent). */
 export function patternTile(kind: string, s: number, t: number): string {
+  if (kind.startsWith('custom:')) return customTile(kind.slice(7), s);
   const key = `${kind}|${s}|${t}`;
   const hit = tileCache.get(key); if (hit) return hit;
   const w = Math.max(0.2, s * t), h = s / 2;
@@ -226,8 +232,33 @@ export function patternTile(kind: string, s: number, t: number): string {
     case 'triangles': b = `<path d="M0 ${s}L${h} ${s - s * t}L${s} ${s}Z"/>`; break;
     default: b = `<circle cx="${h}" cy="${h}" r="${w / 2}"/>`;
   }
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${s}" height="${s}" viewBox="0 0 ${s} ${s}" overflow="hidden">${b}</svg>`;
+  const px = s * tileRes(s);
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${px}" height="${px}" viewBox="0 0 ${s} ${s}" overflow="hidden">${b}</svg>`;
   const url = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
   tileCache.set(key, url);
   return url;
+}
+
+// ---------- custom patterns ----------
+export const customPatterns = new Map<string, CustomPattern>();
+/** Called by the renderer so filters can resolve the document's custom patterns. */
+export function syncPatterns(list: CustomPattern[] | undefined) {
+  customPatterns.clear();
+  (list || []).forEach(p => customPatterns.set(p.id, p));
+}
+export function customTileSvg(p: CustomPattern, w: number, h = w) {
+  return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${w}" height="${h}" viewBox="${p.vb.join(' ')}" preserveAspectRatio="none" overflow="hidden">${p.body}</svg>`;
+}
+export const svgUrl = (svg: string) => 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+function customTile(id: string, s: number): string {
+  const p = customPatterns.get(id);
+  if (!p) return patternTile('dots', s, 0.3);
+  const px = s * tileRes(s);
+  return svgUrl(customTileSvg(p, px));
+}
+/** Tiles are rasterised at their intrinsic size, so make them larger than drawn to stay sharp when zoomed in. */
+function tileRes(s: number) { return Math.max(1, Math.min(12, Math.floor(768 / Math.max(1, s)))); }
+export function patternLabel(v: string) {
+  if (v.startsWith('custom:')) return customPatterns.get(v.slice(7))?.name || 'Missing pattern';
+  return v[0].toUpperCase() + v.slice(1);
 }

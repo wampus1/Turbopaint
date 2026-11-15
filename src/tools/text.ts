@@ -61,6 +61,7 @@ textEditor.addEventListener('keydown', e => {
   if (e.key === 'Escape' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) { e.preventDefault(); textEditor.blur(); }
 });
 textEditor.addEventListener('blur', () => finishText());
+(window as any).tpEditText = (id: string) => editText(id);
 export function finishText() {
   if (!editing) return;
   const ed = editing; editing = null;

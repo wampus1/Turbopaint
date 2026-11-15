@@ -34,7 +34,8 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 - Select (V): move, scale and rotate. It has smart guides and Alt+drag duplicates. Double-click a group to edit inside it.
 - Reshape (A): edit points and handles, bend a segment by dragging it, double-click to add a point or toggle smooth/corner.
 - Pen (P): Bézier curves.
-- Brush (B): supports pen pressure, smoothing and taper. Strokes merge with touching shapes of the same colour. It can draw inside the selection only, and has mirror, quad and radial **symmetry**.
+- Pencil (N): thin outlined lines for line art and details. Smooth (Shift+N): brush over a jagged path to even it out.
+- Brush (B): supports pen pressure (or pressure simulated from mouse speed), smoothing and taper. Strokes merge with touching shapes of the same colour. It can draw inside the selection only, and has mirror, quad and radial **symmetry**.
 - Eraser (E): cuts real geometry from shapes and lines.
 - Knife (K): slices shapes into separate pieces.
 - Fill (F): Alt+click fills the **region where shapes overlap** as a new shape.
@@ -42,6 +43,7 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 - **Spray / Stipple (J)**: sprays vector dots. It can stay inside the shape you start on and take a shade of that shape's colour.
 - **Blend (W)**: click two shapes to morph between them in steps, blending both shape and colour.
 - Text (T), Eyedropper (I), Hand (H or Space), Zoom (Z).
+- **Detail aids**: a stabilizer that pulls the line along behind your cursor, brush sizes that can stay constant on screen (zoom in for finer strokes), sub-pixel sizes down to 0.25 px, point X/Y fields while reshaping, Alt+Arrow nudges of 0.1 px, a navigator mini-map when zoomed in, and a pixel grid from 800% zoom.
 - **Live shapes**: Rectangle (R) with per-corner radius, Ellipse (O), Polygon (Y), Star (S). Shapes stay editable after resizing.
 - Line (L): optional arrowheads.
 
@@ -55,7 +57,7 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 
 **Shape manipulation**: Union, Subtract, Intersect, Exclude and Divide. Also compound paths, break apart, outline stroke, offset path, simplify, smooth, roughen, zig-zag, flatten, reverse and close/open. You can also flip, rotate, align and distribute, use step & repeat or radial repeat, and convert a selection to a bitmap.
 
-**Textures**: Pattern / Hatching offers dots, lines, diagonal, crosshatch, grid, checker, waves, scales, bricks and triangles. It can be an overlay, multiply, screen, cut-out or knock-out. **Surface Texture** offers paper, canvas, wood, marble, stone, brushed metal, clouds, leather and sand. There are also Edge Wear / Chalk, Stipple / Dissolve and Grain.
+**Textures**: make your own patterns in the **pattern editor**. It has a cell painter with mirror painting, square or round cells, wrap-around shifting, grid/brick/half-drop repeats and starter shapes. **Make pattern from selection** (Ctrl+Alt+P) turns any artwork into a full-colour tile. Pattern / Hatching also offers dots, lines, diagonal, crosshatch, grid, checker, waves, scales, bricks and triangles. It can be an overlay, multiply, screen, cut-out or knock-out. **Surface Texture** offers paper, canvas, wood, marble, stone, brushed metal, clouds, leather and sand. There are also Edge Wear / Chalk, Stipple / Dissolve and Grain.
 
 **Effects** are non-destructive, stackable and can be reordered, on any object or layer: Drop Shadow, Inner Shadow, Bevel & Emboss, Long Shadow, Outer and Inner Glow, Outline, Grain, Posterize, Colour Overlay, Adjust Colour, Gaussian and Motion Blur, Roughen/Wave. Every object has 16 blend modes and an opacity setting.
 
@@ -67,16 +69,24 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 
 ## Key shortcuts (defaults)
 
+Tools use one key each: V select, A reshape, B brush, N pencil, E eraser, F fill, T text, L line, P pen, I eyedropper, R rectangle, O ellipse, Y polygon, S shade brush, J spray, G gradient, W blend, K knife, H hand, Z zoom.
+
+- **Cycling:** pressing **R**, **B** or **S** again switches to the related tool. R goes rectangle → polygon → star, B goes brush → pencil, and S goes shade brush → spray.
+- **Spring-loaded tools:** hold a tool key, use the tool, then let go to return to the previous tool.
+- **Presets:** the Shortcuts dialog (**?**) has Illustrator-style and Figma-style presets, and every key can be rebound.
+
 | Action | Key | Action | Key |
 |---|---|---|---|
 | Undo / Redo | Ctrl+Z / Ctrl+Shift+Z | Group / Ungroup | Ctrl+G / Ctrl+Shift+G |
 | Duplicate | Ctrl+D | Forward / Front | Ctrl+] / Ctrl+Shift+] |
 | Union / Subtract | Ctrl+Alt+U / Ctrl+Alt+S | Intersect / Exclude | Ctrl+Alt+I / Ctrl+Alt+X |
-| Auto shade | Ctrl+Shift+K | Clip to below | Ctrl+Alt+G |
-| Export… / Quick 2K PNG | Ctrl+E / Ctrl+Shift+E | Fit / 100% | Ctrl+0 / Ctrl+1 |
+| Auto shade | Shift+S | Clip to below | Ctrl+Alt+G |
+| Opacity 10%…100% | 1 … 9, 0 | Outline width | Shift+[ / Shift+] |
 | Brush size | [ / ] | Swap fill & outline | X |
-| Symmetry mode | Alt+M | Toggle panels | Tab |
-| Align left/centre/right | Alt+A / Alt+H / Alt+D | Align top/middle/bottom | Alt+W / Alt+V / Alt+S |
+| Edit inside / go up | Enter / Shift+Enter | Select next / previous | Alt+] / Alt+[ |
+| Nudge 1 / 10 / 0.1 px | Arrows / Shift / Alt | Lock / Hide | Ctrl+Shift+L / Ctrl+Shift+H |
+| Fit / Selection / 100% | Shift+1 / Shift+2 / Shift+0 | Command palette | Ctrl+K or Ctrl+/ |
+| Export… / Quick 2K PNG | Ctrl+E / Ctrl+Shift+E | Preferences | Ctrl+, |
 
 The full list is under Help → Keyboard shortcuts.
 
