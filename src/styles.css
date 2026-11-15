@@ -156,7 +156,7 @@ kbd { font-family: inherit; font-size: 0.625rem; font-weight: bold; padding: 1px
 
 /* toolbox */
 .ebody { flex: 1; display: flex; min-height: 0; }
-.toolbox { flex: none; width: 6.5rem; display: grid; grid-template-columns: repeat(2, 2.75rem); align-content: start; gap: 0.3rem; padding: 0.5rem 0.4rem 0.5rem 0.6rem; overflow-y: auto; }
+.toolbox { flex: none; width: 6.5rem; display: grid; grid-template-columns: repeat(2, 2.75rem); align-content: start; gap: 0.3rem; padding: 0.5rem 0.4rem 0.5rem 0.6rem; overflow-y: auto; overflow-x: hidden; }
 .tool { width: 2.75rem; height: 2.75rem; border-radius: 0.375rem; border: none; background: none; color: var(--icon); display: flex; align-items: center; justify-content: center; cursor: pointer; --ic-accent: var(--accent); }
 .tool .ic { width: 24px; height: 24px; }
 .tool:hover { background: var(--ui-hover); }

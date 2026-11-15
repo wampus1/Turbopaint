@@ -11,6 +11,21 @@ npm run build      # production build in dist/
 npm run typecheck
 ```
 
+### Windows app (.exe)
+
+```bash
+npm run dist:win
+```
+
+This creates two files in `release/`:
+
+- `TurboPaint-Setup-1.0.0.exe`: an installer. It adds Start-menu and desktop shortcuts and opens `.tpaint` files.
+- `TurboPaint-1.0.0-portable.exe`: a single file that runs without installing.
+
+Building on Linux or macOS needs Wine for the installer step. You can also run the **Build Windows app** GitHub Action, which builds on a Windows runner and uploads both files as artifacts. `npm run electron:dev` runs the desktop version without packaging it.
+
+The desktop app uses native Save dialogs for exports and projects. F11 toggles fullscreen. You can pass a `.tpaint`, `.svg` or image file to open it.
+
 Your work autosaves to the browser (IndexedDB) and comes back when you reload. **Ctrl+S** saves a `.tpaint` project file.
 
 ## Features

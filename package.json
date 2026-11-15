@@ -8,15 +8,75 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "electron:dev": "vite build && electron .",
+    "dist:win": "vite build && electron-builder --win --x64",
+    "dist:linux": "vite build && electron-builder --linux"
   },
-  "dependencies": {
+  "devDependencies": {
+    "electron": "^38.8.6",
+    "electron-builder": "^26.18.0",
+    "typescript": "^5.9.3",
+    "vite": "^7.1.12",
     "paper": "^0.12.18",
     "paperjs-offset": "^1.0.8",
     "perfect-freehand": "^1.2.2"
   },
-  "devDependencies": {
-    "typescript": "^5.9.3",
-    "vite": "^7.1.12"
+  "main": "electron/main.cjs",
+  "author": "TurboPaint",
+  "build": {
+    "appId": "app.turbopaint.editor",
+    "productName": "TurboPaint",
+    "copyright": "TurboPaint",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "build/icon.png",
+      "package.json"
+    ],
+    "fileAssociations": [
+      {
+        "ext": "tpaint",
+        "name": "TurboPaint Drawing",
+        "description": "TurboPaint drawing",
+        "role": "Editor"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "artifactName": "TurboPaint-Setup-${version}.exe"
+    },
+    "portable": {
+      "artifactName": "TurboPaint-${version}-portable.exe"
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "category": "Graphics"
+    }
   }
 }

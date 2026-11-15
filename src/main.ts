@@ -8,7 +8,7 @@ import './tools/text';
 import './commands';
 import { buildApp } from './ui/app';
 import { fit, renderAssets, renderDoc } from './canvas';
-import { autosave, loadAutosave, countItems } from './io';
+import { autosave, loadAutosave, countItems, importFile } from './io';
 import { newDoc } from './model';
 import { isPressed, overlayExtras } from './canvas';
 import { selectionOverlay } from './tools/select';
@@ -23,7 +23,21 @@ requestAnimationFrame(() => fit());
 window.addEventListener('resize', () => { /* keep view centred on first layout only */ });
 
 // restore the previous session
-loadAutosave().then(saved => {
+// desktop build: open a file passed on the command line / via "Open with"
+const desktop = (window as any).tpDesktop as { takePendingFile(): Promise<{ name: string; data: string } | null>; onOpenFile(cb: () => void): void } | undefined;
+async function openPending() {
+  const f = await desktop?.takePendingFile();
+  if (!f) return false;
+  const bytes = Uint8Array.from(atob(f.data), c => c.charCodeAt(0));
+  const type = /\.svg$/i.test(f.name) ? 'image/svg+xml' : /\.png$/i.test(f.name) ? 'image/png' : /\.jpe?g$/i.test(f.name) ? 'image/jpeg' : /\.webp$/i.test(f.name) ? 'image/webp' : /\.gif$/i.test(f.name) ? 'image/gif' : 'application/json';
+  await importFile(new File([bytes], f.name, { type }));
+  requestAnimationFrame(() => fit());
+  return true;
+}
+desktop?.onOpenFile(() => { openPending(); });
+
+loadAutosave().then(async saved => {
+  if (await openPending()) return;
   if (!saved || !countItems(saved.doc)) return;
   store.loadDoc(saved.doc);
   requestAnimationFrame(() => fit());
