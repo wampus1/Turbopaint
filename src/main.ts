@@ -10,7 +10,11 @@ import { buildApp } from './ui/app';
 import { fit, renderAssets, renderDoc } from './canvas';
 import { autosave, loadAutosave, countItems } from './io';
 import { newDoc } from './model';
-import { isPressed } from './canvas';
+import { isPressed, overlayExtras } from './canvas';
+import { selectionOverlay } from './tools/select';
+
+// show the selection outline while drawing with other tools
+overlayExtras.push(() => (store.tool === 'select' || store.tool === 'direct' || store.tool === 'gradient' ? '' : selectionOverlay(null, false)));
 
 const { toast } = buildApp(document.getElementById('root')!);
 store.resetHistory();

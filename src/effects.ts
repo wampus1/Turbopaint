@@ -12,7 +12,7 @@ export const EFFECTS: EffectDef[] = [
     params: [R('x', 'Offset X', -100, 100), R('y', 'Offset Y', -100, 100), R('blur', 'Blur', 0, 60, 0.5), C('color', 'Color'), R('opacity', 'Opacity', 0, 1, 0.01)] },
   { type: 'innerShadow', label: 'Inner Shadow', group: 'Shading', defaults: { x: -4, y: -6, blur: 6, color: '#1a1038', opacity: 0.55 },
     params: [R('x', 'Offset X', -100, 100), R('y', 'Offset Y', -100, 100), R('blur', 'Blur', 0, 60, 0.5), C('color', 'Color'), R('opacity', 'Opacity', 0, 1, 0.01)] },
-  { type: 'bevel', label: 'Bevel & Emboss', group: 'Shading', defaults: { depth: 4, blur: 3, angle: 225, elevation: 40, shadow: 0.6, highlight: 0.5 },
+  { type: 'bevel', label: 'Bevel & Emboss', group: 'Shading', defaults: { depth: 6, blur: 4, angle: 225, elevation: 40, shadow: 0.7, highlight: 0.7 },
     params: [R('depth', 'Depth', 0, 30, 0.5), R('blur', 'Softness', 0.5, 30, 0.5), R('angle', 'Light angle', 0, 360), R('elevation', 'Altitude', 5, 85), R('shadow', 'Shadow', 0, 1, 0.01), R('highlight', 'Highlight', 0, 1.5, 0.01)] },
   { type: 'longShadow', label: 'Long Shadow', group: 'Shading', defaults: { angle: 45, length: 40, color: '#000000', opacity: 0.3 },
     params: [R('angle', 'Angle', 0, 360), R('length', 'Length', 2, 300), C('color', 'Color'), R('opacity', 'Opacity', 0, 1, 0.01)] },

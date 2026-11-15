@@ -9,6 +9,7 @@ import { decompose, translate, scaleM, rotateM, mul } from '../geom';
 import { renderItems } from '../render';
 import { run, shortcutFor } from '../commands';
 import { promptDialog } from './dialogs';
+import { isPressed } from '../canvas';
 
 let suppress = 0;
 /** Run a panel-originated live update without rebuilding the panel underneath the user. */
@@ -429,7 +430,7 @@ export function renderHistory() {
 
 store.on(w => {
   if (w === 'selection') { renderProps(); renderLayers(); }
-  else if (w === 'doc') { if (!suppress) renderProps(); renderLayers(); }
+  else if (w === 'doc') { if (isPressed()) return; if (!suppress) renderProps(); renderLayers(); }
   else if (w === 'history') renderHistory();
   else if (w === 'layer' || w === 'pages') { renderLayers(); renderProps(); }
 });

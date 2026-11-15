@@ -1,0 +1,70 @@
+# TurboPaint
+
+TurboPaint is a vector art editor for the browser. It takes the look of the **TurboWarp paint editor in dark mode** and adds the tools of a modern illustration app. The colours come from TurboWarp's own theme files (`#111` / `#1e1e1e` / `#2e2e2e` panels, `#333` menu bar, `#ff4c4c` accent). The layout is also TurboWarp's: a costume-style page list, labelled tool rows, a two-column tool grid and pill-shaped inputs. A light theme and purple, blue and green accents are also available.
+
+## Getting started
+
+```bash
+npm install
+npm run dev        # http://localhost:5173
+npm run build      # production build in dist/
+npm run typecheck
+```
+
+Your work autosaves to the browser (IndexedDB) and comes back when you reload. **Ctrl+S** saves a `.tpaint` project file.
+
+## Features
+
+**Drawing tools** (keys in brackets)
+- Select (V): move, scale and rotate. It has smart guides and Alt+drag duplicates. Double-click a group to edit inside it.
+- Reshape (A): edit points and handles, bend a segment by dragging it, double-click to add a point or toggle smooth/corner.
+- Pen (P): Bézier curves.
+- Brush (B): supports pen pressure, smoothing and taper. Strokes merge with touching shapes of the same colour. It can draw inside the selection only, and has mirror, quad and radial **symmetry**.
+- Eraser (E): cuts real geometry from shapes and lines.
+- Knife (K): slices shapes into separate pieces.
+- Fill (F): Alt+click fills the **region where shapes overlap** as a new shape.
+- Gradient (G): drag on a shape to set the direction, then drag the end points to adjust.
+- Text (T), Eyedropper (I), Hand (H or Space), Zoom (Z).
+- **Live shapes**: Rectangle (R) with per-corner radius, Ellipse (O), Polygon (Y), Star (S). Shapes stay editable after resizing.
+- Line (L): optional arrowheads.
+
+**Shading**
+- **Shade Brush (U)**: paint on a shape to add shadow or highlight that stays clipped inside it. The colour is worked out from the shape's colour, with cool shadows and warm lights. Alt swaps between shadow and light. You can also set softness and a blend mode.
+- **Auto Shade (Ctrl+Shift+K)**: drag a light dial to cel-shade the selected shapes. Modes are shadow, highlight, both, or rim light.
+- Gradient shade, Cast shadow, and darken/lighten with a hue shift.
+- **Clip to below (Ctrl+Alt+G)**: clipping masks in the style of Photoshop. The clip base's outline is redrawn on top of its shading.
+- The colour picker shows a shading ramp, colour harmonies, swatches and recent colours.
+
+**Shape manipulation**: Union, Subtract, Intersect, Exclude and Divide. Also compound paths, break apart, outline stroke, offset path, simplify, smooth, roughen, zig-zag, flatten, reverse and close/open. You can also flip, rotate, align and distribute, use step & repeat or radial repeat, and convert a selection to a bitmap.
+
+**Effects** are non-destructive, stackable and can be reordered, on any object or layer: Drop Shadow, Inner Shadow, Bevel & Emboss, Long Shadow, Outer and Inner Glow, Outline, Grain, Posterize, Colour Overlay, Adjust Colour, Gaussian and Motion Blur, Roughen/Wave. Every object has 16 blend modes and an opacity setting.
+
+**Layers & pages**: Layers have their own opacity, blend mode and clipping, and can be merged down. You can drag items to reorder or regroup them. The layer tree shows thumbnails. A document can have several pages, like Scratch costumes, and each page has its own size and background.
+
+**Import / export**: Export PNG, JPG or WebP at **1K, 2K, 3K or 4K**, or at a custom scale. You can export the page or just the selection, with or without transparency, for one page or all pages. You can also export SVG or copy the result as a PNG. You can import SVG and images by drag-and-drop or by pasting.
+
+**Quality of life**: Command palette (Ctrl+K). A shortcut list (**?**) where you can rebind every key. History panel, right-click menus, number fields you can drag to change and that accept maths, an outline view, a grid, snap to pixels, and copy/paste appearance.
+
+## Key shortcuts (defaults)
+
+| Action | Key | Action | Key |
+|---|---|---|---|
+| Undo / Redo | Ctrl+Z / Ctrl+Shift+Z | Group / Ungroup | Ctrl+G / Ctrl+Shift+G |
+| Duplicate | Ctrl+D | Forward / Front | Ctrl+] / Ctrl+Shift+] |
+| Union / Subtract | Ctrl+Alt+U / Ctrl+Alt+S | Intersect / Exclude | Ctrl+Alt+I / Ctrl+Alt+X |
+| Auto shade | Ctrl+Shift+K | Clip to below | Ctrl+Alt+G |
+| Export… / Quick 2K PNG | Ctrl+E / Ctrl+Shift+E | Fit / 100% | Ctrl+0 / Ctrl+1 |
+| Brush size | [ / ] | Swap fill & outline | X |
+| Symmetry mode | Alt+M | Toggle panels | Tab |
+| Align left/centre/right | Alt+A / Alt+H / Alt+D | Align top/middle/bottom | Alt+W / Alt+V / Alt+S |
+
+The full list is under Help → Keyboard shortcuts.
+
+## Code layout
+
+- `src/model.ts` defines the document model as JSON, which also feeds undo and the save file.
+- `src/render.ts` renders to SVG, including clip masks. `src/effects.ts` builds the SVG filters.
+- `src/geom.ts` handles matrices and Béziers, using paper.js for geometry. `src/ops.ts` holds booleans, shading, align and repeat.
+- `src/tools/*` contains the tools. `src/commands.ts` has the command registry and keymap. `src/ui/*` is the interface.
+
+TurboPaint is not affiliated with TurboWarp or the Scratch Foundation.
