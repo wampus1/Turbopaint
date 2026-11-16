@@ -134,21 +134,27 @@ function colorHex(c: paper.Color, op = 1) {
   const a = Math.round(Math.max(0, Math.min(1, (c.alpha ?? 1) * op)) * 255).toString(16).padStart(2, '0');
   return c.toCSS(true) + a;
 }
-function convertPaper(it: paper.Item): Item | null {
+function convertPaper(it: paper.Item, root = false): Item | null {
   if (!it.visible) return null;
   if (it instanceof paper.Group || (it as any).className === 'Layer') {
     const kids: Item[] = [];
-    let first = true;
+    const clipped = (it as paper.Group).clipped;
+    let mask = false;
     for (const c of it.children) {
+      if ((c as any).clipMask) {
+        // the outer viewBox clip adds nothing (the page clips anyway); real masks stay as invisible clip bases
+        if (root) continue;
+        const k = convertPaper(c);
+        if (k && k.type === 'path') { k.fill = solid('#000000ff'); k.stroke = NONE; k.opacity = 0; k.name = 'Clip mask'; kids.push(k); mask = true; }
+        continue;
+      }
       const k = convertPaper(c);
       if (!k) continue;
-      if ((it as paper.Group).clipped && !first) k.clip = true;
-      if ((it as paper.Group).clipped && first) { if (k.type === 'path') { k.fill = solid('#000000ff'); k.stroke = NONE; } }
-      first = false;
+      if (clipped && mask) k.clip = true;
       kids.push(k);
     }
     if (!kids.length) return null;
-    if (kids.length === 1 && !(it as paper.Group).clipped && it.opacity === 1) return kids[0];
+    if (kids.length === 1 && !mask && it.opacity === 1) return kids[0];
     const g = newGroup(kids, it.name || 'Group');
     g.opacity = it.opacity;
     return g;
@@ -189,7 +195,7 @@ export function importSVG(text: string, name = 'Imported SVG') {
   catch { toast('Could not read that SVG'); return; }
   if (!root) { toast('Empty SVG'); return; }
   // strip the background clip that paper adds for the svg viewport
-  const it = convertPaper(root);
+  const it = convertPaper(root, true);
   if (!it) { toast('Nothing to import'); return; }
   it.name = name;
   store.layer.items.push(it);

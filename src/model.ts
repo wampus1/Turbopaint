@@ -63,6 +63,8 @@ export interface PathItem extends BaseItem {
   dash: number[];
   rule: 'nonzero' | 'evenodd';
   shape?: ShapeMeta;
+  /** Variable stroke width: multipliers of `sw` along each sub-path (t = 0..1). */
+  wp?: { t: number; w: number }[];
 }
 export interface TextItem extends BaseItem {
   type: 'text';
@@ -72,7 +74,9 @@ export interface TextItem extends BaseItem {
 }
 export interface ImageItem extends BaseItem { type: 'image'; asset: string; w: number; h: number; pixelated?: boolean }
 export interface GroupItem extends BaseItem { type: 'group'; children: Item[] }
-export type Item = PathItem | TextItem | ImageItem | GroupItem;
+/** A live instance of a symbol page: shows that page's artwork, so editing the page updates every instance. */
+export interface SymbolItem extends BaseItem { type: 'symbol'; page: string }
+export type Item = PathItem | TextItem | ImageItem | GroupItem | SymbolItem;
 
 export interface Layer {
   id: string; name: string; visible: boolean; locked: boolean;
@@ -82,7 +86,9 @@ export interface Layer {
 }
 export type PatternRepeat = 'grid' | 'brick' | 'halfdrop';
 /** `pattern` marks a page as a pattern tile: the editor shows repeats around it and wraps art across its edges. */
-export interface Page { id: string; name: string; w: number; h: number; bg: string | null; layers: Layer[]; pattern?: { repeat: PatternRepeat; preview?: boolean } }
+export interface Page { id: string; name: string; w: number; h: number; bg: string | null; layers: Layer[]; pattern?: { repeat: PatternRepeat; preview?: boolean }; symbol?: boolean; guides?: Guide[] }
+/** A ruler guide: a vertical line at x (o = 'v') or a horizontal line at y (o = 'h'). */
+export interface Guide { o: 'v' | 'h'; v: number }
 /** A user-made repeating tile. `body` is SVG markup drawn in the `vb` viewBox. */
 export interface CustomPattern {
   id: string; name: string; vb: [number, number, number, number]; body: string; colored: boolean;

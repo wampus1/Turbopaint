@@ -3,6 +3,9 @@ import * as ops from './ops';
 import * as io from './io';
 import * as dlg from './ui/dialogs';
 import * as pat from './ui/patterns';
+import * as art from './ui/artops';
+import * as sym from './ui/symbols';
+import * as anim from './ui/anim';
 import { fit, zoomAt, zoomTo, zoomToRect, isTyping, requestOverlay } from './canvas';
 import { tools, KEvt } from './tools/tool';
 import { EFFECTS, newEffect } from './effects';
@@ -97,6 +100,13 @@ add('path.outline', 'Outline stroke', 'Path', ['mod+shift+o'], () => ops.outline
 add('path.offset', 'Offset path…', 'Path', ['mod+alt+o'], () => dlg.offsetDialog(), hasPaths);
 add('path.simplify', 'Simplify…', 'Path', ['alt+shift+s'], () => dlg.simplifyDialog(), hasPaths);
 add('path.smooth', 'Smooth', 'Path', ['alt+shift+m'], () => ops.smooth(), hasPaths);
+add('obj.trace', 'Image trace (bitmap to vector)…', 'Object', ['mod+alt+t'], () => art.traceDialog(), () => store.selected().some(i => i.type === 'image'));
+add('color.recolor', 'Recolor artwork…', 'Colour', ['mod+shift+r'], () => art.recolorDialog());
+add('obj.warp', 'Warp / envelope…', 'Object', ['mod+alt+w'], () => art.warpDialog(), has);
+add('symbol.make', 'Make symbol from selection', 'Symbols', ['mod+alt+k'], () => sym.makeSymbol(), has);
+add('symbol.edit', 'Edit symbol', 'Symbols', [], () => sym.editSymbol(), () => store.selected()[0]?.type === 'symbol');
+add('symbol.detach', 'Detach instance (make editable copy)', 'Symbols', [], () => sym.detachSymbol(), () => store.selected().some(i => i.type === 'symbol'));
+add('path.roundCorners', 'Round corners…', 'Path', ['alt+shift+o'], () => dlg.paramDialog('Round Corners', [{ key: 'r', label: 'Radius', v: 8, min: 0, max: 500, unit: 'px' }], v => ops.roundCorners(v.r)), hasPaths);
 add('path.roughen', 'Roughen…', 'Path', [], () => dlg.roughenDialog(), hasPaths);
 add('path.zigzag', 'Zig-zag…', 'Path', [], () => dlg.zigzagDialog(), hasPaths);
 add('path.flatten', 'Flatten curves', 'Path', [], () => ops.flattenCurves(), hasPaths);
@@ -129,7 +139,7 @@ add('fx.copy', 'Copy appearance', 'Effects', ['mod+alt+c'], () => { const s = st
 add('fx.paste', 'Paste appearance', 'Effects', ['mod+alt+v'], () => {
   if (!appearanceClip) return;
   const a = JSON.parse(appearanceClip);
-  store.selected().forEach((i: any) => { if (i.type !== 'group' && i.type !== 'image') { if (a.fill) i.fill = a.fill; if (a.stroke) i.stroke = a.stroke; if (a.sw !== undefined) i.sw = a.sw; } i.fx = a.fx.map((e: any) => ({ ...e, id: uid('fx') })); i.opacity = a.opacity; i.blend = a.blend; });
+  store.selected().forEach((i: any) => { if (i.type !== 'group' && i.type !== 'image' && i.type !== 'symbol') { if (a.fill) i.fill = a.fill; if (a.stroke) i.stroke = a.stroke; if (a.sw !== undefined) i.sw = a.sw; } i.fx = a.fx.map((e: any) => ({ ...e, id: uid('fx') })); i.opacity = a.opacity; i.blend = a.blend; });
   store.commit('Paste appearance'); store.emit('selection');
 }, has);
 let appearanceClip = '';
@@ -146,6 +156,12 @@ add('page.duplicate', 'Duplicate page', 'Page', [], () => {
   store.doc.pages.splice(store.pageIdx + 1, 0, p); store.commit('Duplicate page'); store.setPage(store.pageIdx + 1);
 });
 add('page.delete', 'Delete page', 'Page', [], () => { if (store.doc.pages.length < 2) return; const gone = store.page.id; store.doc.patterns = (store.doc.patterns || []).filter(p => p.page !== gone); store.doc.pages.splice(store.pageIdx, 1); store.commit('Delete page'); store.setPage(Math.max(0, store.pageIdx - 1)); });
+add('anim.onion', 'Onion skin (show neighbouring costumes)', 'Page', ['alt+o'], () => { store.prefs.onion = !store.prefs.onion; store.savePrefs(); store.emit('prefs'); store.live(); });
+add('anim.play', 'Play costumes…', 'Page', ['alt+p'], () => anim.playDialog());
+add('file.exportSprite3', 'Export Scratch sprite (.sprite3, vector)', 'File', [], () => anim.exportSprite3('svg'));
+add('file.exportSprite3Png', 'Export Scratch sprite (.sprite3, bitmap 2×)', 'File', [], () => anim.exportSprite3('png'));
+add('file.importSprite3', 'Import Scratch sprite (.sprite3)…', 'File', [], () => anim.importSprite3());
+add('file.spriteSheet', 'Export sprite sheet…', 'File', [], () => anim.spriteSheetDialog());
 add('page.next', 'Next page', 'Page', ['pagedown'], () => store.setPage(store.pageIdx + 1));
 add('page.prev', 'Previous page', 'Page', ['pageup'], () => store.setPage(store.pageIdx - 1));
 
@@ -160,6 +176,8 @@ add('view.snapGrid', 'Snap to grid', 'View', ["shift+'"], () => togglePref('snap
 add('view.snapObj', 'Smart guides (snap to objects)', 'View', [';'], () => togglePref('snapObjects'));
 add('view.snapPixel', 'Snap to pixels', 'View', ['shift+;'], () => togglePref('snapPixel'));
 add('view.outline', 'Outline view', 'View', ['mod+shift+y'], () => { togglePref('outlineView'); store.live(); });
+add('view.rulers', 'Show rulers & guides', 'View', ['mod+r'], () => { store.prefs.rulers = !store.prefs.rulers; store.savePrefs(); store.emit('prefs'); requestOverlay(); });
+add('view.clearGuides', 'Clear guides', 'View', [], () => { store.page.guides = []; store.commit('Clear guides'); });
 add('view.dim', 'Dim outside page', 'View', [], () => { togglePref('dimOutside'); store.live(); });
 add('view.panels', 'Toggle side panels', 'View', ['tab', 'mod+\\'], () => { togglePref('dockCollapsed'); });
 add('view.theme', 'Toggle light / dark theme', 'View', [], () => { store.prefs.theme = store.prefs.theme === 'dark' ? 'light' : 'dark'; store.savePrefs(); store.emit('theme'); });
@@ -250,7 +268,7 @@ function sizeStep(dir: number) {
 }
 export function applyPaintsToSelection() {
   const sel = store.selected(); if (!sel.length) return;
-  const visit = (i: any) => { if (i.type === 'group') i.children.forEach(visit); else if (i.type !== 'image') { i.fill = JSON.parse(JSON.stringify(store.fill)); i.stroke = JSON.parse(JSON.stringify(store.stroke)); } };
+  const visit = (i: any) => { if (i.type === 'group') i.children.forEach(visit); else if (i.type !== 'image' && i.type !== 'symbol') { i.fill = JSON.parse(JSON.stringify(store.fill)); i.stroke = JSON.parse(JSON.stringify(store.stroke)); } };
   sel.forEach(visit); store.commit('Colour');
 }
 

@@ -65,6 +65,23 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 - **Pattern layers** (Ctrl+Shift+B, or Properties → Pattern layers): stack any number of patterns on an object. Each layer is clipped to the object and has its own pattern, opacity, blend mode, visibility and order. You can select a layer to move it, rotate it or erase parts of it. Clicking an object selects the object; click again to reach its pattern layers or shading.
 - **Other ways to make patterns:** the quick tile painter (a cell grid with mirror painting) can send its tile to the full editor, and Make pattern from selection (Ctrl+Alt+P) copies artwork onto a new pattern page.
 
+**Pro tools (borrowed from Illustrator, Inkscape, Affinity, Figma, Procreate and Aseprite)**
+- **Shape Builder** (Shift+M): select overlapping shapes, then drag across regions to merge them. Alt-drag carves regions away.
+- **Width tool** (Shift+W): drag on any outlined path to make it thicker or thinner at that spot. The Appearance panel also has width profiles: taper, bulge, pinch, ink and wave.
+- **Round corners** (Alt+Shift+O): rounds the sharp corners of any path.
+- **Image Trace** (Ctrl+Alt+T): turns a bitmap into vector shapes, either in colour (with a palette size) or as line art.
+- **Recolor Artwork** (Ctrl+Shift+R): swap any colour in the selection or page, and shift hue, saturation or brightness across all of them.
+- **Warp** (Ctrl+Alt+W): arc, bulge, flag, wave, fish, rise, squeeze, inflate, twist and perspective, each horizontal or vertical.
+- **Symbols** (Ctrl+Alt+K): turn artwork into a reusable symbol. Every instance updates when you edit the symbol (double-click an instance to edit it). You can also swap or detach instances.
+- **Rulers and guides** (Ctrl+R): drag guides out of the rulers. Objects snap to them, and dragging a guide back onto a ruler removes it.
+- **Lasso selection:** Alt-drag on empty canvas, or switch it on in the mode bar. In Reshape it selects individual points.
+- **Calligraphy nib** for the Brush: strokes get thick and thin with direction, at the angle you set.
+- **Animation for Scratch costumes:**
+  - onion skin (Alt+O)
+  - playback preview (Alt+P) with FPS, loop and ping-pong
+  - export straight to a **.sprite3** that TurboWarp or Scratch can load (vector, or 2× bitmap), and import .sprite3 files
+  - export a sprite-sheet PNG
+
 **Textures**: Pattern / Hatching offers dots, lines, diagonal, crosshatch, grid, checker, waves, scales, bricks, triangles and your own patterns. It can be an overlay, multiply, screen, cut-out, knock-out or use the tile's own colours. **Surface Texture** offers paper, canvas, wood, marble, stone, brushed metal, clouds, leather and sand. There are also Edge Wear / Chalk, Stipple / Dissolve and Grain.
 
 **Effects** are non-destructive, stackable and can be reordered, on any object or layer: Drop Shadow, Inner Shadow, Bevel & Emboss, Long Shadow, Outer and Inner Glow, Outline, Grain, Posterize, Colour Overlay, Adjust Colour, Gaussian and Motion Blur, Roughen/Wave. Every object has 16 blend modes and an opacity setting.

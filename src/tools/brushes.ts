@@ -38,7 +38,7 @@ export function stabOverlay(): string {
   return `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" class="ov-lazy"/><circle cx="${b.x}" cy="${b.y}" r="${store.opts.stabilizer}" class="ov-lazy-r"/>`;
 }
 function outline(points: SP[], size: number, o: { taper?: number; pressure?: boolean; smoothing?: number; thin?: number } = {}): Pt[] {
-  const sim = !!o.pressure && store.opts.brushSimulate && !penInput;
+  const sim = !!o.pressure && store.opts.brushSimulate && !penInput && store.opts.brushNib !== 'flat';
   const out = getStroke(points, {
     size, thinning: o.pressure ? (o.thin ?? 0.6) : 0, smoothing: o.smoothing ?? 0.5, streamline: o.smoothing ?? 0.5,
     simulatePressure: sim, last: true,
@@ -62,6 +62,29 @@ function strokeGeom(points: SP[], size: number, o: Parameters<typeof outline>[2]
 function polyD(poly: Pt[]) {
   if (!poly.length) return '';
   return 'M' + poly.map(p => { const s = sp(p); return `${s.x.toFixed(1)} ${s.y.toFixed(1)}`; }).join('L') + 'Z';
+}
+
+// ---------- calligraphy nib ----------
+/** With a flat nib, stroke width follows the drawing direction relative to the nib angle. */
+function nibPts(points: SP[]): SP[] {
+  const o = store.opts;
+  if (o.brushNib !== 'flat' || points.length < 2) return points;
+  const a = (o.nibAngle * Math.PI) / 180;
+  const out: SP[] = [];
+  let prev = 0.5;
+  for (let i = 0; i < points.length; i++) {
+    const p = points[Math.max(0, i - 1)], q = points[Math.min(points.length - 1, i + 1)];
+    const dir = Math.atan2(q[1] - p[1], q[0] - p[0]);
+    const w = o.nibThin + (1 - o.nibThin) * Math.abs(Math.sin(dir - a));
+    prev = prev + (w - prev) * 0.5; // smooth abrupt changes
+    out.push([points[i][0], points[i][1], prev]);
+  }
+  return out;
+}
+function brushOpts() {
+  const o = store.opts;
+  if (o.brushNib === 'flat') return { taper: o.brushTaper, pressure: true, thin: 0.95, smoothing: o.brushSmoothing };
+  return { taper: o.brushTaper, pressure: o.brushPressure, smoothing: o.brushSmoothing };
 }
 
 // ---------- symmetry ----------
@@ -123,7 +146,7 @@ export const brushTool: Tool = {
     lastEnd = { x: pts[pts.length - 1][0], y: pts[pts.length - 1][1] };
     let g: paper.PathItem | null = null;
     for (const m of mirrored(pts)) {
-      const sg = strokeGeom(m, sz(o.brushSize), { taper: o.brushTaper, pressure: o.brushPressure, smoothing: o.brushSmoothing });
+      const sg = strokeGeom(nibPts(m), sz(o.brushSize), brushOpts());
       if (sg) g = g ? g.unite(sg) : sg;
     }
     pts = [];
@@ -165,7 +188,7 @@ export const brushTool: Tool = {
     let s = symmetryOverlay();
     if (drawing && pts.length) {
       const o = store.opts;
-      for (const m of mirrored(pts)) s += `<path d="${polyD(outline(m, sz(o.brushSize), { taper: o.brushTaper, pressure: o.brushPressure, smoothing: o.brushSmoothing }))}" class="ov-stroke" style="fill:${previewColor()}"/>`;
+      for (const m of mirrored(pts)) s += `<path d="${polyD(outline(nibPts(m), sz(o.brushSize), brushOpts()))}" class="ov-stroke" style="fill:${previewColor()}"/>`;
     }
     return s + stabOverlay() + brushCursor(sz(store.opts.brushSize), lastPointer);
   },

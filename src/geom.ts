@@ -205,6 +205,16 @@ export function pathArea(sub: SubPath[]): number {
 }
 
 // ---------- misc ----------
+/** Even-odd point-in-polygon test. */
+export function inPoly(p: Pt, poly: Pt[]): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[i], b = poly[j];
+    if ((a.y > p.y) !== (b.y > p.y) && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y || 1e-9) + a.x) inside = !inside;
+  }
+  return inside;
+}
+export const lassoD = (pts: Pt[], toScreen: (p: Pt) => Pt) => pts.length ? 'M' + pts.map(p => { const s = toScreen(p); return `${s.x.toFixed(1)} ${s.y.toFixed(1)}`; }).join('L') + 'Z' : '';
 export const dist = (a: Pt, b: Pt) => Math.hypot(a.x - b.x, a.y - b.y);
 export const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 export const lerp = (a: number, b: number, t: number) => a + (b - a) * t;

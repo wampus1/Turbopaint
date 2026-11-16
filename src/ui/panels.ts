@@ -10,7 +10,10 @@ import { renderItems } from '../render';
 import { run, shortcutFor } from '../commands';
 import { promptDialog } from './dialogs';
 import { patternEditor, addPatternLayer, patternLayersOf } from './patterns';
+import { swapSymbol, editSymbol } from './symbols';
 import { isPressed } from '../canvas';
+import { WIDTH_PROFILES } from '../width';
+const profileName = (wp?: { t: number; w: number }[]) => { if (!wp || !wp.length) return 'Uniform'; const j = JSON.stringify(wp); return Object.keys(WIDTH_PROFILES).find(k => JSON.stringify(WIDTH_PROFILES[k]) === j) || 'Custom'; };
 import { selectedPoint, setSelectedPoint, setNodeType } from '../tools/direct';
 
 let suppress = 0;
@@ -65,12 +68,16 @@ function buildProps() {
   else propsEl.append(layerLikeSection(sel));
   if (first.type === 'text' && sel.length === 1) propsEl.append(textSection(first));
   if (first.type === 'image' && sel.length === 1) propsEl.append(imageSection(first));
+  if (first.type === 'symbol' && sel.length === 1) propsEl.append(section('Symbol', [
+    h('div', { class: 'row' }, h('span', { class: 'field-label' }, 'Symbol'), select(first.page, store.doc.pages.filter(p => p.symbol).map(p => ({ v: p.id, l: p.name })), v => swapSymbol(v))),
+    h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => editSymbol(first.id) }, 'Edit symbol'), h('button', { class: 'btn small', onclick: () => run('symbol.detach') }, 'Detach')),
+    h('div', { class: 'hint' }, 'Editing the symbol updates every instance. Detach turns this one into an editable group.')]));
   if (sel.length === 1 && !first.clip) propsEl.append(patternLayersSection(first));
   propsEl.append(effectsSection(sel));
   propsEl.append(actionsSection(sel));
   propsEl.scrollTop = scroll;
 }
-const kindLabel = (i: Item) => i.type === 'path' ? (i.shape ? { rect: 'Rectangle', ellipse: 'Ellipse', polygon: 'Polygon', star: 'Star' }[i.shape.k] : 'Path') : i.type === 'text' ? 'Text' : i.type === 'image' ? 'Bitmap' : 'Group';
+const kindLabel = (i: Item) => i.type === 'path' ? (i.shape ? { rect: 'Rectangle', ellipse: 'Ellipse', polygon: 'Polygon', star: 'Star' }[i.shape.k] : 'Path') : i.type === 'text' ? 'Text' : i.type === 'image' ? 'Bitmap' : i.type === 'symbol' ? 'Symbol' : 'Group';
 
 function pointSection() {
   const p = selectedPoint(); if (!p) return null;
@@ -153,6 +160,9 @@ function appearanceSection(sel: Item[]) {
   const strokeOpts = path ? h('div', { class: 'stroke-opts' },
     segmented(path.cap, [{ v: 'butt', l: 'Butt', tip: 'Flat cap' }, { v: 'round', l: 'Round', tip: 'Round cap' }, { v: 'square', l: 'Square', tip: 'Square cap' }], v => setAll(i => { if (i.type === 'path') i.cap = v; }, true, 'Line cap')),
     segmented(path.join, [{ v: 'miter', l: 'Miter' }, { v: 'round', l: 'Round' }, { v: 'bevel', l: 'Bevel' }], v => setAll(i => { if (i.type === 'path') i.join = v; }, true, 'Line join')),
+    h('div', { class: 'row' }, h('span', { class: 'field-label' }, 'Width profile'),
+      select(profileName(path.wp), [...Object.keys(WIDTH_PROFILES), ...(profileName(path.wp) === 'Custom' ? ['Custom'] : [])].map(k => ({ v: k, l: k })), v => setAll(i => { if (i.type === 'path') { const wp = WIDTH_PROFILES[v]; if (wp && wp.length) i.wp = JSON.parse(JSON.stringify(wp)); else if (v === 'Uniform') delete i.wp; } }, true, 'Width profile')),
+      h('button', { class: 'mini-btn', 'data-tip': 'Flip profile direction', onclick: () => setAll(i => { if (i.type === 'path' && i.wp) i.wp = i.wp.map(q => ({ t: 1 - q.t, w: q.w })).sort((a, b) => a.t - b.t); }, true, 'Flip width profile') }, '⇄')),
     h('div', { class: 'row' }, h('span', { class: 'field-label' }, 'Dash'),
       select(path.dash.length ? path.dash.join(' ') : '', [{ v: '', l: 'Solid' }, { v: '4 4', l: '— — —' }, { v: '1 6', l: '· · · ·' }, { v: '12 6', l: '—— ——' }, { v: '12 4 2 4', l: '—·—·' }, { v: '0.1 8', l: 'Dots (round cap)' }], v => setAll(i => { if (i.type === 'path') { i.dash = v ? v.split(' ').map(Number) : []; if (v === '0.1 8') i.cap = 'round'; } }, true, 'Dash')))) : null;
   const op = Math.round(f.opacity * 100);
@@ -178,7 +188,7 @@ function layerLikeSection(sel: Item[]) {
       slider(op, 0, 100, 1, (v, fin) => { sel.forEach(i => (i.opacity = v / 100)); fin ? commit('Opacity') : live(); })),
     blendRow(sel),
     sel[0].type === 'group' ? h('div', { class: 'row' },
-      paintButton(() => ({ t: 'solid', c: '#9966ffff' }), (p, fin) => { if (fin) { const visit = (i: Item) => { if (i.type === 'group') i.children.forEach(visit); else if (i.type !== 'image') { if (i.fill.t !== 'none') i.fill = p; } }; sel.forEach(visit); commit('Recolor group'); } }, 'Recolour all fills'),
+      paintButton(() => ({ t: 'solid', c: '#9966ffff' }), (p, fin) => { if (fin) { const visit = (i: Item) => { if (i.type === 'group') i.children.forEach(visit); else if (i.type !== 'image' && i.type !== 'symbol') { if (i.fill.t !== 'none') i.fill = p; } }; sel.forEach(visit); commit('Recolor group'); } }, 'Recolour all fills'),
       h('span', { class: 'hint' }, 'Recolour every fill in the group')) : null,
   ]);
 }

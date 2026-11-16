@@ -3,7 +3,7 @@ import { store } from '../store';
 import { I } from '../ui/icons';
 import { hitTest, requestOverlay } from '../canvas';
 import { LiveEdit, sp, setCursor, label, fmt, backToSelect } from './helpers';
-import { Pt, ptsBounds, ap, inv, apv, toPaper, transformSub, shapeToSub, dist, snapAngle, paper } from '../geom';
+import { Pt, ptsBounds, ap, inv, apv, toPaper, transformSub, shapeToSub, dist, snapAngle, paper, inPoly, lassoD } from '../geom';
 import { PathItem, PNode, IDENTITY, Mat } from '../model';
 import { snapPoint, guidesSvg, clearGuides } from '../snap';
 
@@ -12,7 +12,7 @@ type Drag =
   | { k: 'nodes'; start: Pt; live: LiveEdit; moved: boolean }
   | { k: 'handle'; ref: NodeRef; which: 'in' | 'out'; live: LiveEdit; start: Pt }
   | { k: 'segment'; id: string; s: number; i: number; t: number; start: Pt; live: LiveEdit }
-  | { k: 'marquee'; start: Pt; cur: Pt; add: boolean }
+  | { k: 'marquee'; start: Pt; cur: Pt; add: boolean; lasso?: Pt[] }
   | null;
 
 let sel: NodeRef[] = [];
@@ -168,11 +168,11 @@ export const directTool: Tool = {
       return;
     }
     if (!e.shift) sel = [];
-    drag = { k: 'marquee', start: e, cur: e, add: e.shift };
+    drag = { k: 'marquee', start: e, cur: e, add: e.shift, lasso: e.alt || store.opts.lassoSelect ? [{ x: e.x, y: e.y }] : undefined };
   },
   move(e) {
     if (!drag) return;
-    if (drag.k === 'marquee') { drag.cur = e; return; }
+    if (drag.k === 'marquee') { drag.cur = e; drag.lasso?.push({ x: e.x, y: e.y }); return; }
     drag.live.reset();
     if (drag.k === 'nodes') {
       let target: Pt = e;
@@ -226,7 +226,8 @@ export const directTool: Tool = {
       const found: NodeRef[] = [];
       for (const it of editable()) {
         const W = world(it);
-        it.sub.forEach((s, si) => s.pts.forEach((n, i) => { const p = ap(W, n.x, n.y); if (p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h) found.push({ id: it.id, s: si, i }); }));
+        const lasso = d.lasso && d.lasso.length > 2 ? d.lasso : null;
+        it.sub.forEach((s, si) => s.pts.forEach((n, i) => { const p = ap(W, n.x, n.y); if (lasso ? inPoly(p, lasso) : p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h) found.push({ id: it.id, s: si, i }); }));
       }
       if (!found.length && r.w * store.view.zoom < 3 && r.h * store.view.zoom < 3 && !d.add) {
         if (!hitTest(e.sx, e.sy, { deep: true })) { store.deselect(); sel = []; backToSelect(); return; }
@@ -286,7 +287,8 @@ export const directTool: Tool = {
       }));
     }
     if (hoverSeg && !drag) { const p = sp(hoverSeg.p); s += `<circle cx="${p.x}" cy="${p.y}" r="3.5" class="ov-segdot"/>`; }
-    if (drag?.k === 'marquee') {
+    if (drag?.k === 'marquee' && drag.lasso) s += `<path d="${lassoD(drag.lasso, sp)}" class="ov-marquee"/>`;
+    else if (drag?.k === 'marquee') {
       const a = sp(drag.start), b = sp(drag.cur);
       s += `<rect x="${Math.min(a.x, b.x)}" y="${Math.min(a.y, b.y)}" width="${Math.abs(b.x - a.x)}" height="${Math.abs(b.y - a.y)}" class="ov-marquee"/>`;
     }

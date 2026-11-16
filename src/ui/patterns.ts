@@ -181,7 +181,7 @@ export function backFromPattern() {
   returnPage = null;
   if (i >= 0) store.setPage(i);
 }
-function goToPage(id: string) {
+export function goToPage(id: string) {
   const i = store.doc.pages.findIndex(p => p.id === id);
   if (i < 0 || i === store.pageIdx) return;
   returnPage = store.page.id;

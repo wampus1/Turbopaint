@@ -595,6 +595,7 @@ export function castShadow(angleDeg = 30, length = 0.6, opacity = 0.3, blur = 3)
 }
 function recolor(it: Item, c: string) {
   if (it.type === 'group') { it.children.forEach(x => recolor(x, c)); return; }
+  if (it.type === 'symbol') return;
   if (it.type === 'image') { it.fx = [{ ...newEffect('colorOverlay'), p: { color: c, opacity: 1 } }]; return; }
   if (it.fill.t !== 'none') it.fill = solid(c);
   if (it.stroke.t !== 'none') it.stroke = solid(c);
@@ -605,7 +606,7 @@ export function recolorSelection(fn: (c: string) => string, label = 'Recolor') {
     if (p.t === 'linear' || p.t === 'radial') return { ...p, stops: p.stops.map(s => ({ ...s, c: fn(s.c) })) };
     return p;
   };
-  const visit = (it: Item) => { if (it.type === 'group') it.children.forEach(visit); else if (it.type !== 'image') { it.fill = map(it.fill); it.stroke = map(it.stroke); } };
+  const visit = (it: Item) => { if (it.type === 'group') it.children.forEach(visit); else if (it.type !== 'image' && it.type !== 'symbol') { it.fill = map(it.fill); it.stroke = map(it.stroke); } };
   store.selected().forEach(visit);
   store.commit(label);
 }
@@ -807,4 +808,36 @@ export function blendShapes(steps = 6, ids = store.selection) {
   }
   store.commit('Blend shapes');
   return made;
+}
+
+// ---------- round corners on any path ----------
+/** Rounds every sharp corner point of the selected paths (live shapes just get their radius set). */
+export function roundCorners(radius: number) {
+  const ps = store.selectedPaths(); if (!ps.length) { toast('Select a path first'); return; }
+  for (const it of ps) {
+    if (it.shape && it.shape.k === 'rect') { it.shape.r = [radius, radius, radius, radius]; continue; }
+    if (it.shape && (it.shape.k === 'polygon' || it.shape.k === 'star')) { it.shape.cr = radius; continue; }
+    if (it.shape) { it.sub = shapeToSub(it.shape); delete it.shape; }
+    it.sub = it.sub.map(sub => {
+      const n = sub.pts.length; if (n < 3) return sub;
+      const out: typeof sub.pts = [];
+      sub.pts.forEach((p, i) => {
+        const sharp = !p.ix && !p.iy && !p.ox && !p.oy;
+        const end = !sub.closed && (i === 0 || i === n - 1);
+        if (!sharp || end) { out.push(p); return; }
+        const a = sub.pts[(i - 1 + n) % n], b = sub.pts[(i + 1) % n];
+        // aim along the incoming / outgoing direction (respecting neighbouring handles)
+        const da = { x: a.x + a.ox - p.x, y: a.y + a.oy - p.y }, db = { x: b.x + b.ix - p.x, y: b.y + b.iy - p.y };
+        const la = Math.hypot(da.x, da.y) || 1, lb = Math.hypot(db.x, db.y) || 1;
+        const r = Math.min(radius, Math.hypot(a.x - p.x, a.y - p.y) / 2, Math.hypot(b.x - p.x, b.y - p.y) / 2);
+        if (r <= 0.01) { out.push(p); return; }
+        const ua = { x: da.x / la, y: da.y / la }, ub = { x: db.x / lb, y: db.y / lb };
+        const K = 0.5523;
+        out.push({ x: p.x + ua.x * r, y: p.y + ua.y * r, ix: 0, iy: 0, ox: -ua.x * r * K, oy: -ua.y * r * K, k: 'corner' });
+        out.push({ x: p.x + ub.x * r, y: p.y + ub.y * r, ix: -ub.x * r * K, iy: -ub.y * r * K, ox: 0, oy: 0, k: 'corner' });
+      });
+      return { closed: sub.closed, pts: out };
+    });
+  }
+  store.commit('Round corners');
 }

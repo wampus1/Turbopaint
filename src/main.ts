@@ -5,6 +5,7 @@ import './tools/direct';
 import './tools/brushes';
 import './tools/shapes';
 import './tools/text';
+import './tools/advanced';
 import './commands';
 import { buildApp } from './ui/app';
 import { fit, renderAssets, renderDoc } from './canvas';

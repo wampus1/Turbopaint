@@ -1,6 +1,7 @@
 import { Doc, Item, Layer, Page, Paint, fontCss, Effect, PatternPaint, CustomPattern } from './model';
 import { itemSub, matStr, subToD, isIdentity, subBounds } from './geom';
 import { buildFilter, syncPatterns, customPatterns, builtinBody } from './effects';
+import { widthOutlineD } from './width';
 import { parseColor } from './color';
 
 export interface RenderOpts { exportMode?: boolean; outline?: boolean; only?: Set<string> | null; hidden?: Set<string>; noSync?: boolean }
@@ -21,6 +22,21 @@ class Ctx {
     if (p.t === 'linear') this.defs.push(`<linearGradient id="${id}" x1="${p.x1}" y1="${p.y1}" x2="${p.x2}" y2="${p.y2}">${stops}</linearGradient>`);
     else this.defs.push(`<radialGradient id="${id}" cx="${p.x1}" cy="${p.y1}" r="${Math.hypot(p.x2 - p.x1, p.y2 - p.y1) || 0.5}" fx="${p.x1}" fy="${p.y1}">${stops}</radialGradient>`);
     return { v: `url(#${id})` };
+  }
+  private symDone = new Set<string>();
+  static symStack = new Set<string>();
+  /** Renders a symbol page once into <defs>; returns false for a symbol that would contain itself. */
+  symbolDef(pg: Page): boolean {
+    if (this.symDone.has(pg.id)) return true;
+    if (Ctx.symStack.has(pg.id)) return false;
+    Ctx.symStack.add(pg.id);
+    try {
+      const inner = new Ctx(this.doc, { ...this.o, noSync: true, only: null, hidden: undefined });
+      const body = inner.page(pg);
+      this.defs.push(...inner.defs, `<g id="sym-${pg.id}">${body}</g>`);
+      this.symDone.add(pg.id);
+    } finally { Ctx.symStack.delete(pg.id); }
+    return true;
   }
   patternDef(p: PatternPaint, id: string): string {
     const r = resolveTile(p.id, p.w);
@@ -67,6 +83,13 @@ class Ctx {
     switch (it.type) {
       case 'path': {
         const d = subToD(itemSub(it));
+        if (it.wp?.length && it.stroke.t !== 'none' && it.sw > 0 && !this.o.outline) {
+          // variable-width stroke: draw the stroke as a filled outline
+          const sp = this.paint(it.stroke, 'gs-' + it.id);
+          const od = widthOutlineD(itemSub(it), it.sw, it.wp, it.cap);
+          const fillEl = it.fill.t !== 'none' ? `<path d="${d}"${this.fillAttrs(it)}${it.rule === 'evenodd' ? ' fill-rule="evenodd"' : ''}/>` : '';
+          return `<g${idA}${tr}${this.common(it)}>${fillEl}<path d="${od}" fill="${sp.v}" fill-rule="evenodd"${sp.op !== undefined && sp.op < 1 ? ` fill-opacity="${sp.op.toFixed(3)}"` : ''}/></g>`;
+        }
         return `<path${idA}${tr} d="${d}"${this.fillAttrs(it)}${it.rule === 'evenodd' ? ' fill-rule="evenodd"' : ''}${this.strokeAttrs(it, it)}${this.common(it)}/>`;
       }
       case 'text': {
@@ -84,6 +107,11 @@ class Ctx {
       }
       case 'group':
         return `<g${idA}${tr}${this.common(it)}>${this.list(it.children)}</g>`;
+      case 'symbol': {
+        const pg = this.doc.pages.find(p => p.id === it.page);
+        if (!pg || !this.symbolDef(pg)) return this.o.outline ? '' : `<rect${idA}${tr} width="40" height="40" fill="none" stroke="#ff4c4c" stroke-dasharray="4 3"/>`;
+        return `<use${idA}${tr} href="#sym-${pg.id}"${this.common(it)}/>`;
+      }
     }
   }
   /** Renders a list, wrapping runs of clip=true items in an alpha mask of the base below. */
@@ -130,6 +158,7 @@ class Ctx {
     if (this.o.outline || !it || (it.type !== 'path' && it.type !== 'text') || it.stroke.t === 'none' || !it.sw) return '';
     const tr = isIdentity(it.m) ? '' : ` transform="${matStr(it.m)}"`;
     const op = it.opacity < 1 ? ` opacity="${it.opacity}"` : '';
+    if (it.type === 'path' && it.wp?.length) { const sp = this.paint(it.stroke, 'gso-' + it.id); return `<path${tr} d="${widthOutlineD(itemSub(it), it.sw, it.wp, it.cap)}" fill="${sp.v}" fill-rule="evenodd"${op} pointer-events="none"/>`; }
     if (it.type === 'path') return `<path${tr} d="${subToD(itemSub(it))}" fill="none"${this.strokeAttrs({ ...it, id: it.id + 'o' }, it)}${op} pointer-events="none"/>`;
     return '';
   }

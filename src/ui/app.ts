@@ -14,12 +14,14 @@ import { FONTS } from '../model';
 import * as ops from '../ops';
 import * as io from '../io';
 import { finishText } from '../tools/text';
+import { symbolPages, insertSymbol, symbolUses } from './symbols';
+import { mountRulers } from '../guides';
 import { editPattern as editPat, patternReturnPage, backFromPattern, currentPattern } from './patterns';
 import { setNodeType, deleteSelectedNodes } from '../tools/direct';
 
 // Tool palette order mirrors the Scratch / TurboWarp paint editor, followed by the extra tools.
 // Even-sized groups so the two-column grid never leaves a lone tool in a row.
-const TOOL_ORDER = ['select', 'direct', 'brush', 'pencil', 'eraser', 'fill', 'text', 'line', 'pen', 'eyedropper', 'rect', 'ellipse', 'polygon', 'star', 'shade', 'spray', 'patternBrush', 'gradient', 'blend', 'smooth', 'knife', 'zoom'];
+const TOOL_ORDER = ['select', 'direct', 'brush', 'pencil', 'eraser', 'fill', 'text', 'line', 'pen', 'eyedropper', 'rect', 'ellipse', 'polygon', 'star', 'shapeBuilder', 'width', 'shade', 'spray', 'patternBrush', 'gradient', 'blend', 'smooth', 'knife', 'zoom'];
 const TOOL_SEP_BEFORE = new Set(['rect', 'shade']);
 
 export function buildApp(root: HTMLElement) {
@@ -32,13 +34,15 @@ export function buildApp(root: HTMLElement) {
   // ---------------- menu bar ----------------
   const menus: Record<string, () => MenuItem[]> = {
     File: () => [c('file.new'), c('file.open'), c('file.save'), sep(), c('file.import'), sep(), c('file.export'),
-      { label: 'Quick export PNG', sub: [c('file.export1k'), c('file.export2k'), c('file.export3k'), c('file.export4k')] }, c('file.exportSvg'), c('file.copyPng'), sep(), c('page.size'), c('page.new'), c('page.duplicate'), c('page.delete')],
+      { label: 'Quick export PNG', sub: [c('file.export1k'), c('file.export2k'), c('file.export3k'), c('file.export4k')] }, c('file.exportSvg'), c('file.copyPng'), sep(), { label: 'Scratch / TurboWarp', sub: [c('file.exportSprite3'), c('file.exportSprite3Png'), c('file.importSprite3'), sep(), c('file.spriteSheet')] }, sep(), c('page.size'), c('page.new'), c('page.duplicate'), c('page.delete')],
     Edit: () => [c('edit.undo'), c('edit.redo'), sep(), c('edit.cut'), c('edit.copy'), c('edit.paste'), c('edit.pasteInPlace'), c('edit.duplicate'), c('edit.delete'), sep(), c('edit.selectAll'), c('edit.deselect'), c('edit.invert'), c('edit.sameFill'), c('edit.sameStroke'), sep(), c('fx.copy'), c('fx.paste'), sep(), c('app.prefs')],
     Object: () => [c('obj.group'), c('obj.ungroup'), sep(), { label: 'Arrange', sub: [c('obj.front'), c('obj.forward'), c('obj.backward'), c('obj.back')] },
       { label: 'Align', sub: ['left', 'hcenter', 'right', 'top', 'vcenter', 'bottom'].map(k => c('align.' + k)).concat([sep(), c('align.distH'), c('align.distV'), c('align.center')]) },
       { label: 'Transform', sub: [c('obj.flipH'), c('obj.flipV'), c('obj.rotCW'), c('obj.rotCCW'), c('obj.bake')] },
       sep(), c('obj.repeat'), c('obj.radial'), sep(), c('obj.clip'), c('obj.clipGroup'), sep(), c('obj.lock'), c('obj.unlockAll'), c('obj.hide'), c('obj.showAll'), sep(), c('obj.rasterize'),
-      { label: 'Layer', sub: [c('layer.new'), c('layer.duplicate'), c('layer.mergeDown'), c('layer.delete')] }],
+      { label: 'Layer', sub: [c('layer.new'), c('layer.duplicate'), c('layer.mergeDown'), c('layer.delete')] },
+      sep(), { label: 'Symbols', sub: [c('symbol.make'), c('symbol.edit'), c('symbol.detach'), sep(), ...(symbolPages().length ? symbolPages().map(pg => ({ label: 'Insert “' + pg.name + '”', run: () => insertSymbol(pg.id) })) : [{ label: 'No symbols yet', disabled: true }])] },
+      c('obj.warp'), c('obj.trace')],
     Path: () => [c('path.unite'), c('path.subtract'), c('path.intersect'), c('path.exclude'), c('path.divide'), sep(), c('path.compound'), c('path.break'), sep(), c('path.outline'), c('path.offset'), c('path.convert'), sep(), c('path.simplify'), c('path.smooth'), c('path.flatten'), c('path.roughen'), c('path.zigzag'), sep(), c('path.reverse'), c('path.close'), c('path.corner'), c('path.smoothPts')],
     Shading: () => [c('shade.auto'), c('shade.gradient'), c('shade.cast'), c('shade.blend'), sep(), { label: 'Spray / Stipple tool', key: 'J', run: () => store.setTool('spray') }, { label: 'Blend tool', key: 'W', run: () => store.setTool('blend') }, sep(), c('shade.darker'), c('shade.lighter'), sep(), { label: 'Shade Brush tool', key: 'U', run: () => store.setTool('shade') }, { label: 'Draw inside selection', checked: store.opts.brushInside, run: () => run('shade.inside') }, sep(),
       ...(['innerShadow', 'bevel', 'dropShadow', 'longShadow', 'innerGlow'] as const).map(t => c('fx.' + t))],
@@ -48,7 +52,7 @@ export function buildApp(root: HTMLElement) {
     Effects: () => [...['Shading', 'Light', 'Texture', 'Stylize', 'Color', 'Blur & Distort'].map(g => ({ label: g, sub: EFFECTS.filter(e => e.group === g).map(e => c('fx.' + e.type, e.label)) })), sep(), c('fx.clear'), c('fx.copy'), c('fx.paste')],
     View: () => [c('view.zoomIn'), c('view.zoomOut'), c('view.fit'), c('view.actual'), c('view.selection'), sep(),
       { ...c('view.grid'), checked: store.prefs.showGrid }, { ...c('view.snapGrid'), checked: store.prefs.snapGrid }, { ...c('view.snapObj'), checked: store.prefs.snapObjects }, { ...c('view.snapPixel'), checked: store.prefs.snapPixel }, sep(),
-      { ...c('view.outline'), checked: store.prefs.outlineView }, { ...c('view.dim'), checked: store.prefs.dimOutside }, { ...c('view.panels'), checked: !store.prefs.dockCollapsed }, { ...c('pref.returnToSelect'), checked: store.prefs.returnToSelect }, { label: 'Navigator when zoomed in', checked: store.prefs.navigator, run: () => { store.prefs.navigator = !store.prefs.navigator; store.savePrefs(); store.emit('prefs'); } }, { label: 'Pixel grid at high zoom', checked: store.prefs.pixelGrid, run: () => { store.prefs.pixelGrid = !store.prefs.pixelGrid; store.savePrefs(); requestOverlay(); } }, sep(),
+      { ...c('view.outline'), checked: store.prefs.outlineView }, { ...c('view.dim'), checked: store.prefs.dimOutside }, { ...c('view.panels'), checked: !store.prefs.dockCollapsed }, { ...c('pref.returnToSelect'), checked: store.prefs.returnToSelect }, { ...c('view.rulers'), checked: store.prefs.rulers }, { ...c('anim.onion'), checked: store.prefs.onion }, c('anim.play'), { label: 'Lock guides', checked: store.prefs.guidesLocked, run: () => { store.prefs.guidesLocked = !store.prefs.guidesLocked; store.savePrefs(); } }, c('view.clearGuides'), { label: 'Navigator when zoomed in', checked: store.prefs.navigator, run: () => { store.prefs.navigator = !store.prefs.navigator; store.savePrefs(); store.emit('prefs'); } }, { label: 'Pixel grid at high zoom', checked: store.prefs.pixelGrid, run: () => { store.prefs.pixelGrid = !store.prefs.pixelGrid; store.savePrefs(); requestOverlay(); } }, sep(),
       { label: 'Theme', sub: [{ label: 'Dark', checked: store.prefs.theme === 'dark', run: () => setTheme('dark') }, { label: 'Light', checked: store.prefs.theme === 'light', run: () => setTheme('light') }] },
       { label: 'Accent', sub: (['red', 'purple', 'blue', 'green'] as const).map(a => ({ label: a[0].toUpperCase() + a.slice(1), checked: store.prefs.accent === a, run: () => { store.prefs.accent = a; store.savePrefs(); applyTheme(); } })) }],
     Help: () => [c('help.shortcuts'), c('help.palette'), sep(), { label: 'About TurboPaint', run: about }],
@@ -156,12 +160,20 @@ export function buildApp(root: HTMLElement) {
     toggle(I.outline, 'Outline view', 'outlineView', 'view.outline'),
     zoomLbl);
   const canvasWrap = h('div', { class: 'canvas-wrap' }, stage, zoomCtl);
+  mountRulers(canvasWrap);
   // ---------- pattern page bar ----------
   const patBar = h('div', { class: 'pattern-bar' });
   canvasWrap.append(patBar);
   const renderPatBar = () => {
     const p = store.page;
-    patBar.classList.toggle('on', !!p.pattern);
+    patBar.classList.toggle('on', !!p.pattern || !!p.symbol);
+    if (p.symbol && !p.pattern) {
+      const back = patternReturnPage();
+      patBar.innerHTML = '';
+      patBar.append(h('span', { class: 'pb-title', html: I.symbol + '<span>Symbol</span>' }), h('span', { class: 'mhint' }, `${symbolUses(p.id)} instance(s) update as you edit`), h('span', { class: 'grow' }),
+        back ? h('button', { class: 'mini-btn add', onclick: () => backFromPattern() }, `← Back to ${back.name}`) : '');
+      return;
+    }
     if (!p.pattern) { patBar.innerHTML = ''; return; }
     const back = patternReturnPage();
     patBar.innerHTML = '';
@@ -239,6 +251,9 @@ export function buildApp(root: HTMLElement) {
   // ---------------- pages (costume list) ----------------
   const pagesList = h('div', { class: 'pages-list' });
   const pages = h('aside', { class: 'pages' }, pagesList,
+    h('div', { class: 'pages-tools' },
+      (() => { const b = h('button', { class: 'pt-btn', 'data-tip': 'Onion skin: see the neighbouring costumes', 'data-key': shortcutFor('anim.onion'), html: I.onion, onclick: () => run('anim.onion') }); store.on(w => { if (w === 'prefs') b.classList.toggle('on', store.prefs.onion); }); b.classList.toggle('on', store.prefs.onion); return b; })(),
+      h('button', { class: 'pt-btn', 'data-tip': 'Play costumes as an animation', 'data-key': shortcutFor('anim.play'), html: I.play, onclick: () => run('anim.play') })),
     h('button', { class: 'add-page', 'data-tip': 'New page', html: I.plus, onclick: () => run('page.new') }));
   let pagesTimer = 0;
   const thumbCache = new Map<string, { key: string; url: string }>();
@@ -258,6 +273,7 @@ export function buildApp(root: HTMLElement) {
         h('div', { class: 'page-img' }, h('img', { src: cached.url, alt: '' })),
         h('div', { class: 'page-name' }, p.name),
         h('div', { class: 'page-size' }, `${p.w}×${p.h}`),
+        p.symbol ? h('span', { class: 'page-pat', 'data-tip': 'Symbol: instances update live', html: I.symbol }) : null,
         p.pattern ? h('span', { class: 'page-pat', 'data-tip': 'Pattern tile: used live wherever this pattern appears', html: I.patterns }) : null,
         store.doc.pages.length > 1 && i === store.pageIdx ? h('button', { class: 'page-del', 'data-tip': 'Delete page', html: I.close, onclick: (e: MouseEvent) => { e.stopPropagation(); run('page.delete'); } }) : null);
       tile.addEventListener('contextmenu', e => { e.preventDefault(); store.setPage(i); menu({ x: e.clientX, y: e.clientY }, [c('page.duplicate'), c('page.size'), sep(), p.pattern ? c('pattern.stopPage') : c('pattern.fromPage'), c('pattern.newPage'), sep(), c('page.delete')]); });
@@ -338,8 +354,8 @@ export function buildApp(root: HTMLElement) {
     ];
     let kids: (HTMLElement | null)[] = [];
     switch (t) {
-      case 'select': kids = editBtns(); break;
-      case 'direct': kids = [...editBtns(), h('div', { class: 'edivider' }),
+      case 'select': kids = [...editBtns(), h('div', { class: 'edivider' }), h('div', { class: 'mgroup', 'data-tip': 'Alt+drag on empty canvas always lassoes' }, checkbox(o.lassoSelect, 'Lasso select', v => set('lassoSelect', v)))]; break;
+      case 'direct': kids = [...editBtns(), h('div', { class: 'edivider' }), h('div', { class: 'mgroup' }, checkbox(o.lassoSelect, 'Lasso', v => set('lassoSelect', v))),
         h('button', { class: 'lbtn', html: '<svg class="ic" viewBox="0 0 20 20"><rect x="6" y="6" width="8" height="8" fill="currentColor"/><path d="M2 14 10 6l8 8" fill="none" stroke="currentColor" stroke-width="1.5"/></svg><span>Corner</span>', onclick: () => setNodeType('corner') }),
         h('button', { class: 'lbtn', html: '<svg class="ic" viewBox="0 0 20 20"><circle cx="10" cy="10" r="4" fill="currentColor"/><path d="M2 14c3-6 13-6 16 0" fill="none" stroke="currentColor" stroke-width="1.5"/></svg><span>Smooth</span>', onclick: () => setNodeType('smooth') }),
         h('button', { class: 'lbtn', html: I.trash + '<span>Delete point</span>', onclick: () => deleteSelectedNodes() })]; break;
@@ -348,6 +364,11 @@ export function buildApp(root: HTMLElement) {
         h('div', { class: 'mgroup' }, lbl('Taper'), slider(o.brushTaper, 0, 1, 0.05, v => set('brushTaper', v), 'short')),
         h('div', { class: 'mgroup' }, checkbox(o.brushPressure, 'Pressure', v => set('brushPressure', v))),
         precision(),
+        optPop('Nib', [o.brushNib === 'flat' && `Calligraphy ${o.nibAngle}°`], () => [
+          segmented(o.brushNib, [{ v: 'round', l: 'Round' }, { v: 'flat', l: 'Calligraphy' }], v => set('brushNib', v)),
+          h('div', { class: 'row' }, lbl('Angle'), slider(o.nibAngle, 0, 180, 1, v => set('nibAngle', v))),
+          h('div', { class: 'row' }, lbl('Thinnest'), slider(o.nibThin, 0.02, 1, 0.01, v => set('nibThin', v))),
+          h('div', { class: 'hint' }, 'A flat nib makes strokes thick or thin depending on direction, like a calligraphy pen.')]),
         optPop('Options', [o.brushInside && 'Inside', !o.brushMerge && 'No merge'], () => [
           checkbox(o.brushMerge, 'Merge with touching shapes of the same colour', v => set('brushMerge', v)),
           checkbox(o.brushInside, 'Draw inside the selected shape only', v => set('brushInside', v))]),
@@ -472,9 +493,9 @@ export function buildApp(root: HTMLElement) {
   syncTool(); syncZoom(); refreshRow1(); renderProps(); renderLayers(); renderPages();
   return { toast };
 }
-const applyFill = (p: any) => (i: any) => { if (i.type === 'group') i.children.forEach(applyFill(p)); else if (i.type !== 'image') i.fill = JSON.parse(JSON.stringify(p)); };
-const applyStroke = (p: any) => (i: any) => { if (i.type === 'group') i.children.forEach(applyStroke(p)); else if (i.type !== 'image') { i.stroke = JSON.parse(JSON.stringify(p)); if (p.t !== 'none' && !i.sw) i.sw = store.strokeWidth || 2; } };
-const setSw = (v: number) => (i: any) => { if (i.type === 'group') i.children.forEach(setSw(v)); else if (i.type !== 'image') { i.sw = v; if (v > 0 && i.stroke.t === 'none') i.stroke = JSON.parse(JSON.stringify(store.stroke.t === 'none' ? { t: 'solid', c: '#000000ff' } : store.stroke)); } };
+const applyFill = (p: any) => (i: any) => { if (i.type === 'group') i.children.forEach(applyFill(p)); else if (i.type !== 'image' && i.type !== 'symbol') i.fill = JSON.parse(JSON.stringify(p)); };
+const applyStroke = (p: any) => (i: any) => { if (i.type === 'group') i.children.forEach(applyStroke(p)); else if (i.type !== 'image' && i.type !== 'symbol') { i.stroke = JSON.parse(JSON.stringify(p)); if (p.t !== 'none' && !i.sw) i.sw = store.strokeWidth || 2; } };
+const setSw = (v: number) => (i: any) => { if (i.type === 'group') i.children.forEach(setSw(v)); else if (i.type !== 'image' && i.type !== 'symbol') { i.sw = v; if (v > 0 && i.stroke.t === 'none') i.stroke = JSON.parse(JSON.stringify(store.stroke.t === 'none' ? { t: 'solid', c: '#000000ff' } : store.stroke)); } };
 function hashish(p: any) { const s = JSON.stringify(p.layers); let h2 = 0; for (let i = 0; i < s.length; i += 7) h2 = (h2 * 31 + s.charCodeAt(i)) | 0; return h2; }
 void applyPaintsToSelection; void isPressed; void renderDoc; void popover;
 

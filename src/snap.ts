@@ -10,6 +10,7 @@ function candidates(exclude: Set<string>): Cands {
   if (cache && cache.key === key) return cache.c;
   const p = store.page;
   const xs = [0, p.w / 2, p.w], ys = [0, p.h / 2, p.h];
+  (p.guides || []).forEach(g => (g.o === 'v' ? xs : ys).push(g.v));
   if (store.prefs.snapObjects) {
     for (const { item } of store.allItemsFlat()) {
       if (exclude.has(item.id) || !item.visible) continue;

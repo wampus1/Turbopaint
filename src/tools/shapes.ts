@@ -214,7 +214,7 @@ let closing = false;
 let fillHover: string | null = null;
 function applyPaint(it: Item, which: 'fill' | 'stroke', p: Paint) {
   if (it.type === 'group') { it.children.forEach(c => applyPaint(c, which, p)); return; }
-  if (it.type === 'image') return;
+  if (it.type === 'image' || it.type === 'symbol') return;
   if (which === 'stroke' && !it.sw) it.sw = store.strokeWidth || 2;
   (it as PathItem)[which] = JSON.parse(JSON.stringify(p));
 }

@@ -12,10 +12,15 @@ stage.innerHTML = `
   <defs>
     <pattern id="checker" width="16" height="16" patternUnits="userSpaceOnUse"><rect width="16" height="16" fill="#fff"/><rect width="8" height="8" fill="#e6e6e6"/><rect x="8" y="8" width="8" height="8" fill="#e6e6e6"/></pattern>
   </defs>
+  <defs>
+    <filter id="onion-prev" color-interpolation-filters="sRGB"><feColorMatrix type="matrix" values="0 0 0 0 1  0 0 0 0 0.3  0 0 0 0 0.3  0 0 0 1 0"/></filter>
+    <filter id="onion-next" color-interpolation-filters="sRGB"><feColorMatrix type="matrix" values="0 0 0 0 0.2  0 0 0 0 0.75  0 0 0 0 0.4  0 0 0 1 0"/></filter>
+  </defs>
   <defs id="art-defs"></defs>
   <g id="viewport">
     <rect id="artboard-shadow" fill="none"/>
     <rect id="artboard-bg"/>
+    <g id="onion" pointer-events="none"></g>
     <g id="content"></g>
     <path id="outside-dim" fill-rule="evenodd" pointer-events="none"/>
     <g id="tile-ghosts" pointer-events="none" opacity="0.55"></g>
@@ -51,6 +56,7 @@ export function renderDoc() {
   br.setAttribute('width', String(p.w)); br.setAttribute('height', String(p.h));
   const dim = $<SVGPathElement>('#outside-dim');
   dim.setAttribute('d', store.prefs.dimOutside ? `M-100000 -100000H100000V100000H-100000Z M0 0V${p.h}H${p.w}V0Z` : '');
+  $<SVGGElement>('#onion').innerHTML = onionProvider ? onionProvider() : '';
   renderGrid();
   renderGhosts();
   requestOverlay();
@@ -197,6 +203,7 @@ stage.addEventListener('pointerdown', e => {
     return;
   }
   if (e.button === 2) return; // context menu handled separately
+  if (preDown.some(f => f(ev))) { cursorUpdate(); return; }
   pressed = { tool: activeToolId() };
   tools[pressed.tool]?.down?.(ev);
   requestOverlay();
@@ -239,6 +246,10 @@ stage.addEventListener('wheel', e => {
 }, { passive: false });
 
 export const posListeners: ((e: PEvt) => void)[] = [];
+let onionProvider: (() => string) | null = null;
+export function setOnionProvider(fn: () => string) { onionProvider = fn; }
+/** Handlers that may claim a pointerdown before the active tool (e.g. dragging a guide). */
+export const preDown: ((e: PEvt) => boolean)[] = [];
 export const isPressed = () => !!pressed;
 
 window.addEventListener('keydown', e => {
