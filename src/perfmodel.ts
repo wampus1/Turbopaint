@@ -145,7 +145,7 @@ export function noteRepaint(calibrate = true) {
   if (store.prefs.perfMode === 'quality' || pendingMeasure) return;
   if (!calibrate) {
     pendingMeasure = true;
-    requestAnimationFrame(t1 => requestAnimationFrame(t2 => { pendingMeasure = false; if (t2 - t1 > 45 && t2 - t1 < 2000) stallUntil = performance.now() + 20000; }));
+    requestAnimationFrame(t1 => requestAnimationFrame(t2 => { pendingMeasure = false; if (t2 - t1 > 30 && t2 - t1 < 2000) stallUntil = performance.now() + 20000; }));
     return;
   }
   if (store.prefs.perfMode !== 'dynamic') return;
@@ -154,7 +154,7 @@ export function noteRepaint(calibrate = true) {
   // the repaint lands in the next frame: its cost shows up as that frame running past one vsync
   requestAnimationFrame(t1 => requestAnimationFrame(t2 => {
     pendingMeasure = false;
-    if (t2 - t1 > 45 && t2 - t1 < 2000) stallUntil = performance.now() + 20000;
+    if (t2 - t1 > 30 && t2 - t1 < 2000) stallUntil = performance.now() + 20000;
     const measured = Math.max(0, t2 - t1 - 16.7);
     if (t2 - t1 > 2000) return;
     if (predicted < 3 && measured < 3) return; // both tiny: nothing to learn

@@ -95,10 +95,16 @@ interface Cell { els: Element[]; d: number; on: boolean }
 let queue: Cell[] = [];
 let running = false;
 /*
- * The model's cost estimates can be off for this machine: the refinement watches its own frames and scales
- * its budget (late frames: do less per frame; smooth frames: a bit more).
+ * Frame-rate controller. Refinement must never pull the frame rate under 45 fps (22 ms per frame), so it
+ * is steered by the frame intervals it actually sees, not just by cost estimates:
+ *   - each frame earns "credit" (the model's per-frame budget times a gain); work is only done while
+ *     there's credit for it, so one heavy object waits a few frames and is then drawn alone, instead of
+ *     something being forced into every frame;
+ *   - a frame later than 22 ms halves the gain and pauses for a frame (the browser is still drawing what was
+ *     just switched on, on its raster threads); a frame near 60 fps raises the gain again.
  */
-let gain = 1, lastStep = 0;
+const TARGET = 1000 / 45, SMOOTH = 18.5;
+let gain = 1, credit = 0, lastStep = 0, cool = 0;
 function buildQueue() {
   const scr = screenRect(), cx = scr.x + scr.w / 2, cy = scr.y + scr.h / 2;
   const size = 384 / store.view.zoom; // ≈ a couple of browser tiles
@@ -114,36 +120,44 @@ function buildQueue() {
   }
   queue = [...cells.values()].sort((a, b) => (a.on === b.on ? a.d - b.d : a.on ? -1 : 1));
 }
-function start() { buildQueue(); if (!running && queue.length) { running = true; requestAnimationFrame(step); } }
+export const revealController = () => ({ gain: +gain.toFixed(3), credit: +credit.toFixed(2), queued: queue.reduce((a, c) => a + c.els.length, 0) });
+function start() { buildQueue(); if (!running && queue.length) { running = true; lastStep = 0; requestAnimationFrame(step); } }
 function step() {
-  if (!queue.length) { running = false; return; }
-  // while panning, effects come back only once the pan pauses (drawing them now is what we're avoiding)
-  if (panLo && currentAction() === 'pan') { lastStep = 0; requestAnimationFrame(step); return; }
+  if (!queue.length) { running = false; lastStep = 0; credit = 0; return; }
+  // while panning, effects come back only once the pan pauses (drawing them now is what we're avoiding);
+  // while zooming, anything drawn now would be thrown away when the zoom settles at its new scale
+  const act = currentAction();
+  if ((panLo && act === 'pan') || act === 'zoom') { lastStep = 0; requestAnimationFrame(step); return; }
   const now = performance.now();
-  if (lastStep && now - lastStep < 500) { const dt = now - lastStep; if (dt > 25) gain = Math.max(0.1, gain * 0.6); else if (dt < 18.5) gain = Math.min(3, gain * 1.08); }
+  const dt = lastStep ? now - lastStep : 16.7;
   lastStep = now;
-  const scr = screenRect();
+  if (dt < 500) {
+    if (dt > TARGET) { gain = Math.max(0.03, gain * 0.5); cool = dt > 40 ? 2 : 1; credit = 0; }
+    else if (dt < SMOOTH) gain = Math.min(4, gain * 1.12 + 0.01);
+  }
+  if (cool > 0) { cool--; requestAnimationFrame(step); return; }
+  // a gesture in progress gets the frame first
   const budget = revealBudget() * gain;
-  let spent = 0, n = 0;
+  const scr = screenRect();
+  credit = credit + budget;
+  let spent = 0;
   while (queue.length) {
     const c = queue[0];
     const live = c.els.filter(el => lo.has(el) && el.isConnected);
     if (!live.length) { queue.shift(); continue; }
-    const costs = live.map(el => fxCost(el, c.on ? scr : null));
-    const total = costs.reduce((a, b) => a + b, 0);
-    if (n > 0 && spent + total > budget) break;
-    if (total > budget * 2 && live.length > 1) {
-      // a very heavy cell: part of it now, the rest next frame
-      let s = 0, k = 0;
-      while (k < live.length && (k === 0 || s + costs[k] <= budget - spent)) { s += costs[k]; setLo(live[k], false); k++; }
-      spent += s; n++;
-      break;
-    }
+    c.els = live;
+    // as much of this cell as the credit allows (a whole cell at once draws each tile once)
+    let k = 0;
+    while (k < live.length) { const cost = fxCost(live[k], c.on ? scr : null); if (cost > credit - spent) break; spent += cost; setLo(live[k], false); k++; }
+    if (k < live.length) { c.els = live.slice(k); break; }
     queue.shift();
-    live.forEach(el => setLo(el, false));
-    spent += total; n++;
   }
-  if (queue.length) requestAnimationFrame(step); else { running = false; lastStep = 0; }
+  credit -= spent;
+  // never bank more than a couple of frames' worth, plus enough for the next object (so it can't starve)
+  const next = queue[0]?.els.find(el => lo.has(el));
+  const need = next ? fxCost(next, queue[0].on ? scr : null) : 0;
+  credit = Math.min(credit, Math.max(budget * 2, need));
+  requestAnimationFrame(step);
 }
 
 /**
@@ -170,7 +184,7 @@ export function planReveal(repainted: Set<Element>): boolean {
     }
   }
   // what's on screen gets its full look now if it fits in this frame; otherwise the costliest effects wait
-  const budget = Math.max(revealBudget() * 1.5, 6);
+  const budget = Math.max(revealBudget() * 1.5, 6) * commitGain;
   let total = vis.reduce((a, u) => a + (lo.has(u.el) ? u.full - u.fx : u.full), 0);
   vis.sort((a, b) => b.fx - a.fx);
   for (const u of vis) {
@@ -178,7 +192,23 @@ export function planReveal(repainted: Set<Element>): boolean {
     else if (lo.has(u.el) && total + u.fx <= budget) { setLo(u.el, false); total += u.fx; }
   }
   if (lo.size && !panLo) start();
+  measureCommit();
   return lo.size > 0;
+}
+/*
+ * The frame showing a redrawn view is measured too: if it still came in late, the next redraw draws less
+ * in full straight away (more effects wait), and if it was smooth, a bit more.
+ */
+let commitGain = 1, measuring = false;
+function measureCommit() {
+  if (measuring) return;
+  measuring = true;
+  requestAnimationFrame(t1 => requestAnimationFrame(t2 => {
+    measuring = false;
+    const dt = t2 - t1; if (dt > 2000) return;
+    if (dt > TARGET) commitGain = Math.max(0.05, commitGain * Math.max(0.3, TARGET / dt));
+    else if (dt < SMOOTH) commitGain = Math.min(3, commitGain * 1.15);
+  }));
 }
 
 /*
@@ -202,4 +232,4 @@ export function panEnded() { if (!panLo) return; panLo = false; if (lo.size) sta
 
 // selecting something shows it in full straight away (handles and bounds need its real look)
 store.on(w => { if (w === 'selection' && lo.size) store.selection.forEach(revealId); });
-(window as any).tpReveal = () => ({ lo: lo.size, cells: queue.length });
+(window as any).tpReveal = () => ({ lo: lo.size, cells: queue.length, ...revealController(), commitGain });
