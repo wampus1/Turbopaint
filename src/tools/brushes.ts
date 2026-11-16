@@ -8,7 +8,7 @@ import { paper, fromPaper, toPaper, itemSub, mul, inv, Pt, subBounds, rectsInter
 import type { Mat } from '../model';
 import { PathItem, Item, newPath, solid, NONE, uid, newGroup, SubPath, cloneItem } from '../model';
 import { shade, normHex } from '../color';
-import { basePaintColor, addShadePiece, styleEffects, unifiedLight, unifiedShadow, ShadeStyle, clipRun } from '../ops';
+import { basePaintColor, addShadePiece, styleEffects, unifiedLight, unifiedShadow, ShadeStyle, clipRun, fuseGeoms, mergedStyle } from '../ops';
 import { newEffect } from '../effects';
 import { currentPattern } from '../ui/patterns';
 import { PaperOffset } from 'paperjs-offset';
@@ -266,17 +266,33 @@ export const brushTool: Tool = {
       const gb = g.bounds;
       const gr = { x: gb.x, y: gb.y, w: gb.width, h: gb.height };
       const key = normHex(fillPaint.c);
+      // every touching shape of the same colour joins the stroke (outlined and effect shapes too)
+      const hits: { it: PathItem; wg: paper.PathItem }[] = [];
       for (let i = cont.length - 1; i >= 0; i--) {
         const it = cont[i];
-        if (it.type !== 'path' || it.locked || !it.visible || it.fill.t !== 'solid' || normHex(it.fill.c) !== key || it.stroke.t !== 'none' || it.fx.length || it.opacity < 1 || it.clip) continue;
+        if (it.type !== 'path' || it.locked || !it.visible || it.fill.t !== 'solid' || normHex(it.fill.c) !== key || it.clip) continue;
         const b = subBounds(itemSub(it), store.worldMatrix(it.id)); if (!b || !rectsIntersect(b, gr)) continue;
         const wg = worldGeom(it);
         if (!wg.intersects(g) && !wg.contains(g.interiorPoint) && !g.contains(wg.interiorPoint)) continue;
-        const merged = wg.unite(g);
-        setFromWorld(it, merged);
-        // move merged item to the top so the new stroke stays visible
-        cont.splice(i, 1); cont.push(it);
-        store.select([it.id]);
+        hits.push({ it, wg });
+      }
+      if (hits.length) {
+        const keep = hits[0].it; // the topmost one carries the result
+        const style = mergedStyle(hits.map(h => h.it), keep);
+        setFromWorld(keep, fuseGeoms([...hits.map(h => h.wg), g]));
+        keep.stroke = style.stroke; keep.sw = style.sw; keep.join = style.join; keep.cap = style.cap; keep.fx = style.fx;
+        // shading of the shapes that were absorbed moves onto the merged shape
+        const moved: Item[] = [];
+        for (const h of hits.slice(1)) {
+          const f = store.find(h.it.id); if (!f) continue;
+          const run = f.parent.splice(f.index, 1 + clipRun(f.parent, f.index).length).slice(1);
+          moved.push(...run);
+        }
+        // bring the merged shape and its shading to the top so the new stroke stays visible
+        const f = store.find(keep.id)!;
+        const block = f.parent.splice(f.index, 1 + clipRun(f.parent, f.index).length);
+        cont.push(...block, ...moved);
+        store.select([keep.id]);
         store.commit('Brush');
         return;
       }

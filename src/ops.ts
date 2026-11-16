@@ -329,8 +329,9 @@ export function booleanOp(op: BoolOp) {
   } else {
     let g = geoms[0];
     if (op === 'subtract') { for (let i = 1; i < geoms.length; i++) g = g.subtract(geoms[i]); }
+    else if (op === 'unite') g = fuseGeoms(geoms);
     else for (let i = 1; i < geoms.length; i++) g = (g as any)[op](geoms[i]);
-    results = [{ g, style: op === 'intersect' || op === 'exclude' ? fs[fs.length - 1].item : fs[0].item }];
+    results = [{ g, style: op === 'unite' ? mergedStyle(fs.map(f => f.item), fs[0].item) : op === 'intersect' || op === 'exclude' ? fs[fs.length - 1].item : fs[0].item }];
   }
   const baseAt = parent.indexOf(fs[0].item);
   fs.forEach(f => store.remove(f.item.id));
@@ -918,4 +919,54 @@ export function reblend(groupId: string, steps: number): string | null {
   const id = made?.[0] || null;
   if (id) { store.selection = [id]; store.emit('selection'); }
   return id;
+}
+
+// ---------- merging connected objects ----------
+const absArea = (g: paper.PathItem | null) => Math.abs((g as any)?.area || 0);
+const childCount = (g: paper.PathItem) => (g instanceof paper.CompoundPath ? g.children.length : 1);
+/**
+ * Unites shapes into one, fusing pieces that touch or nearly touch (gaps up to `tol`) and removing hairline
+ * slivers along shared edges, so the result has one continuous outline instead of seams.
+ * Geometry is only reshaped where that actually fuses something.
+ */
+export function fuseGeoms(gs: paper.PathItem[], tol = Math.max(0.02, 0.6 / store.view.zoom)): paper.PathItem {
+  let u = gs[0];
+  for (let i = 1; i < gs.length; i++) u = u.unite(gs[i]);
+  const a0 = absArea(u);
+  const n0 = childCount(u);
+  if (n0 > 1 && a0 > 0) {
+    try {
+      // morphological closing: grow by tol, shrink back by tol (convex corners stay sharp)
+      const grown = PaperOffset.offset(u as any, tol, { join: 'round', insert: false } as any) as any as paper.PathItem;
+      const back = PaperOffset.offset(grown as any, -tol, { join: 'round', insert: false } as any) as any as paper.PathItem;
+      const a1 = absArea(back);
+      // accept only if it fused pieces or closed slivers, and only added the thin bits in between
+      if (back && childCount(back) < n0 && a1 >= a0 * 0.995 && a1 <= a0 * 1.08 + tol * tol * 50) {
+        u = back.unite(u); // keep the exact original edges everywhere they weren't changed
+      }
+    } catch { /* keep the plain union */ }
+  }
+  // drop leftover specks and pinholes
+  if (u instanceof paper.CompoundPath) {
+    const min = tol * tol * 6;
+    (u.children.slice() as paper.Path[]).forEach(c => { if (Math.abs(c.area) < min) c.remove(); });
+  }
+  return u;
+}
+/**
+ * Style for an object made by merging several: the preferred (or largest) one's look, plus an outline
+ * and any effects the others had, so the merged object reads as one.
+ */
+export function mergedStyle(items: PathItem[], prefer?: PathItem): PathItem {
+  const area = (it: PathItem) => absArea(toPaper(itemSub(it), store.worldMatrix(it.id), it.rule));
+  const byArea = items.map(it => ({ it, a: area(it) })).sort((x, y) => y.a - x.a).map(x => x.it);
+  const base = cloneItem(prefer || byArea[0]);
+  if (base.stroke.t === 'none' || !base.sw) {
+    const st = byArea.find(i => i.stroke.t !== 'none' && i.sw > 0);
+    if (st) { base.stroke = JSON.parse(JSON.stringify(st.stroke)); base.sw = st.sw; base.join = st.join; base.cap = st.cap; base.dash = [...(st.dash || [])]; }
+  }
+  const types = new Set(base.fx.map(e => e.type));
+  for (const it of byArea) for (const e of it.fx) if (!types.has(e.type)) { types.add(e.type); base.fx.push({ ...e, id: uid('fx'), p: { ...e.p } }); }
+  delete base.shape; delete base.wp; base.clip = false; base.m = [...IDENTITY] as Mat;
+  return base;
 }

@@ -111,6 +111,11 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 
 **Project resolution** (File → Project resolution…, or when creating a drawing): pick a scale ratio (0.5×, 1×, 1.5×, 2×, 3×, 4× or a custom value). Every page and everything on it is scaled, including outlines, effects, patterns, text and guides, so the art looks the same with more room for detail. Scratch / TurboWarp export keeps the original size: the SVG declares the 1× size, and PNG costumes are rendered at Scratch's 2× bitmap resolution. Normal 1× costumes imported from a .sprite3 are scaled up to the project's resolution.
 
+**Merging connected objects** (Union, the Shape Builder's merge, and the Brush's *merge with touching shapes*):
+- Pieces that touch, share an edge or sit a hairline apart are fused into one shape, with one continuous outline and no seams or slivers along the joins. The geometry is only reshaped where pieces actually meet.
+- The merged object keeps the main shape's look. It also takes an outline from the others if the main shape had none, and any effects the others had (no duplicates), so the shadow, glow and so on apply once to the whole shape.
+- Shading and pattern layers of absorbed shapes move onto the merged shape. The Brush now also merges into same-coloured shapes that have outlines or effects, and joins every touching shape at once.
+
 **Tools for detailed art**:
 - **Lasso Fill (Shift+L)**: draw a loop to fill it with the Fill colour. Starting on a shape adds the loop as clipped shading inside it (great for cel shading). Alt+loop erases shading, or carves the shape itself.
 - **Color Spot (Shift+U)**: drag inside a shape to drop a soft, blurred spot of colour, clipped to the shape. Several spots blend smoothly like a freeform gradient. Softness and blend mode are in the mode bar, and each spot stays editable.

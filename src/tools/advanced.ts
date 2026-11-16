@@ -7,7 +7,7 @@ import { sp, setCursor, label, fmt } from './helpers';
 import { paper, toPaper, fromPaper, itemSub, inv, Pt, ap } from '../geom';
 import { PathItem, Item, newPath, IDENTITY, Mat, cloneItem } from '../model';
 import { widthAt } from '../width';
-import { toast, clipRun } from '../ops';
+import { toast, clipRun, fuseGeoms, mergedStyle } from '../ops';
 
 const toScreenD = (g: paper.PathItem) => {
   const c = g.clone({ insert: false } as any) as paper.PathItem;
@@ -137,8 +137,8 @@ registerTool({
   up() {
     const start = sbStart; sbStart = null;
     if (!start || !sbRegions.length) { sbRegions = []; return; }
-    let merged = sbRegions[0];
-    for (const r of sbRegions.slice(1)) merged = merged.unite(r);
+    // touching / nearly touching regions fuse into one shape with one continuous outline
+    const merged = sbAlt ? sbRegions.slice(1).reduce((m, r) => m.unite(r), sbRegions[0]) : fuseGeoms(sbRegions);
     sbRegions = [];
     const all = sbShapes();
     const gs = all.filter(s => s.g.bounds.intersects(merged.bounds) && Math.abs((s.g.intersect(merged) as any).area || 0) > 0.5);
@@ -148,14 +148,21 @@ registerTool({
     // style (fill, outline, effects, blend…) comes from the topmost shape under the starting point
     const P = new paper.Point(start.x, start.y);
     const styleSrc = [...gs].reverse().find(s => s.g.contains(P))?.it || gs[gs.length - 1].it;
-    const srcF = store.find(styleSrc.id)!;
-    const srcRun = clipRun(srcF.parent, srcF.index).map(r => cloneItem(r));
+    // shapes swallowed completely hand their shading over to the merged shape
+    const rests = new Map(gs.map(s => [s, s.g.subtract(merged)] as const));
+    const consumed = gs.filter(s => Math.abs((rests.get(s) as any).area || 0) < 0.5);
+    const srcRun: Item[] = [];
+    for (const s of new Set([gs.find(g => g.it === styleSrc)!, ...consumed])) {
+      const f = store.find(s.it.id); if (!f) continue;
+      srcRun.push(...clipRun(f.parent, f.index).map(r => cloneItem(r)));
+    }
     const top = gs.map(s => store.find(s.it.id)!).filter(Boolean).sort((a, b) => b.index - a.index)[0];
     const parent = top.parent, topItem = top.item, topP = store.parentMatrix(topItem.id);
     let built: PathItem | null = null;
     if (!sbAlt) {
-      built = cloneItem(styleSrc);
-      built.name = 'Built shape'; built.clip = false; delete built.shape; delete built.wp; built.rule = 'nonzero';
+      // the merged shape keeps the look of the shape you started on, plus the outline and effects of the others
+      built = mergedStyle(gs.map(s => s.it), styleSrc);
+      built.name = 'Built shape'; built.rule = 'nonzero';
       const c = merged.clone({ insert: false } as any) as paper.PathItem;
       c.transform(new paper.Matrix(inv(topP) as any));
       built.sub = fromPaper(c); built.m = [...IDENTITY] as Mat;
@@ -164,7 +171,7 @@ registerTool({
       parent.splice(ti + 1 + clipRun(parent, ti).length, 0, built, ...srcRun);
     }
     for (const s of gs) {
-      const rest = s.g.subtract(merged);
+      const rest = rests.get(s)!;
       if (Math.abs((rest as any).area || 0) < 0.5) {
         const f = store.find(s.it.id); if (!f) continue;
         f.parent.splice(f.index, 1 + clipRun(f.parent, f.index).length); // remove with its shading
