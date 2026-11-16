@@ -1,6 +1,7 @@
 // Costume animation helpers: onion skin, playback preview, Scratch .sprite3 and sprite-sheet export.
 import { h, numInput, segmented, checkbox, slider } from './dom';
 import { modal } from './dialogs';
+import { scalePage } from '../resolution';
 import { store } from '../store';
 import { Page, newPage, newImage, uid } from '../model';
 import { renderPage, pageToSVG } from '../render';
@@ -59,15 +60,17 @@ export function playDialog() {
 // ---------- Scratch .sprite3 ----------
 const enc = new TextEncoder();
 async function costumeAsset(p: Page, format: 'svg' | 'png') {
+  // costumes keep their original (1×) stage size in Scratch, whatever the project resolution
+  const k = 1 / (store.doc.res || 1), w = p.w * k, hh = p.h * k;
   if (format === 'svg') {
-    const data = enc.encode(pageToSVG(store.doc, p, { bg: true }));
+    const data = enc.encode(pageToSVG(store.doc, p, { bg: true, outScale: k }));
     const id = md5(data);
-    return { data, id, ext: 'svg', res: 1, cx: p.w / 2, cy: p.h / 2 };
+    return { data, id, ext: 'svg', res: 1, cx: w / 2, cy: hh / 2 };
   }
-  const c = await svgToCanvas(pageToSVG(store.doc, p, { bg: true }), p.w * 2, p.h * 2, null);
+  const c = await svgToCanvas(pageToSVG(store.doc, p, { bg: true }), Math.round(w * 2), Math.round(hh * 2), null);
   const blob = await new Promise<Blob>(r => c.toBlob(b => r(b!), 'image/png'));
   const data = new Uint8Array(await blob.arrayBuffer());
-  return { data, id: md5(data), ext: 'png', res: 2, cx: p.w, cy: p.h };
+  return { data, id: md5(data), ext: 'png', res: 2, cx: w, cy: hh };
 }
 export async function exportSprite3(format: 'svg' | 'png', name = store.doc.name || 'Sprite1') {
   const pages = costumePages();
@@ -101,10 +104,14 @@ export async function importSprite3() {
       const page = newPage(c.name || 'costume', Math.max(1, Math.round(vb[2])), Math.max(1, Math.round(vb[3])));
       store.doc.pages.push(page); store.setPage(store.doc.pages.length - 1);
       importSVG(text, c.name);
+      // costumes made at 1× (normal Scratch costumes) are scaled up to this project's resolution
+      const pr = store.doc.res || 1, wm = text.match(/<svg[^>]*\swidth="([\d.]+)/);
+      const svgScale = wm && vb[2] ? +wm[1] / vb[2] : 1;
+      if (pr !== 1 && Math.abs(svgScale * pr - 1) > 0.01) scalePage(page, pr);
     } else {
       const url = await new Promise<string>(r => { const fr = new FileReader(); fr.onload = () => r(fr.result as string); fr.readAsDataURL(new Blob([data as BlobPart], { type: 'image/' + c.dataFormat })); });
       const img = new Image(); await new Promise(r => { img.onload = r; img.src = url; });
-      const w = img.naturalWidth / res, hh = img.naturalHeight / res;
+      const pr = store.doc.res || 1, w = img.naturalWidth / res * pr, hh = img.naturalHeight / res * pr;
       const page = newPage(c.name || 'costume', Math.round(w), Math.round(hh));
       const aid = uid('A'); store.doc.assets[aid] = url;
       const it = newImage(aid, w, hh); it.name = c.name || 'Bitmap';

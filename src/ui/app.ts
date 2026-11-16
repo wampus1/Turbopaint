@@ -9,6 +9,7 @@ import { toast } from '../ops';
 import { paintButton, propsEl, layersEl, historyEl, renderProps, renderLayers, renderHistory } from './panels';
 import { modal } from './dialogs';
 import { pageToSVG } from '../render';
+import { whenIdle } from '../idle';
 import { EFFECTS } from '../effects';
 import { fontSelect } from './fonts';
 import * as ops from '../ops';
@@ -22,7 +23,7 @@ import { setNodeType, deleteSelectedNodes } from '../tools/direct';
 
 // Tool palette order mirrors the Scratch / TurboWarp paint editor, followed by the extra tools.
 // Even-sized groups so the two-column grid never leaves a lone tool in a row.
-const TOOL_ORDER = ['select', 'direct', 'brush', 'pencil', 'eraser', 'fill', 'text', 'line', 'pen', 'eyedropper', 'rect', 'ellipse', 'polygon', 'star', 'shapeBuilder', 'width', 'shade', 'spray', 'patternBrush', 'gradient', 'blend', 'smooth', 'knife', 'zoom'];
+const TOOL_ORDER = ['select', 'direct', 'brush', 'pencil', 'eraser', 'fill', 'text', 'line', 'pen', 'eyedropper', 'rect', 'ellipse', 'polygon', 'star', 'shapeBuilder', 'width', 'shade', 'lassoFill', 'colorSpot', 'spray', 'patternBrush', 'gradient', 'blend', 'smooth', 'knife', 'perspective', 'zoom'];
 const TOOL_SEP_BEFORE = new Set(['rect', 'shade']);
 
 export function buildApp(root: HTMLElement) {
@@ -35,7 +36,7 @@ export function buildApp(root: HTMLElement) {
   // ---------------- menu bar ----------------
   const menus: Record<string, () => MenuItem[]> = {
     File: () => [c('file.new'), c('file.open'), c('file.save'), c('file.saveAs'), sep(), c('file.import'), c('file.addFont'), sep(), c('file.export'),
-      { label: 'Quick export PNG', sub: [c('file.export1k'), c('file.export2k'), c('file.export3k'), c('file.export4k')] }, c('file.exportSvg'), c('file.copyPng'), sep(), { label: 'Scratch / TurboWarp', sub: [c('file.exportSprite3'), c('file.exportSprite3Png'), c('file.importSprite3'), sep(), c('file.spriteSheet')] }, sep(), c('page.size'), c('page.new'), c('page.duplicate'), c('page.delete')],
+      { label: 'Quick export PNG', sub: [c('file.export1k'), c('file.export2k'), c('file.export3k'), c('file.export4k')] }, c('file.exportSvg'), c('file.copyPng'), sep(), { label: 'Scratch / TurboWarp', sub: [c('file.exportSprite3'), c('file.exportSprite3Png'), c('file.importSprite3'), sep(), c('file.spriteSheet')] }, sep(), c('page.size'), c('doc.resolution'), c('page.new'), c('page.duplicate'), c('page.delete')],
     Edit: () => [c('edit.undo'), c('edit.redo'), sep(), c('edit.cut'), c('edit.copy'), c('edit.paste'), c('edit.pasteInPlace'), c('edit.duplicate'), c('edit.delete'), sep(), c('edit.selectAll'), c('edit.deselect'), c('edit.invert'), c('edit.sameFill'), c('edit.sameStroke'), sep(), c('fx.copy'), c('fx.paste'), sep(), c('app.prefs')],
     Object: () => [c('obj.group'), c('obj.ungroup'), sep(), { label: 'Arrange', sub: [c('obj.front'), c('obj.forward'), c('obj.backward'), c('obj.back')] },
       { label: 'Align', sub: ['left', 'hcenter', 'right', 'top', 'vcenter', 'bottom'].map(k => c('align.' + k)).concat([sep(), c('align.distH'), c('align.distV'), c('align.center')]) },
@@ -120,9 +121,9 @@ export function buildApp(root: HTMLElement) {
   };
 
   // fill / outline swatches (global paint + selection)
-  const fillBtn = paintButton(() => store.fill, (p, final) => { store.fill = p; if (store.selection.length) { store.selected().forEach(applyFill(p)); final ? store.commit('Fill') : store.live(); } }, 'Fill');
-  const strokeBtn = paintButton(() => store.stroke, (p, final) => { store.stroke = p; if (store.selection.length) { store.selected().forEach(applyStroke(p)); final ? store.commit('Outline') : store.live(); } }, 'Outline');
-  const swIn = numInput(store.strokeWidth, (v, final) => { store.strokeWidth = v; const s = store.selected(); if (s.length) { s.forEach(setSw(v)); final ? store.commit('Outline width') : store.live(); } }, { min: 0, max: 400, step: 1, width: '3.2rem' });
+  const fillBtn = paintButton(() => store.fill, (p, final) => { store.fill = p; if (store.selection.length) { store.selected().forEach(applyFill(p)); final ? store.commit('Fill') : store.liveSel(); } }, 'Fill');
+  const strokeBtn = paintButton(() => store.stroke, (p, final) => { store.stroke = p; if (store.selection.length) { store.selected().forEach(applyStroke(p)); final ? store.commit('Outline') : store.liveSel(); } }, 'Outline');
+  const swIn = numInput(store.strokeWidth, (v, final) => { store.strokeWidth = v; const s = store.selected(); if (s.length) { s.forEach(setSw(v)); final ? store.commit('Outline width') : store.liveSel(); } }, { min: 0, max: 400, step: 1, width: '3.2rem' });
   const modeBar = h('div', { class: 'modebar' });
   const row2 = h('div', { class: 'erow erow2' },
     h('div', { class: 'egroup' }, h('span', { class: 'elabel' }, 'Fill'), fillBtn),
@@ -218,7 +219,7 @@ export function buildApp(root: HTMLElement) {
   let navUrl = '', navTimer = 0;
   const navScale = () => { const p = store.page; const W = 150; return Math.min(W / p.w, 110 / p.h); };
   const updateNavImage = () => {
-    const svg = pageToSVG(store.doc, store.page, { bg: true });
+    const svg = pageToSVG(store.doc, store.page, { bg: true, lite: true });
     if (navUrl) URL.revokeObjectURL(navUrl);
     navUrl = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
     navImg.src = navUrl;
@@ -248,7 +249,7 @@ export function buildApp(root: HTMLElement) {
   });
   store.on(w => {
     if (w === 'view' || w === 'prefs') updateNav();
-    if (w === 'doc' || w === 'pages' || w === 'fit') { clearTimeout(navTimer); navTimer = window.setTimeout(() => { updateNavImage(); updateNav(); }, 500); }
+    if (w === 'doc' || w === 'pages' || w === 'fit') { updateNav(); whenIdle('nav', () => { updateNavImage(); updateNav(); }, w === 'doc' ? 1200 : 200); }
   });
   updateNavImage();
 
@@ -347,7 +348,7 @@ export function buildApp(root: HTMLElement) {
       const key = JSON.stringify(p.layers).length + ':' + p.w + 'x' + p.h + (p.bg || '') + hashish(p);
       let cached = thumbCache.get(p.id);
       if (!cached || cached.key !== key) {
-        const svg = pageToSVG(store.doc, p, { bg: true });
+        const svg = pageToSVG(store.doc, p, { bg: true, lite: true });
         if (cached) URL.revokeObjectURL(cached.url);
         cached = { key, url: URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' })) };
         thumbCache.set(p.id, cached);
@@ -368,7 +369,7 @@ export function buildApp(root: HTMLElement) {
       pagesList.append(tile);
     }
   };
-  const schedulePages = (delay = 400) => { clearTimeout(pagesTimer); pagesTimer = window.setTimeout(renderPages, delay); };
+  const schedulePages = (delay = 1200) => { if (delay === 0) { clearTimeout(pagesTimer); pagesTimer = window.setTimeout(renderPages, 0); return; } whenIdle('pages', renderPages, delay); };
   store.on(w => { if (w === 'doc') schedulePages(); if (w === 'pages') schedulePages(0); });
 
   // ---------------- dock ----------------
@@ -543,7 +544,21 @@ export function buildApp(root: HTMLElement) {
       case 'star': kids = [h('div', { class: 'mgroup' }, lbl('Points'), numInput(o.starPoints, v => set('starPoints', Math.round(v)), { min: 3, max: 64, width: '2.8rem', precision: 0 })),
         h('div', { class: 'mgroup' }, lbl('Inner'), slider(o.starInner, 0.1, 0.95, 0.01, v => set('starInner', v), 'short'))]; break;
       case 'line': kids = [h('div', { class: 'mgroup' }, checkbox(o.lineConnect, 'Connect to line ends', v => set('lineConnect', v))), h('div', { class: 'mgroup' }, checkbox(o.lineArrowStart, 'Arrow start', v => set('lineArrowStart', v)), checkbox(o.lineArrowEnd, 'Arrow end', v => set('lineArrowEnd', v))), hintEl('Start or end on a line end to connect · Shift snaps to 15°')]; break;
-      case 'fill': kids = [h('div', { class: 'mgroup' }, segmented(o.fillMode, [{ v: 'fill', l: 'Fill' }, { v: 'stroke', l: 'Outline' }], v => set('fillMode', v))), h('div', { class: 'mgroup' }, checkbox(o.fillRegion, 'Fill overlap regions', v => set('fillRegion', v))), hintEl('Alt+click: fill region · Ctrl+click empty page: background')]; break;
+      case 'fill': kids = [h('div', { class: 'mgroup' }, segmented(o.fillMode, [{ v: 'fill', l: 'Fill' }, { v: 'stroke', l: 'Outline' }], v => set('fillMode', v))), h('div', { class: 'mgroup' }, checkbox(o.fillRegion, 'Fill overlap regions', v => set('fillRegion', v))),
+        h('div', { class: 'mgroup', 'data-tip': 'Clicking inside an area enclosed by lines fills it, even if the lines have small gaps' }, lbl('Close gaps'), slider(o.fillGap, 0, 20, 1, v => set('fillGap', v), 'short'), h('span', { class: 'mlabel' }, 'px')),
+        hintEl('Click between lines to fill the enclosed area · Alt+click: overlap region · Ctrl+click empty page: background')]; break;
+      case 'lassoFill': kids = [h('div', { class: 'mgroup' }, checkbox(o.lassoClip, 'Starting on a shape shades inside it', v => set('lassoClip', v))), hintEl('Uses the Fill colour · Alt+loop erases shading')]; break;
+      case 'colorSpot': kids = [h('div', { class: 'mgroup' }, lbl('Softness'), slider(o.spotSoft, 0.1, 1.5, 0.05, v => set('spotSoft', v), 'short')),
+        h('div', { class: 'mgroup' }, lbl('Blend'), select(o.spotBlend, ['normal', 'multiply', 'screen', 'overlay', 'soft-light', 'color'].map(v => ({ v, l: v[0].toUpperCase() + v.slice(1) })), v => set('spotBlend', v))),
+        hintEl('Drag to size a soft spot of the Fill colour · Click for a spot sized to the shape')]; break;
+      case 'perspective': {
+        const pp = store.page.persp;
+        kids = [h('div', { class: 'mgroup' }, checkbox(!!pp?.on, 'Show guides', v => { if (store.page.persp) { store.page.persp.on = v; store.commit(v ? 'Show perspective' : 'Hide perspective'); } })),
+          h('div', { class: 'mgroup' }, checkbox(o.perspSnap, 'Lines snap to vanishing points', v => set('perspSnap', v))),
+          pp ? h('button', { class: 'mini-btn', onclick: () => { delete store.page.persp; store.commit('Clear perspective'); renderModeBar(); } }, 'Clear') : null,
+          hintEl(pp ? `${pp.vps.length} vanishing point(s)` : 'Click to place a vanishing point')];
+        break;
+      }
       case 'gradient': kids = [h('div', { class: 'mgroup' }, segmented(o.gradientType, [{ v: 'linear', l: 'Linear' }, { v: 'radial', l: 'Radial' }], v => set('gradientType', v))), hintEl('Edit stops in the Fill colour picker')]; break;
       case 'text': kids = [h('div', { class: 'mgroup' }, fontSelect(o.textFont, v => set('textFont', v)), numInput(o.textSize, v => set('textSize', v), { min: 4, max: 800, width: '3.2rem', unit: 'px' }))]; break;
       case 'zoom': case 'hand': kids = [iconBtn(I.zoomOut, 'Zoom out', () => zoomAt(0.8), { cls: 'lbtn', label: 'Out' }), iconBtn(I.zoomReset, 'Fit', () => fit(), { cls: 'lbtn', label: 'Fit' }), iconBtn(I.zoomIn, 'Zoom in', () => zoomAt(1.25), { cls: 'lbtn', label: 'In' }), iconBtn(I.zoomReset, '100%', () => zoomTo(1), { cls: 'lbtn', label: '100%' })]; break;

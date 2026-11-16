@@ -1,5 +1,6 @@
 import { store } from './store';
-import { renderPageBlocks } from './render';
+import { renderPageBlocks, renderContextKey } from './render';
+import { withClipRuns } from './ops';
 import { patchBlocks, Slot } from './patch';
 import { tools, PEvt } from './tools/tool';
 import { Pt, clamp } from './geom';
@@ -51,13 +52,24 @@ let lastFrame = '', lastOnion = '', lastGhosts = '', lastGrid = '';
 export function resetCanvasCache() { defSlots = []; bodySlots = []; artDefs.textContent = ''; content.textContent = ''; lastOnion = lastGhosts = lastGrid = lastFrame = ''; }
 export function renderDoc() {
   const p = store.page;
-  const { defs, blocks } = renderPageBlocks(store.doc, p, { outline: store.prefs.outlineView, hidden });
+  // hinted live update (e.g. recolouring the selection): only those objects, their shading and the groups holding them can have changed
+  let check: Set<string> | null = null;
+  if (store.liveHint) {
+    check = new Set<string>();
+    for (const id of withClipRuns(store.liveHint)) { check.add(id); const f = store.find(id); f?.path.forEach(g => check!.add(g.id)); }
+  }
+  const { defs, blocks } = renderPageBlocks(store.doc, p, { outline: store.prefs.outlineView, hidden, cache: renderContextKey(store.doc, store.prefs.outlineView), check });
   // only the objects (and defs) whose markup changed are re-parsed; everything else keeps its DOM nodes
   defSlots = patchBlocks(artDefs, defSlots, defs);
   bodySlots = patchBlocks(content, bodySlots, blocks);
-  const frame = `${p.w}|${p.h}|${p.bg}|${store.prefs.dimOutside}`;
+  const res = store.doc.res || 1;
+  const frame = `${p.w}|${p.h}|${p.bg}|${store.prefs.dimOutside}|${res}`;
   if (frame !== lastFrame) {
     lastFrame = frame;
+    // the transparency checkerboard keeps the same look at any project resolution
+    const ck = $<SVGPatternElement>('#checker'), c = 16 * res;
+    ck.setAttribute('width', String(c)); ck.setAttribute('height', String(c));
+    ck.innerHTML = `<rect width="${c}" height="${c}" fill="#fff"/><rect width="${c / 2}" height="${c / 2}" fill="#e6e6e6"/><rect x="${c / 2}" y="${c / 2}" width="${c / 2}" height="${c / 2}" fill="#e6e6e6"/>`;
     const bg = $<SVGRectElement>('#artboard-bg');
     bg.setAttribute('width', String(p.w)); bg.setAttribute('height', String(p.h));
     bg.setAttribute('fill', p.bg || 'url(#checker)');
@@ -113,9 +125,41 @@ function renderGrid() {
   for (let y = 0; y <= p.h; y += s) d += `M0 ${y}H${p.w}`;
   g.innerHTML = `<path d="${d}" stroke="rgba(0,120,255,0.25)" stroke-width="1" vector-effect="non-scaling-stroke" fill="none"/>`;
 }
-function applyView() {
+/*
+ * Pan & zoom: the drawing is promoted to its own compositor layer. While the view is changing, only a CSS
+ * transform on that layer changes (the GPU moves the already-painted picture, nothing is repainted).
+ * Shortly after the gesture ends the real view is committed and the drawing is repainted sharp once.
+ * The layer extends past the stage on every side so panning doesn't reveal empty edges.
+ */
+let committed: { x: number; y: number; zoom: number } | null = null;
+let viewTimer = 0, mx = 0, my = 0;
+function sizeArt() {
+  const r = stage.getBoundingClientRect();
+  mx = Math.round(r.width * 0.5); my = Math.round(r.height * 0.5);
+  Object.assign(art.style, { left: -mx + 'px', top: -my + 'px', width: r.width + 2 * mx + 'px', height: r.height + 2 * my + 'px', transformOrigin: `${mx}px ${my}px` });
+  commitView();
+}
+function commitView() {
+  clearTimeout(viewTimer);
   const v = store.view;
-  viewport.setAttribute('transform', `translate(${v.x} ${v.y}) scale(${v.zoom})`);
+  committed = { ...v };
+  art.style.transform = '';
+  viewport.setAttribute('transform', `translate(${v.x + mx} ${v.y + my}) scale(${v.zoom})`);
+}
+function applyView() {
+  const v = store.view, c = committed;
+  if (!c) commitView();
+  else {
+    const k = v.zoom / c.zoom;
+    // keep the GPU-scaled picture from getting too blurry or too far off before repainting
+    if (k > 4 || k < 0.25) commitView();
+    else {
+      art.style.transform = `translate(${v.x - k * c.x}px, ${v.y - k * c.y}px) scale(${k})`;
+      clearTimeout(viewTimer);
+      const settle = () => { if (pressed?.pan) { viewTimer = window.setTimeout(settle, 120); return; } commitView(); };
+      viewTimer = window.setTimeout(settle, 160);
+    }
+  }
   requestOverlay();
 }
 
@@ -296,7 +340,7 @@ store.on(w => {
   else if (w === 'assets') renderAssets();
   else if (w === 'fit') fit();
 });
-new ResizeObserver(() => requestOverlay()).observe(stage);
+new ResizeObserver(() => { sizeArt(); requestOverlay(); }).observe(stage);
 
 export function screenPt(p: Pt) { return store.worldToScreen(p); }
 export { art, content, overlay };

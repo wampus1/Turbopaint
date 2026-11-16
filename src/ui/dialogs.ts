@@ -3,6 +3,7 @@ import { store } from '../store';
 import { doExport, exportBox, exportSize, ExportOpts, ExportFormat, newDocument, renderExport } from '../io';
 import { autoShade, autoShadeDefaults, AutoShadeOpts, stepRepeat, RepeatOpts, offsetPath, roughen, wiggle, castShadow, simplify } from '../ops';
 import { I } from './icons';
+import { projectRes, setProjectResolution } from '../resolution';
 
 export function modal(title: string, body: HTMLElement, buttons: { label: string; primary?: boolean; run?: () => void | boolean | Promise<void | boolean> }[] = [], o: { wide?: boolean; onClose?: () => void } = {}) {
   const close = () => { wrap.remove(); document.removeEventListener('keydown', onKey, true); o.onClose?.(); };
@@ -76,21 +77,51 @@ export function sizeDialog(mode: 'new' | 'page') {
   const p = store.page;
   let w = mode === 'page' ? p.w : 480, hh = mode === 'page' ? p.h : 360, bg: string | null = mode === 'page' ? p.bg : null;
   let scaleContent = false;
+  let res = mode === 'new' ? 1 : projectRes();
   const wIn = numInput(w, v => (w = v), { min: 1, max: 20000, label: 'W', unit: 'px' });
   const hIn = numInput(hh, v => (hh = v), { min: 1, max: 20000, label: 'H', unit: 'px' });
   const presets = h('div', { class: 'presets' }, PRESETS.map(pr => h('button', { class: 'preset', onclick: () => { w = pr.w; hh = pr.h; (wIn as any).set(w); (hIn as any).set(hh); } },
     h('span', { class: 'preset-box', style: { aspectRatio: `${pr.w}/${pr.h}` } }), h('span', null, pr.l))));
   const body = h('div', null, presets, h('div', { class: 'form-inline' }, wIn, h('button', { class: 'mini-btn', 'data-tip': 'Swap', onclick: () => { [w, hh] = [hh, w]; (wIn as any).set(w); (hIn as any).set(hh); } }, '⇄'), hIn),
     row('Background', segmented(bg ? 'color' : 'none', [{ v: 'none', l: 'Transparent' }, { v: 'color', l: 'White' }], v => { bg = v === 'none' ? null : '#ffffffff'; })),
-    mode === 'page' ? row('Content', checkbox(false, 'Scale artwork to fit', v => (scaleContent = v))) : '');
+    mode === 'page' ? row('Content', checkbox(false, 'Scale artwork to fit', v => (scaleContent = v))) : '',
+    mode === 'new' ? row('Resolution', resSeg(res, v => (res = v)), h('span', { class: 'hint' }, 'Draws at a multiple of this size for finer detail. Scratch export keeps the size above.'))
+      : row('Resolution', h('button', { class: 'mini-btn', onclick: () => resolutionDialog() }, `Project resolution: ${fmtRes(projectRes())}…`)));
   modal(mode === 'new' ? 'New drawing' : 'Page size', body, [{ label: 'Cancel' }, { label: mode === 'new' ? 'Create' : 'Apply', primary: true, run: () => {
-    if (mode === 'new') { newDocument(w, hh); store.page.bg = bg; store.resetHistory(); store.live(); }
+    if (mode === 'new') {
+      newDocument(Math.round(w * res), Math.round(hh * res)); store.page.bg = bg;
+      if (res !== 1) store.doc.res = res;
+      store.resetHistory(); store.live(); store.emit('fit');
+    }
     else {
       const sx = w / p.w, sy = hh / p.h;
       if (scaleContent) { const s = Math.min(sx, sy); import('../ops').then(m => { p.layers.forEach(l => l.items.forEach(i => m.applyTransform(i, [s, 0, 0, s, (w - p.w * s) / 2, (hh - p.h * s) / 2], true))); p.w = w; p.h = hh; p.bg = bg; store.commit('Page size'); store.emit('fit'); }); return; }
       p.w = w; p.h = hh; p.bg = bg; store.commit('Page size'); store.emit('fit');
     }
   } }], { wide: true });
+}
+
+// ---------- project resolution ----------
+const RES_STEPS = [0.5, 1, 1.5, 2, 3, 4];
+const fmtRes = (r: number) => `${+r.toFixed(3)}×`;
+function resSeg(v: number, on: (v: number) => void) {
+  const custom = numInput(v, x => on(Math.max(0.1, Math.min(16, x))), { min: 0.1, max: 16, step: 0.25, unit: '×', width: '4.2rem' });
+  const seg = segmented(RES_STEPS.includes(v) ? String(v) : '', RES_STEPS.map(r => ({ v: String(r), l: fmtRes(r) })), x => { on(+x); (custom as any).set?.(+x); });
+  return h('div', { class: 'res-pick' }, seg, custom);
+}
+/** Scales the whole project (all pages, objects, effects, patterns, guides) to a new resolution ratio. */
+export function resolutionDialog() {
+  const cur = projectRes();
+  let res = cur;
+  const p = store.page;
+  const base = { w: p.w / cur, h: p.h / cur };
+  const info = h('div', { class: 'res-info' });
+  const sync = () => { info.textContent = `${store.page.name}: ${p.w} × ${p.h}  →  ${Math.round(base.w * res)} × ${Math.round(base.h * res)}  (original ${Math.round(base.w)} × ${Math.round(base.h)})`; };
+  const body = h('div', null,
+    row('Resolution', resSeg(res, v => { res = v; sync(); })), info,
+    h('p', { class: 'hint' }, 'Every page and everything on it is scaled, including outlines, effects, patterns and guides. Use a higher resolution for finer detail and sharper exports. Scratch / TurboWarp export keeps the original size, so costumes stay the same size in your project.'));
+  sync();
+  modal('Project resolution', body, [{ label: 'Cancel' }, { label: 'Apply', primary: true, run: () => setProjectResolution(res) }]);
 }
 
 // ---------- auto shade ----------

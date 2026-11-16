@@ -138,7 +138,7 @@ export function setSelectedPoint(x: number, y: number, final: boolean) {
   const it = store.get(sel[0].id) as PathItem | null; const n = it?.sub[sel[0].s]?.pts[sel[0].i];
   if (!it || !n) return;
   const l = ap(inv(world(it)), x, y); n.x = l.x; n.y = l.y;
-  final ? store.commit('Move point') : store.live();
+  final ? store.commit('Move point') : store.liveSel();
 }
 
 export const directTool: Tool = {
@@ -224,7 +224,7 @@ export const directTool: Tool = {
       b.ix += d.x * k * t; b.iy += d.y * k * t;
       if (a.k === 'corner' || !a.k) a.k = 'corner';
     }
-    store.live();
+    store.liveSel();
   },
   up(e) {
     if (!drag) return;

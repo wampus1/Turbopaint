@@ -28,24 +28,33 @@ const before = (slots: Slot[], i: number, end: Node | null): Node | null => {
 };
 
 /** Patches `parent` (whose children are described by `old`) to match `blocks`. Returns the new slot list. */
+/** Same content? Layers compare their opening tag and object list (each object string is shared when unchanged, so this is cheap). */
+function same(o: Slot, b: RBlock): boolean {
+  if (b.kids) {
+    if (!o.kids || o.open !== b.open || o.kids.length !== b.kids.length) return false;
+    for (let i = 0; i < b.kids.length; i++) if (o.kids[i].s !== b.kids[i]) return false;
+    return true;
+  }
+  return !o.kids && o.s === b.s;
+}
 export function patchBlocks(parent: Element, old: Slot[], blocks: (RBlock | string)[], end: Node | null = null): Slot[] {
   const nb: RBlock[] = blocks.map(b => (typeof b === 'string' ? { s: b } : b));
   let a = 0;
-  while (a < old.length && a < nb.length && old[a].s === nb[a].s) a++;
+  while (a < old.length && a < nb.length && same(old[a], nb[a])) a++;
   let eo = old.length, en = nb.length;
-  while (eo > a && en > a && old[eo - 1].s === nb[en - 1].s) { eo--; en--; }
+  while (eo > a && en > a && same(old[eo - 1], nb[en - 1])) { eo--; en--; }
   if (a === eo && a === en) return old; // nothing changed
   const head = old.slice(0, a), tail = old.slice(eo);
   const midOld = old.slice(a, eo);
   // unchanged blocks that only moved can be reused as-is
   const pool = new Map<string, Slot[]>();
-  for (const sl of midOld) { const l = pool.get(sl.s); if (l) l.push(sl); else pool.set(sl.s, [sl]); }
+  for (const sl of midOld) { if (sl.kids) continue; const l = pool.get(sl.s); if (l) l.push(sl); else pool.set(sl.s, [sl]); }
   const used = new Set<Slot>();
   const mid: Slot[] = [];
   const anchor = before(tail, 0, end);
   for (let k = a; k < en; k++) {
     const b = nb[k];
-    const reuse = pool.get(b.s)?.find(sl => !used.has(sl));
+    const reuse = b.kids ? undefined : pool.get(b.s)?.find(sl => !used.has(sl));
     if (reuse) { used.add(reuse); mid.push(reuse); continue; }
     // the same layer at the same position: patch the objects inside it instead of rebuilding it
     const same = midOld[k - a];
@@ -53,11 +62,11 @@ export function patchBlocks(parent: Element, old: Slot[], blocks: (RBlock | stri
       used.add(same);
       const el = same.nodes[0] as Element;
       const kids = patchBlocks(el, same.kids, b.kids);
-      mid.push({ s: b.s, nodes: [el], open: b.open, kids });
+      mid.push({ s: '', nodes: [el], open: b.open, kids });
       continue;
     }
     const nodes = parse(b.s);
-    mid.push({ s: b.s, nodes, open: b.open, kids: b.kids && nodes.length === 1 ? slotsFor(nodes[0] as Element, b.kids) : undefined });
+    mid.push({ s: b.kids ? '' : b.s, nodes, open: b.open, kids: b.kids && nodes.length === 1 ? slotsFor(nodes[0] as Element, b.kids) : undefined });
   }
   for (const sl of midOld) if (!used.has(sl)) sl.nodes.forEach(n => n.parentNode === parent && parent.removeChild(n));
   // put the middle section in order, back to front, touching only nodes that are out of place

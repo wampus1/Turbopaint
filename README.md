@@ -98,14 +98,24 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 
 **Interface**: drag the edges of the costume list and the right-hand panel to resize them (double-click to reset). Preferences → Interface size scales everything (also Ctrl+Alt+= / Ctrl+Alt+-). Labels collapse to icons when space is short. Layers rename in place with a double-click.
 
-**Performance**:
-- The canvas is updated incrementally. Each object's markup is compared with what's already on screen, and only changed objects are re-parsed and repainted. On a 600-object test document, a live edit went from about 140 ms to about 17 ms per frame.
-- Moving, scaling and rotating only update the moved objects while you drag. The document is rebuilt once when you let go.
-- Effect filters are sized to how far each effect can actually reach, instead of a fixed area three times the object's size.
-- The Properties and Layers panels refresh once a live change settles, not on every frame. Layer thumbnails are cached.
-- Object lookups use an index that checks itself before each use.
-- Autosave runs when the browser is idle. Images and fonts are saved only when they change.
-- Colour picker drags send one update per frame. The picker also has an optional saturation/brightness square (the ▦ button).
+**Performance** (built for 1,000+ objects with effects, patterns, shading and complex paths):
+- *Incremental canvas*: each object's markup is cached and only rebuilt when its data changes. Only changed objects are re-parsed into the page, and unchanged nodes are never moved.
+- *Hinted live updates*: recolouring, Properties edits and reshaping tell the canvas which objects changed, so nothing else is re-checked.
+- *Pan & zoom on the GPU*: the drawing is its own compositor layer. During a gesture only a CSS transform changes, and the drawing is repainted sharp once the gesture ends.
+- *Tight paint regions*: effect filters are sized to how far each effect can reach. Shading masks hug their shape, so editing one object never repaints the whole canvas.
+- *Drags*: moving, scaling and rotating only update the moved objects' transforms. The document is rebuilt once when you let go.
+- *Panels*: Properties and Layers refresh once live changes settle. Selecting only restyles the existing layer rows. Off-screen rows skip layout and painting, and thumbnails are cached.
+- *Undo history* is stored per object. Each step only keeps what changed, and undo reuses unchanged objects, so their rendering stays cached.
+- *Previews*: the navigator, page thumbnails and autosave run when the browser is idle, and previews skip filter effects.
+- Measured with 1,000 objects in headless Chrome using *software* rendering (a GPU is faster): live edits about 30–50 fps, pan/zoom about 35–40 fps, dragging an object about 23 fps, click-select 35 ms.
+
+**Project resolution** (File → Project resolution…, or when creating a drawing): pick a scale ratio (0.5×, 1×, 1.5×, 2×, 3×, 4× or a custom value). Every page and everything on it is scaled, including outlines, effects, patterns, text and guides, so the art looks the same with more room for detail. Scratch / TurboWarp export keeps the original size: the SVG declares the 1× size, and PNG costumes are rendered at Scratch's 2× bitmap resolution. Normal 1× costumes imported from a .sprite3 are scaled up to the project's resolution.
+
+**Tools for detailed art**:
+- **Lasso Fill (Shift+L)**: draw a loop to fill it with the Fill colour. Starting on a shape adds the loop as clipped shading inside it (great for cel shading). Alt+loop erases shading, or carves the shape itself.
+- **Color Spot (Shift+U)**: drag inside a shape to drop a soft, blurred spot of colour, clipped to the shape. Several spots blend smoothly like a freeform gradient. Softness and blend mode are in the mode bar, and each spot stays editable.
+- **Line-art fill**: with the Fill tool, click between lines to fill the area they enclose, even when the lines are separate strokes with small gaps (set *Close gaps* in the mode bar). The fill goes under the lines so no seams show.
+- **Perspective guides**: place up to 3 vanishing points (drag to move, Alt+click to remove). The Line tool snaps toward the vanishing points and to horizontal and vertical.
 
 **Library workflow (patterns, brushes, symbols)**:
 - The pages panel groups pages into **Costumes**, **Patterns**, **Brushes** and **Symbols**. Click a section header to collapse it. Each section's **+** makes a new tile. If something is selected, it makes the tile from the selection.

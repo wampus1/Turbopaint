@@ -5,6 +5,7 @@ import { Item, PathItem, TextItem, ImageItem, BLENDS, FONTS, Paint, Layer, Effec
 import { paintPicker, paintCss } from './colorpicker';
 import { EFFECTS, effectDef, newEffect, PATTERNS, patternTile } from '../effects';
 import * as ops from '../ops';
+import { whenIdle, cancelIdle } from '../idle';
 import { decompose, translate, scaleM, rotateM, mul } from '../geom';
 import { renderItems } from '../render';
 import { run, shortcutFor } from '../commands';
@@ -20,7 +21,7 @@ import { selectedPoint, setSelectedPoint, setNodeType } from '../tools/direct';
 let suppress = 0;
 /** Run a panel-originated live update without rebuilding the panel underneath the user. */
 export function quiet(fn: () => void) { suppress++; try { fn(); } finally { suppress--; } }
-const live = () => quiet(() => store.live());
+const live = () => quiet(() => store.liveSel());
 const commit = (label: string) => quiet(() => store.commit(label));
 
 const section = (title: string, body: (HTMLElement | null | false)[], extra?: HTMLElement, open = true) => {
@@ -363,6 +364,7 @@ function thumb(it: Item): HTMLElement {
   return box;
 }
 function buildLayers() {
+  layersStale = false;
   const p = store.page;
   layersEl.innerHTML = '';
   const list = h('div', { class: 'layer-list' });
@@ -406,7 +408,7 @@ function itemRows(items: Item[], depth: number, list: HTMLElement, selSet: Set<s
     const it = items[i];
     const isGroup = it.type === 'group';
     const open = expanded.has(it.id);
-    const row = h('div', { class: 'lrow item' + (selSet.has(it.id) ? ' sel' : '') + (it.visible ? '' : ' hidden-row') + (it.clip ? ' clipped' : ''), draggable: 'true', style: { paddingLeft: depth * 14 + 'px' } },
+    const row = h('div', { class: 'lrow item' + (selSet.has(it.id) ? ' sel' : '') + (it.visible ? '' : ' hidden-row') + (it.clip ? ' clipped' : ''), draggable: 'true', 'data-lid': it.id, style: { paddingLeft: depth * 14 + 'px' } },
       isGroup ? h('button', { class: 'lcaret' + (open ? ' open' : ''), html: I.chevronRight, onclick: (e: MouseEvent) => { e.stopPropagation(); open ? expanded.delete(it.id) : expanded.add(it.id); buildLayers(); } }) : h('span', { class: 'lcaret-sp' }),
       it.clip ? h('span', { class: 'lclip', 'data-tip': 'Clipped to the item below' }, '↳') : null,
       thumb(it),
@@ -500,18 +502,32 @@ export function renderHistory() {
   historyEl.scrollTop = historyEl.scrollHeight;
 }
 
+/** Selection changes only restyle the existing rows (rebuilding a long layer list is slow). */
+let layersStale = true;
+function syncLayerSelection(): boolean {
+  if (layersStale) return false;
+  const list = layersEl.querySelector('.layer-list'); if (!list) return false;
+  const sel = new Set(store.selection);
+  // a selected object hidden inside a collapsed group/layer needs the full rebuild (which opens it)
+  for (const id of sel) if (!list.querySelector(`[data-lid="${CSS.escape(id)}"]`)) return false;
+  list.querySelectorAll<HTMLElement>('.lrow.item').forEach(r => r.classList.toggle('sel', sel.has(r.dataset.lid!)));
+  list.querySelectorAll<HTMLElement>('.lrow.layer').forEach(r => r.classList.toggle('active', r.dataset.layer === store.layer.id));
+  const sk = store.selection.join();
+  if (sk !== lastScrollSel) { lastScrollSel = sk; const selRow = list.querySelector('.lrow.sel'); if (selRow) (selRow as HTMLElement).scrollIntoView({ block: 'nearest' }); }
+  return true;
+}
+store.on(w => { if (w === 'doc' || w === 'history' || w === 'layer' || w === 'pages') layersStale = true; });
 store.on(w => {
-  if (w === 'selection') { renderProps(); renderLayers(); }
+  if (w === 'selection') { renderProps(); if (!syncLayerSelection()) renderLayers(); }
   else if (w === 'doc') {
     // live updates (dragging a slider, colour picker…) arrive every frame: refresh the panels once things settle
     if (isPressed()) return;
     soonProps = soonProps || !suppress;
-    clearTimeout(soonTimer);
-    soonTimer = window.setTimeout(() => { if (soonProps) renderProps(); soonProps = false; renderLayers(); }, 140);
+    whenIdle('panels', () => { if (soonProps) renderProps(); soonProps = false; renderLayers(); }, 250);
   }
   else if (w === 'history') {
     // a committed change: refresh right away
-    clearTimeout(soonTimer);
+    cancelIdle('panels');
     if (!suppress && soonProps) renderProps();
     soonProps = false;
     renderLayers(); renderHistory();
@@ -519,5 +535,5 @@ store.on(w => {
   else if (w === 'layer' || w === 'pages') { renderLayers(); renderProps(); }
   else if (w === 'nodes' || w === 'tool') renderProps();
 });
-let soonTimer = 0, soonProps = false;
+let soonProps = false;
 void closePopover;

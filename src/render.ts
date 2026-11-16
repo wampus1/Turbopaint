@@ -4,10 +4,24 @@ import { buildFilter, syncPatterns, customPatterns, builtinBody } from './effect
 import { widthOutlineD } from './width';
 import { parseColor } from './color';
 
-export interface RenderOpts { exportMode?: boolean; outline?: boolean; only?: Set<string> | null; hidden?: Set<string>; noSync?: boolean }
+export interface RenderOpts { /** ids that may have changed in a hinted live update; other cached objects are reused without checking */ check?: Set<string> | null; /** canvas only: reuse each object's markup while its data and this context key are unchanged */ cache?: string; /** previews (thumbnails, navigator): skip filter effects, which are invisible at that size and costly */ lite?: boolean; exportMode?: boolean; outline?: boolean; only?: Set<string> | null; hidden?: Set<string>; noSync?: boolean }
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
+interface CacheEntry { key: string; ctx: string; s: string; defs: string[] }
+const itemCache = new WeakMap<object, CacheEntry>();
+const maskCache = new WeakMap<object, CacheEntry>();
+const overCache = new WeakMap<object, CacheEntry>();
+const mdefCache = new WeakMap<object, CacheEntry>();
+/** Everything outside an object that can change how it renders (pattern tiles, symbols, brushes, fonts, assets). */
+export function renderContextKey(doc: Doc, outline: boolean): string {
+  const lib = doc.pages.filter(p => p.pattern || p.symbol || p.brush);
+  const k = `${outline ? 1 : 0}|${JSON.stringify(doc.patterns || [])}|${JSON.stringify(lib)}|${JSON.stringify(doc.fonts || [])}|${Object.keys(doc.assets).length}`;
+  // short hash so per-object checks compare a few characters, not the whole library
+  let h1 = 0x811c9dc5, h2 = 0x01000193;
+  for (let i = 0; i < k.length; i++) { const c = k.charCodeAt(i); h1 = Math.imul(h1 ^ c, 16777619); h2 = Math.imul(h2 ^ c, 2246822507); }
+  return (h1 >>> 0).toString(36) + (h2 >>> 0).toString(36) + k.length.toString(36);
+}
 class Ctx {
   defs: string[] = [];
   constructor(public doc: Doc, public o: RenderOpts) { if (!o.noSync) syncDocPatterns(doc); }
@@ -52,7 +66,7 @@ class Ctx {
     if (it.opacity < 1) a += ` opacity="${it.opacity}"`;
     if (it.blend && it.blend !== 'normal') a += ` style="mix-blend-mode:${it.blend}${extra}"`;
     else if (extra) a += ` style="${extra.slice(1)}"`;
-    const f = it.fx.length ? buildFilter('fx-' + it.id, it.fx, it.fx.some(e => e.on && e.type === 'pattern') ? localOrigin(it as any) : undefined, fxBox(it as any)) : '';
+    const f = it.fx.length && !this.o.lite ? buildFilter('fx-' + it.id, it.fx, it.fx.some(e => e.on && e.type === 'pattern') ? localOrigin(it as any) : undefined, fxBox(it as any)) : '';
     if (f) { this.defs.push(f); a += ` filter="url(#fx-${it.id})"`; }
     return a;
   }
@@ -76,7 +90,36 @@ class Ctx {
     if (f.op !== undefined && f.op < 1) a += ` fill-opacity="${f.op.toFixed(3)}"`;
     return a;
   }
+  /** Per-render memo of each object's JSON (its cache key). */
+  private keys = new Map<object, string>();
+  private keyOf(it: object) { let k = this.keys.get(it); if (k === undefined) { k = JSON.stringify(it); this.keys.set(it, k); } return k; }
+  /** Set while rendering something that must not be cached (symbols put shared defs in <defs>). */
+  private noCache = false;
   item(it: Item): string {
+    if (!this.o.cache || this.o.hidden?.size || it.type === 'symbol') { if (it.type === 'symbol') this.noCache = true; return this.itemRaw(it); }
+    const e = itemCache.get(it);
+    if (e && e.ctx === this.o.cache && this.o.check && !this.o.check.has(it.id)) { for (const d of e.defs) this.defs.push(d); return e.s; }
+    const key = this.keyOf(it);
+    if (e && e.key === key && e.ctx === this.o.cache) { for (const d of e.defs) this.defs.push(d); return e.s; }
+    const d0 = this.defs.length, outer = this.noCache;
+    this.noCache = false;
+    const s = this.itemRaw(it);
+    if (!this.noCache) itemCache.set(it, { key, ctx: this.o.cache, s, defs: this.defs.slice(d0) });
+    this.noCache = this.noCache || outer;
+    return s;
+  }
+  private memo(kind: 'mask' | 'over' | 'mdef', it: any, fn: () => string): string {
+    if (!this.o.cache || this.o.hidden?.size || it.items || it.type === 'symbol' || it.type === 'group') return fn();
+    const map = kind === 'mask' ? maskCache : kind === 'mdef' ? mdefCache : overCache;
+    const e = map.get(it);
+    if (e && e.ctx === this.o.cache && this.o.check && !this.o.check.has(it.id)) return e.s;
+    const key = this.keyOf(it);
+    if (e && e.key === key && e.ctx === this.o.cache) return e.s;
+    const s = fn();
+    map.set(it, { key, ctx: this.o.cache, s, defs: [] });
+    return s;
+  }
+  private itemRaw(it: Item): string {
     if (!it.visible || this.o.hidden?.has(it.id)) return '';
     const tr = isIdentity(it.m) ? '' : ` transform="${matStr(it.m)}"`;
     const idA = ` id="el-${it.id}" data-id="${it.id}"`;
@@ -126,7 +169,12 @@ class Ctx {
       if (!run) return;
       if (base && !this.o.outline) {
         const mid = 'mk-' + base.id;
-        this.defs.push(`<mask id="${mid}" maskUnits="userSpaceOnUse" x="-100000" y="-100000" width="200000" height="200000" style="mask-type:alpha" mask-type="alpha">${this.maskShape(base as any)}</mask>`);
+        // the mask region hugs the base shape: a huge region would make every edit repaint the whole canvas
+        this.defs.push(this.memo('mdef', base, () => {
+          const mb = maskBox(base as any);
+          const reg = mb ? `x="${mb.x}" y="${mb.y}" width="${mb.w}" height="${mb.h}"` : `x="-100000" y="-100000" width="200000" height="200000"`;
+          return `<mask id="${mid}" maskUnits="userSpaceOnUse" ${reg} style="mask-type:alpha" mask-type="alpha">${this.maskShape(base as any)}</mask>`;
+        }));
         blocks.push(`<g mask="url(#${mid})" data-clipgroup="1">${run}</g>` + this.strokeOverlay(base as any));
       } else blocks.push(run);
       run = '';
@@ -142,7 +190,8 @@ class Ctx {
     return blocks;
   }
   /** Geometry-only (white, no effects/opacity) copy of a clip base, used as its alpha mask. */
-  maskShape(it: any): string {
+  maskShape(it: any): string { return it ? this.memo('mask', it, () => this.maskShapeRaw(it)) : ''; }
+  private maskShapeRaw(it: any): string {
     if (!it) return '';
     if (it.items) return `<use href="#el-${it.id}"/>`; // a layer
     const tr = isIdentity(it.m) ? '' : ` transform="${matStr(it.m)}"`;
@@ -158,7 +207,8 @@ class Ctx {
     }
   }
   /** Re-draws a clip base's outline above its clipped shading so shading never covers the line art. */
-  strokeOverlay(it: Item): string {
+  strokeOverlay(it: Item): string { return it ? this.memo('over', it, () => this.strokeOverlayRaw(it)) : ''; }
+  private strokeOverlayRaw(it: Item): string {
     if (this.o.outline || !it || (it.type !== 'path' && it.type !== 'text') || it.stroke.t === 'none' || !it.sw) return '';
     const tr = isIdentity(it.m) ? '' : ` transform="${matStr(it.m)}"`;
     const op = it.opacity < 1 ? ` opacity="${it.opacity}"` : '';
@@ -180,14 +230,22 @@ class Ctx {
       if (!l.visible || this.o.hidden?.has(l.id)) return '';
       const open = `<g id="el-${l.id}" data-layer="${l.id}"${this.common({ ...l, visible: true })}>`;
       const kids = this.blocks(l.items);
-      const str = open + kids.join('') + '</g>';
+      // clipped layers end up inside a mask group, so they need their real markup
+      if (l.clip) return open + kids.join('') + '</g>';
+      // otherwise a short stand-in: the canvas compares/patches the layer's objects one by one
+      const str = '\u0001L' + l.id + '\u0001' + inner.size;
       inner.set(str, { open, kids });
       return str;
     });
-    return strs.map(s => ({ s, ...(inner.get(s) || {}) }));
+    return strs.map(s => { const k = inner.get(s); return k ? layerBlock(k.open, k.kids) : { s }; });
   }
 }
 export interface RBlock { s: string; open?: string; kids?: string[] }
+/** A layer block whose full markup is only built if it is actually needed (it can be very large). */
+function layerBlock(open: string, kids: string[]): RBlock {
+  let full: string | null = null;
+  return { open, kids, get s() { return full ??= open + kids.join('') + '</g>'; } };
+}
 /** Page content split into blocks, plus each <defs> entry separately (for incremental canvas updates). */
 export function renderPageBlocks(doc: Doc, page: Page, o: RenderOpts = {}): { defs: string[]; blocks: RBlock[] } {
   const c = new Ctx(doc, o);
@@ -195,6 +253,32 @@ export function renderPageBlocks(doc: Doc, page: Page, o: RenderOpts = {}): { de
   return { defs: c.defs, blocks };
 }
 
+/** Bounds of an item in its parent's space (with outline), or null when unknown (text, layers…). */
+function itemBox(it: any): { x: number; y: number; w: number; h: number } | null {
+  if (!it || it.items) return null;
+  let b: { x: number; y: number; w: number; h: number } | null = null;
+  if (it.type === 'path') b = fxBox(it);
+  else if (it.type === 'image') b = { x: 0, y: 0, w: it.w, h: it.h };
+  else if (it.type === 'group') {
+    for (const c of it.children as Item[]) {
+      if (!c.visible || c.clip) continue;
+      const cb = itemBox(c); if (!cb) return null;
+      b = b ? { x: Math.min(b.x, cb.x), y: Math.min(b.y, cb.y), w: Math.max(b.x + b.w, cb.x + cb.w) - Math.min(b.x, cb.x), h: Math.max(b.y + b.h, cb.y + cb.h) - Math.min(b.y, cb.y) } : cb;
+    }
+  } else return null;
+  if (!b) return null;
+  const m = it.m as number[];
+  const xs: number[] = [], ys: number[] = [];
+  for (const [x, y] of [[b.x, b.y], [b.x + b.w, b.y], [b.x, b.y + b.h], [b.x + b.w, b.y + b.h]]) { xs.push(m[0] * x + m[2] * y + m[4]); ys.push(m[1] * x + m[3] * y + m[5]); }
+  const x0 = Math.min(...xs), y0 = Math.min(...ys);
+  return { x: x0, y: y0, w: Math.max(...xs) - x0, h: Math.max(...ys) - y0 };
+}
+/** Region for a clip base's mask (a little padding so antialiased edges aren't cut). */
+function maskBox(base: any) {
+  const b = itemBox(base); if (!b || !isFinite(b.x) || !isFinite(b.w)) return null;
+  const r = (v: number) => +v.toFixed(2);
+  return { x: r(b.x - 2), y: r(b.y - 2), w: r(b.w + 4), h: r(b.h + 4) };
+}
 /** Local bounds (with outline) of a path, for sizing its effect region; null for other object types. */
 function fxBox(it: Item): { x: number; y: number; w: number; h: number } | null {
   if (it.type !== 'path') return null;
@@ -232,8 +316,8 @@ function collectOnly(page: Page, ids: Set<string>): Item[] {
 }
 
 /** A complete standalone SVG document string. */
-export function pageToSVG(doc: Doc, page: Page, opts: { bg?: boolean; only?: Set<string> | null; box?: { x: number; y: number; w: number; h: number } } = {}): string {
-  const { defs, body } = renderPage(doc, page, { exportMode: true, only: opts.only });
+export function pageToSVG(doc: Doc, page: Page, opts: { bg?: boolean; only?: Set<string> | null; box?: { x: number; y: number; w: number; h: number }; lite?: boolean; /** output size multiplier for width/height (viewBox unchanged) */ outScale?: number } = {}): string {
+  const { defs, body } = renderPage(doc, page, { exportMode: true, only: opts.only, lite: opts.lite });
   // embed uploaded fonts used on this page so exports render them
   const used = new Set<string>();
   const visitT = (items: Item[]) => items.forEach(i => { if (i.type === 'text') used.add(i.font); else if (i.type === 'group') visitT(i.children); });
@@ -241,7 +325,7 @@ export function pageToSVG(doc: Doc, page: Page, opts: { bg?: boolean; only?: Set
   const faces = (doc.fonts || []).filter(f => used.has(f.name)).map(f => `@font-face{font-family:"${f.name.replace(/"/g, '')}";src:url(${doc.assets[f.asset]});}`).join('');
   const b = opts.box || { x: 0, y: 0, w: page.w, h: page.h };
   const bg = opts.bg !== false && page.bg ? `<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" fill="${page.bg}"/>` : '';
-  return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" width="${b.w}" height="${b.h}" viewBox="${b.x} ${b.y} ${b.w} ${b.h}"><defs>${faces ? `<style>${faces}</style>` : ''}${defs}</defs>${bg}${body}</svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" width="${+(b.w * (opts.outScale ?? 1)).toFixed(3)}" height="${+(b.h * (opts.outScale ?? 1)).toFixed(3)}" viewBox="${b.x} ${b.y} ${b.w} ${b.h}"><defs>${faces ? `<style>${faces}</style>` : ''}${defs}</defs>${bg}${body}</svg>`;
 }
 
 

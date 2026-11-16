@@ -47,6 +47,7 @@ add('file.export4k', 'Quick export PNG 4K', 'File', [], () => dlg.quickExport(40
 add('file.exportSvg', 'Export SVG', 'File', [], () => io.doExport({ format: 'svg', transparent: true, selectionOnly: false, pages: 'current', quality: 1, padding: 0 }));
 add('file.copyPng', 'Copy as PNG', 'File', ['mod+shift+c'], () => io.copyAsPNG());
 add('page.size', 'Page size…', 'File', [], () => dlg.sizeDialog('page'));
+add('doc.resolution', 'Project resolution…', 'File', [], () => dlg.resolutionDialog());
 
 // ---------- edit ----------
 add('edit.undo', 'Undo', 'Edit', ['mod+z'], () => store.undo());

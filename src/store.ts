@@ -17,6 +17,8 @@ export interface ToolOpts {
   rectRadius: number; polySides: number; starPoints: number; starInner: number;
   lineArrowEnd: boolean; lineArrowStart: boolean; lineConnect: boolean;
   fillMode: 'fill' | 'stroke'; fillRegion: boolean;
+  /** line-art fill: close gaps up to this many screen pixels */ fillGap: number;
+  lassoClip: boolean; spotSoft: number; spotBlend: string; perspSnap: boolean;
   gradientType: 'linear' | 'radial';
   textSize: number; textFont: string;
   penSmooth: boolean;
@@ -50,7 +52,7 @@ export const DEFAULT_OPTS: ToolOpts = {
   spraySize: 40, sprayDensity: 6, sprayDot: 3, sprayVar: 0.6, sprayClip: true, sprayShade: true,
   rectRadius: 0, polySides: 6, starPoints: 5, starInner: 0.5,
   lineArrowEnd: false, lineArrowStart: false, lineConnect: true,
-  fillMode: 'fill', fillRegion: false, gradientType: 'linear',
+  fillMode: 'fill', fillRegion: false, fillGap: 3, lassoClip: true, spotSoft: 0.6, spotBlend: 'normal', perspSnap: true, gradientType: 'linear',
   textSize: 36, textFont: 'Sans Serif', penSmooth: true, scaleStrokes: false,
 };
 
@@ -181,18 +183,45 @@ class Store {
   worldToScreen(p: Pt): Pt { return { x: p.x * this.view.zoom + this.view.x, y: p.y * this.view.zoom + this.view.y }; }
 
   // ---------- history ----------
-  private undoStack: { label: string; snap: string; sel: string[]; page: number }[] = [];
-  private redoStack: { label: string; snap: string; sel: string[]; page: number }[] = [];
-  private current = '';
+  private undoStack: { label: string; snap: Snap; sel: string[]; page: number }[] = [];
+  private redoStack: { label: string; snap: Snap; sel: string[]; page: number }[] = [];
+  private current: Snap = EMPTY_SNAP;
   private assetsKey = '';
   get historyLabels() { return { undo: this.undoStack.map(h => h.label), redo: this.redoStack.map(h => h.label) }; }
 
-  private snap() { const { assets, ...rest } = this.doc; return JSON.stringify(rest); }
-  resetHistory() { this.undoStack = []; this.redoStack = []; this.current = this.snap(); this.emit('history'); }
+  /**
+   * History snapshots are split per object. Pieces equal to the previous snapshot reuse the very same
+   * string, so each undo step only costs memory for what changed (instead of a full copy of the document).
+   */
+  private snap(): Snap {
+    const prev = this.current;
+    const pool = new Map<string, string>();
+    for (const pg of prev.pages) for (const l of pg.layers) for (const it of l.items) pool.set(it, it);
+    const share = (x: string) => pool.get(x) ?? x;
+    const { assets, pages, ...rest } = this.doc;
+    void assets;
+    const head = JSON.stringify(rest);
+    return {
+      head: head === prev.head ? prev.head : head,
+      pages: pages.map((pg, pi) => {
+        const { layers, ...ph } = pg;
+        const phs = JSON.stringify(ph), pp = prev.pages[pi];
+        return {
+          head: pp && pp.head === phs ? pp.head : phs,
+          layers: layers.map((l, li) => {
+            const { items, ...lh } = l;
+            const lhs = JSON.stringify(lh), pl = pp?.layers[li];
+            return { head: pl && pl.head === lhs ? pl.head : lhs, items: items.map(it => share(JSON.stringify(it))) };
+          }),
+        };
+      }),
+    };
+  }
+  resetHistory() { this.undoStack = []; this.redoStack = []; this.current = EMPTY_SNAP; this.current = this.snap(); this.emit('history'); }
   /** Call after mutating the document to record an undo step. */
   commit(label: string) {
     const s = this.snap();
-    if (s === this.current) { this.emit('doc'); return; }
+    if (snapEq(s, this.current)) { this.emit('doc'); return; }
     this.undoStack.push({ label, snap: this.current, sel: [...this.selection], page: this.pageIdx });
     if (this.undoStack.length > 200) this.undoStack.shift();
     this.redoStack = [];
@@ -202,10 +231,22 @@ class Store {
     this.emit('history');
   }
   /** Emits a re-render without recording history (used while dragging). */
-  live() { this.emit('doc'); }
-  private restore(snap: string) {
+  live(changed?: string[]) { this.liveHint = changed || null; try { this.emit('doc'); } finally { this.liveHint = null; } }
+  /** During a live update: the only objects that changed (lets the canvas skip checking the rest), or null = anything. */
+  liveHint: string[] | null = null;
+  /** Live update where only the selected objects changed. */
+  liveSel() { this.live(this.selection.slice()); }
+  private restore(snap: Snap) {
     const assets = this.doc.assets;
-    this.doc = { ...JSON.parse(snap), assets };
+    // objects that are identical in both states are kept as-is (so the canvas can reuse their rendering)
+    const live = new Map<string, Item>();
+    for (const pg of this.doc.pages) for (const l of pg.layers) for (const it of l.items) live.set(JSON.stringify(it), it);
+    const used = new Set<Item>();
+    const item = (str: string): Item => { const o = live.get(str); if (o && !used.has(o)) { used.add(o); return o; } return JSON.parse(str); };
+    this.doc = {
+      ...JSON.parse(snap.head), assets,
+      pages: snap.pages.map(pg => ({ ...JSON.parse(pg.head), layers: pg.layers.map(l => ({ ...JSON.parse(l.head), items: l.items.map(item) })) })),
+    };
     this.current = snap;
     this.pageIdx = Math.min(this.pageIdx, this.doc.pages.length - 1);
     this.selection = this.selection.filter(id => this.get(id));
@@ -258,6 +299,21 @@ class Store {
   }
 }
 
+interface Snap { head: string; pages: { head: string; layers: { head: string; items: string[] }[] }[] }
+const EMPTY_SNAP: Snap = { head: '', pages: [] };
+function snapEq(a: Snap, b: Snap): boolean {
+  if (a.head !== b.head || a.pages.length !== b.pages.length) return false;
+  for (let i = 0; i < a.pages.length; i++) {
+    const p = a.pages[i], q = b.pages[i];
+    if (p.head !== q.head || p.layers.length !== q.layers.length) return false;
+    for (let j = 0; j < p.layers.length; j++) {
+      const l = p.layers[j], m = q.layers[j];
+      if (l.head !== m.head || l.items.length !== m.items.length) return false;
+      for (let k = 0; k < l.items.length; k++) if (l.items[k] !== m.items[k]) return false;
+    }
+  }
+  return true;
+}
 interface IdxEntry { parent: Item[]; index: number; layer: Layer; path: GroupItem[]; pathIdx: number[] }
 export function findIn(items: Item[], id: string, path: GroupItem[]): { item: Item; parent: Item[]; index: number; path: GroupItem[] } | null {
   for (let i = 0; i < items.length; i++) {

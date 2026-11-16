@@ -6,6 +6,7 @@ import './tools/brushes';
 import './tools/shapes';
 import './tools/text';
 import './tools/advanced';
+import './tools/detail';
 import './commands';
 import { buildApp } from './ui/app';
 import { registerDocFonts } from './ui/fonts';
@@ -58,3 +59,7 @@ store.on(w => {
 });
 window.addEventListener('beforeunload', () => { autosave(); });
 void renderDoc;
+// handles for automated tests / scripting
+import * as modelApi from './model';
+import { newEffect as newFx } from './effects';
+(window as any).tpModel = { ...modelApi, newEffect: newFx };

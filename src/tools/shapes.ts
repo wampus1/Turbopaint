@@ -4,6 +4,7 @@ import { I } from '../ui/icons';
 import { hitTest, lastPointer, requestOverlay, zoomAt, zoomToRect } from '../canvas';
 import { label, fmt, sp, setCursor, rectScreen, backToSelect } from './helpers';
 import { blendShapes, blendPreview, basePaintColor, clipBaseId } from '../ops';
+import { fillLineArt, perspectiveSnap } from './detail';
 import { Pt, P, snapAngle, ptsBounds, inv, ap, mul } from '../geom';
 import { newPath, PathItem, ShapeMeta, PNode, SubPath, NONE, Paint, solid, Item } from '../model';
 import { snapPoint, guidesSvg, clearGuides } from '../snap';
@@ -164,7 +165,7 @@ registerTool({
   },
   move(e) {
     lJoin = store.opts.lineArrowEnd || store.opts.lineArrowStart ? null : nearEnd(e, lAttach);
-    lCur = lJoin ? lJoin.p : e.shift && lStart ? snapAngle(lStart, e) : snapPoint(e, [], e.ctrl);
+    lCur = lJoin ? lJoin.p : e.shift && lStart ? snapAngle(lStart, e) : lStart && !e.ctrl ? perspectiveSnap(lStart, snapPoint(e, [], e.ctrl)) : snapPoint(e, [], e.ctrl);
   },
   hover(e) { const h = nearEnd(e); if (JSON.stringify(h) !== JSON.stringify(lHoverEnd)) { lHoverEnd = h; requestOverlay(); } },
   up() {
@@ -357,6 +358,9 @@ registerTool({
       store.commit('Fill region');
       return;
     }
+    // between lines (line art), fill the enclosed area as a new shape under the lines
+    const hitObj = hitTest(e.sx, e.sy, { deep: true });
+    if (!hitObj && fillLineArt(e)) return;
     const t = fillTarget(e);
     if (!t) {
       if (e.x >= 0 && e.y >= 0 && e.x <= store.page.w && e.y <= store.page.h && e.ctrl) { store.page.bg = paintP.t === 'solid' ? paintP.c : null; store.commit('Background'); return; }
