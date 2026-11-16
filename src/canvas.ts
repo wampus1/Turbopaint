@@ -84,7 +84,7 @@ function renderGhosts() {
     + `<rect width="${w}" height="${h}" fill="none" stroke="var(--accent)" stroke-width="1" vector-effect="non-scaling-stroke" stroke-dasharray="4 3"/>`;
 }
 export function renderAssets() {
-  assetDefs.innerHTML = Object.entries(store.doc.assets).map(([id, url]) => `<image id="asset-${id}" href="${url}" width="100%" height="100%" preserveAspectRatio="none"/>`).join('');
+  assetDefs.innerHTML = Object.entries(store.doc.assets).filter(([, url]) => url.startsWith("data:image")).map(([id, url]) => `<image id="asset-${id}" href="${url}" width="100%" height="100%" preserveAspectRatio="none"/>`).join('');
   renderDoc();
 }
 function renderGrid() {

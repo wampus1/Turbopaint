@@ -1,4 +1,4 @@
-import { h, numInput, select, slider, checkbox, iconBtn, popover, menu, segmented, closePopover } from './dom';
+import { h, numInput, select, slider, checkbox, iconBtn, popover, menu, segmented, closePopover, inlineRename } from './dom';
 import { store } from '../store';
 import { I } from './icons';
 import { Item, PathItem, TextItem, ImageItem, BLENDS, FONTS, Paint, Layer, Effect, NONE, PatternPaint } from '../model';
@@ -9,6 +9,7 @@ import { decompose, translate, scaleM, rotateM, mul } from '../geom';
 import { renderItems } from '../render';
 import { run, shortcutFor } from '../commands';
 import { promptDialog } from './dialogs';
+import { fontSelect } from './fonts';
 import { patternEditor, addPatternLayer, patternLayersOf } from './patterns';
 import { swapSymbol, editSymbol } from './symbols';
 import { isPressed } from '../canvas';
@@ -196,7 +197,7 @@ function textSection(t: TextItem) {
   const set = (fn: (t: TextItem) => void, final: boolean, label: string) => { fn(t); final ? commit(label) : live(); };
   return section('Text', [
     h('textarea', { class: 'text-area', rows: 2, onkeydown: (e: KeyboardEvent) => e.stopPropagation(), oninput: (e: Event) => set(x => (x.text = (e.target as HTMLTextAreaElement).value), false, 'Text'), onchange: () => commit('Edit text') }, t.text),
-    h('div', { class: 'row' }, select(t.font, FONTS.map(f => ({ v: f.label, l: f.label })), v => { set(x => (x.font = v), true, 'Font'); store.opts.textFont = v; }),
+    h('div', { class: 'row' }, fontSelect(t.font, v => { set(x => (x.font = v), true, 'Font'); store.opts.textFont = v; }),
       numInput(t.size, (v, f) => set(x => (x.size = v), f, 'Font size'), { min: 1, max: 1000, unit: 'px', width: '3.5rem' })),
     h('div', { class: 'row' },
       select(String(t.weight), [300, 400, 500, 600, 700, 800, 900].map(w => ({ v: String(w), l: ({ 300: 'Light', 400: 'Regular', 500: 'Medium', 600: 'Semibold', 700: 'Bold', 800: 'Extra bold', 900: 'Black' } as any)[w] })), v => set(x => (x.weight = +v), true, 'Font weight')),
@@ -361,7 +362,7 @@ function buildLayers() {
     const open = !l.collapsed;
     const lrow = h('div', { class: 'lrow layer' + (active ? ' active' : '') + (l.visible ? '' : ' hidden-row'), draggable: 'true', 'data-layer': l.id },
       h('button', { class: 'lcaret' + (open ? ' open' : ''), html: I.chevronRight, onclick: (e: MouseEvent) => { e.stopPropagation(); l.collapsed = !l.collapsed; buildLayers(); } }),
-      h('span', { class: 'lname', ondblclick: () => promptDialog('Rename layer', l.name, v => { l.name = v || l.name; commit('Rename layer'); buildLayers(); }) }, l.name, l.clip ? h('span', { class: 'ltag' }, 'clip') : null, l.opacity < 1 ? h('span', { class: 'ltag' }, Math.round(l.opacity * 100) + '%') : null),
+      h('span', { class: 'lname', 'data-tip': 'Double-click to rename', ondblclick: (e: MouseEvent) => { e.stopPropagation(); inlineRename(e.currentTarget as HTMLElement, l.name, v => { l.name = v; commit('Rename layer'); buildLayers(); }); } }, l.name, l.clip ? h('span', { class: 'ltag' }, 'clip') : null, l.opacity < 1 ? h('span', { class: 'ltag' }, Math.round(l.opacity * 100) + '%') : null),
       h('span', { class: 'lcount' }, String(l.items.length)),
       toggleBtn(l.locked ? I.lock : I.unlock, 'Lock layer', l.locked, () => { l.locked = !l.locked; commit('Lock layer'); }),
       toggleBtn(l.visible ? I.eye : I.eyeOff, 'Show/hide layer', !l.visible, () => { l.visible = !l.visible; commit('Layer visibility'); }));
@@ -398,7 +399,7 @@ function itemRows(items: Item[], depth: number, list: HTMLElement, selSet: Set<s
       isGroup ? h('button', { class: 'lcaret' + (open ? ' open' : ''), html: I.chevronRight, onclick: (e: MouseEvent) => { e.stopPropagation(); open ? expanded.delete(it.id) : expanded.add(it.id); buildLayers(); } }) : h('span', { class: 'lcaret-sp' }),
       it.clip ? h('span', { class: 'lclip', 'data-tip': 'Clipped to the item below' }, '↳') : null,
       thumb(it),
-      h('span', { class: 'lname', ondblclick: (e: MouseEvent) => { e.stopPropagation(); promptDialog('Rename', it.name, v => { it.name = v || it.name; commit('Rename'); buildLayers(); renderProps(); }); } }, it.name, it.fx.length ? h('span', { class: 'ltag fx', html: I.fx }) : null),
+      h('span', { class: 'lname', ondblclick: (e: MouseEvent) => { e.stopPropagation(); inlineRename(e.currentTarget as HTMLElement, it.name, v => { it.name = v; commit('Rename'); buildLayers(); renderProps(); }); } }, it.name, it.fx.length ? h('span', { class: 'ltag fx', html: I.fx }) : null),
       toggleBtn(it.locked ? I.lock : I.unlock, 'Lock', it.locked, () => { it.locked = !it.locked; if (it.locked) store.selection = store.selection.filter(x => x !== it.id); commit('Lock'); store.emit('selection'); }),
       toggleBtn(it.visible ? I.eye : I.eyeOff, 'Show/hide', !it.visible, () => { it.visible = !it.visible; commit('Visibility'); }));
     row.addEventListener('click', e => {

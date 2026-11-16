@@ -26,26 +26,30 @@ Building on Linux or macOS needs Wine for the installer step. You can also run t
 
 The desktop app uses native Save dialogs for exports and projects. F11 toggles fullscreen. You can pass a `.tpaint`, `.svg` or image file to open it.
 
+**Saving:** Ctrl+S saves `<project name>.tpaint`. The desktop app saves to `Documents/TurboPaint`, or to the file you opened. In Chromium browsers it uses the file-system access API. If a file with that name already exists, TurboPaint asks before overwriting it (once per file per session). Ctrl+Shift+S is Save as….
+
 Your work autosaves to the browser (IndexedDB) and comes back when you reload. **Ctrl+S** saves a `.tpaint` project file.
 
 ## Features
 
 **Drawing tools** (keys in brackets)
 - Select (V): move, scale and rotate. It has smart guides and Alt+drag duplicates. Double-click a group to edit inside it.
-- Reshape (A): edit points and handles, bend a segment by dragging it, double-click to add a point or toggle smooth/corner.
+- Reshape (A): edit points and handles. **Click a segment to add a point**, drag a segment to bend it, double-click a point to toggle smooth/corner.
 - Pen (P): Bézier curves.
 - Pencil (N): thin outlined lines for line art and details. Smooth (Shift+N): brush over a jagged path to even it out.
+- **Brush tips**: in the Brush's **Tip** picker choose round, calligraphy, square, chisel, triangle, star, leaf, dot or splatter. Shaped tips are stamped along the stroke, with spacing, scatter, size and angle jitter, and an option to rotate with the stroke.
+- **Costume brushes**: use any costume as a brush tip (Library → Brushes, or right-click a page), or draw a new one on a brush page. Strokes made with it update when you edit the costume, and they can be tinted with the Fill colour.
 - Brush (B): supports pen pressure (or pressure simulated from mouse speed), smoothing and taper. Strokes merge with touching shapes of the same colour. It can draw inside the selection only, and has mirror, quad and radial **symmetry**.
 - Eraser (E): cuts real geometry from shapes and lines.
 - Knife (K): slices shapes into separate pieces.
-- Fill (F): Alt+click fills the **region where shapes overlap** as a new shape.
+- Fill (F): click a shape's middle to fill it or its edge to colour the outline. Clicking on shading or a pattern layer fills the object underneath, and clicking inside an unfilled outline fills it. Alt+click fills the **region where shapes overlap** as a new shape.
 - Gradient (G): drag on a shape to set the direction, then drag the end points to adjust.
 - **Spray / Stipple (J)**: sprays vector dots. It can stay inside the shape you start on and take a shade of that shape's colour.
 - **Blend (W)**: click two shapes to morph between them in steps, blending both shape and colour.
 - Text (T), Eyedropper (I), Hand (H or Space), Zoom (Z).
 - **Detail aids**: a stabilizer that pulls the line along behind your cursor, brush sizes that can stay constant on screen (zoom in for finer strokes), sub-pixel sizes down to 0.25 px, point X/Y fields while reshaping, Alt+Arrow nudges of 0.1 px, a navigator mini-map when zoomed in, and a pixel grid from 800% zoom.
 - **Live shapes**: Rectangle (R) with per-corner radius, Ellipse (O), Polygon (Y), Star (S). Shapes stay editable after resizing.
-- Line (L): optional arrowheads.
+- Line (L): **connects to other lines**. Start or end on an open line's endpoint and the two become one object. The joint becomes a normal point you can move with Reshape, and meeting both ends closes the shape. Arrowheads are optional.
 
 **Shading**
 - Shading is attached to its shape. It moves, scales, rotates, copies, deletes and reorders together with the shape. When you combine shapes (union, subtract and so on), their shading is kept and matching pieces merge.
@@ -89,6 +93,10 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 **Layers & pages**: Layers have their own opacity, blend mode and clipping, and can be merged down. You can drag items to reorder or regroup them. The layer tree shows thumbnails. A document can have several pages, like Scratch costumes, and each page has its own size and background.
 
 **Import / export**: Export PNG, JPG or WebP at **1K, 2K, 3K or 4K**, or at a custom scale. You can export the page or just the selection, with or without transparency, for one page or all pages. You can also export SVG or copy the result as a PNG. You can import SVG and images by drag-and-drop or by pasting.
+
+**Fonts**: File → Add font file… (or "+ Add font file…" in any font menu) loads TTF, OTF, WOFF or WOFF2 files. They're saved inside the drawing and embedded in SVG and PNG exports.
+
+**Interface**: drag the edges of the costume list and the right-hand panel to resize them (double-click to reset). Preferences → Interface size scales everything (also Ctrl+Alt+= / Ctrl+Alt+-). Labels collapse to icons when space is short. Layers rename in place with a double-click.
 
 **Quality of life**: Preferences (Ctrl+,), including **Return to Select**. When it's on, clicking empty canvas with the Reshape, Text, Fill, Gradient, Eyedropper or Blend tool switches back to the Select tool. Command palette (Ctrl+K). A shortcut list (**?**) where you can rebind every key. History panel, right-click menus, number fields you can drag to change and that accept maths, an outline view, a grid, snap to pixels, and copy/paste appearance.
 

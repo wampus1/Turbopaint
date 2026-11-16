@@ -3,7 +3,7 @@ import { store } from '../store';
 import { I } from '../ui/icons';
 import { hitTest, lastPointer, requestOverlay, zoomAt, zoomToRect } from '../canvas';
 import { label, fmt, sp, setCursor, rectScreen, backToSelect } from './helpers';
-import { blendShapes, basePaintColor } from '../ops';
+import { blendShapes, basePaintColor, clipBaseId } from '../ops';
 import { Pt, P, snapAngle, ptsBounds, inv, ap, mul } from '../geom';
 import { newPath, PathItem, ShapeMeta, PNode, SubPath, NONE, Paint, solid, Item } from '../model';
 import { snapPoint, guidesSvg, clearGuides } from '../snap';
@@ -97,19 +97,95 @@ function arrowHead(tip: Pt, from: Pt, size: number): SubPath {
   const a = Math.atan2(tip.y - from.y, tip.x - from.x), sp1 = 0.5;
   return { closed: false, pts: [P(tip.x - Math.cos(a - sp1) * size, tip.y - Math.sin(a - sp1) * size), P(tip.x, tip.y), P(tip.x - Math.cos(a + sp1) * size, tip.y - Math.sin(a + sp1) * size)] };
 }
+// Lines snap onto the ends of open paths: starting at an end extends that path, ending on an end joins
+// the two into one object (or closes it), and every joint is an ordinary point for the Reshape tool.
+interface EndRef { id: string; s: number; end: 'start' | 'end'; p: Pt }
+let lAttach: EndRef | null = null, lJoin: EndRef | null = null, lHoverEnd: EndRef | null = null;
+function openEnds(): EndRef[] {
+  const out: EndRef[] = [];
+  for (const it of container()) {
+    if (it.type !== 'path' || !it.visible || it.locked || it.clip || it.arrows || it.stroke.t === 'none') continue;
+    const W = store.worldMatrix(it.id);
+    itemSub(it).forEach((sub, s) => {
+      if (sub.closed || sub.pts.length < 2) return;
+      const a = sub.pts[0], z = sub.pts[sub.pts.length - 1];
+      out.push({ id: it.id, s, end: 'start', p: ap(W, a.x, a.y) }, { id: it.id, s, end: 'end', p: ap(W, z.x, z.y) });
+    });
+  }
+  return out;
+}
+function nearEnd(e: Pt, skip?: EndRef | null): EndRef | null {
+  if (!store.opts.lineConnect) return null;
+  const r = 10 / store.view.zoom;
+  let best: EndRef | null = null, bd = r;
+  for (const en of openEnds()) {
+    if (skip && en.id === skip.id && en.s === skip.s && en.end === skip.end) continue;
+    const d = Math.hypot(en.p.x - e.x, en.p.y - e.y);
+    if (d < bd) { bd = d; best = en; }
+  }
+  return best;
+}
+const reversePts = (pts: PNode[]) => [...pts].reverse().map(q => ({ ...q, ix: q.ox, iy: q.oy, ox: q.ix, oy: q.iy }));
+function editablePath(id: string): PathItem | null {
+  const it = store.get(id) as PathItem | null; if (!it || it.type !== 'path') return null;
+  if (it.shape) { it.sub = itemSub(it); delete it.shape; }
+  return it;
+}
+/** Extends path `at` with a straight segment to `to`, joining onto `join` when given. */
+function connectLine(at: EndRef, to: Pt, join: EndRef | null) {
+  const it = editablePath(at.id); if (!it) return null;
+  const Wi = inv(store.worldMatrix(it.id));
+  const sub = it.sub[at.s];
+  const local = (p: Pt) => ap(Wi, p.x, p.y);
+  if (join && join.id === at.id && join.s === at.s) { sub.closed = true; return it; }
+  if (join) {
+    const other = editablePath(join.id); if (!other) return it;
+    const toLocal = mul(Wi, store.worldMatrix(other.id));
+    const osub = other.sub[join.s];
+    const opts = osub.pts.map(q => { const pp = ap(toLocal, q.x, q.y); const hi = { x: toLocal[0] * q.ix + toLocal[2] * q.iy, y: toLocal[1] * q.ix + toLocal[3] * q.iy }; const ho = { x: toLocal[0] * q.ox + toLocal[2] * q.oy, y: toLocal[1] * q.ox + toLocal[3] * q.oy }; return { ...q, x: pp.x, y: pp.y, ix: hi.x, iy: hi.y, ox: ho.x, oy: ho.y }; });
+    if (at.end === 'end') sub.pts.push(...(join.end === 'start' ? opts : reversePts(opts)));
+    else sub.pts.unshift(...(join.end === 'end' ? opts : reversePts(opts)));
+    other.sub.splice(join.s, 1);
+    if (other !== it && !other.sub.length) store.remove(other.id);
+    else if (other === it && join.s < at.s) { /* indices shifted, nothing else refers to them */ }
+    return it;
+  }
+  const q = local(to);
+  const node = P(q.x, q.y, 0, 0, 0, 0, 'corner');
+  if (at.end === 'end') sub.pts.push(node); else sub.pts.unshift(node);
+  return it;
+}
 registerTool({
   id: 'line', label: 'Line', key: 'l', icon: I.line, cursor: 'crosshair',
-  hint: 'Drag to draw a line · Shift snaps to 15° · Arrowheads in the mode bar',
-  down(e) { lStart = snapPoint(e, [], e.ctrl); lCur = lStart; },
-  move(e) { lCur = e.shift && lStart ? snapAngle(lStart, e) : snapPoint(e, [], e.ctrl); },
+  hint: 'Drag to draw a line · Start or end on the end of another line to connect them into one object · Shift snaps to 15° · Arrowheads in the mode bar',
+  down(e) {
+    lAttach = store.opts.lineArrowEnd || store.opts.lineArrowStart ? null : nearEnd(e);
+    lStart = lAttach ? lAttach.p : snapPoint(e, [], e.ctrl); lCur = lStart; lJoin = null;
+  },
+  move(e) {
+    lJoin = store.opts.lineArrowEnd || store.opts.lineArrowStart ? null : nearEnd(e, lAttach);
+    lCur = lJoin ? lJoin.p : e.shift && lStart ? snapAngle(lStart, e) : snapPoint(e, [], e.ctrl);
+  },
+  hover(e) { const h = nearEnd(e); if (JSON.stringify(h) !== JSON.stringify(lHoverEnd)) { lHoverEnd = h; requestOverlay(); } },
   up() {
-    if (!lStart || !lCur || Math.hypot(lCur.x - lStart.x, lCur.y - lStart.y) < 0.5) { lStart = lCur = null; return; }
+    if (!lStart || !lCur || Math.hypot(lCur.x - lStart.x, lCur.y - lStart.y) < 0.5) { lStart = lCur = null; lAttach = lJoin = null; return; }
+    // starting on empty space but ending on an end: extend that path backwards instead
+    let at = lAttach, join = lJoin, to = lCur;
+    if (!at && join) { at = join; join = null; to = lStart; }
+    if (at) {
+      const it = connectLine(at, to, join);
+      lStart = lCur = null; lAttach = lJoin = null; clearGuides();
+      if (it) { store.selection = [it.id]; store.commit(join ? 'Join lines' : 'Extend line'); store.emit('selection'); }
+      return;
+    }
     const sw = store.strokeWidth || 4;
     const sub: SubPath[] = [{ closed: false, pts: [P(lStart.x, lStart.y), P(lCur.x, lCur.y)] }];
+    const arrows = store.opts.lineArrowEnd || store.opts.lineArrowStart;
     if (store.opts.lineArrowEnd) sub.push(arrowHead(lCur, lStart, sw * 3 + 6));
     if (store.opts.lineArrowStart) sub.push(arrowHead(lStart, lCur, sw * 3 + 6));
     const stroke: Paint = store.stroke.t === 'none' ? (store.fill.t === 'none' ? solid('#000000ff') : JSON.parse(JSON.stringify(store.fill))) : store.defaultStroke();
     const it = newPath(sub, NONE, stroke.t === 'none' ? solid('#000000ff') : stroke, sw, 'Line');
+    if (arrows) it.arrows = true;
     const pi = parentInv(); if (pi) it.sub = it.sub.map(s => ({ ...s, pts: s.pts.map(p => { const q = ap(pi, p.x, p.y); return { ...p, x: q.x, y: q.y }; }) }));
     container().push(it);
     lStart = lCur = null; clearGuides();
@@ -118,14 +194,17 @@ registerTool({
   },
   overlay() {
     let s = guidesSvg();
+    const ring = (en: EndRef | null, cls: string) => { if (!en) return ''; const q = sp(en.p); return `<circle cx="${q.x}" cy="${q.y}" r="7" class="ov-end ${cls}"/>`; };
     if (lStart && lCur) {
       const a = sp(lStart), b = sp(lCur);
       s += `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" class="ov-preview" style="stroke-width:${Math.max(1, (store.strokeWidth || 4) * store.view.zoom)}"/>`;
+      s += ring(lAttach, 'from') + ring(lJoin, 'to');
       const deg = Math.round((Math.atan2(-(lCur.y - lStart.y), lCur.x - lStart.x) * 180) / Math.PI);
-      s += label(b.x, b.y + 16, `${fmt(Math.hypot(lCur.x - lStart.x, lCur.y - lStart.y))} px · ${deg}°`);
-    }
+      s += label(b.x, b.y + 16, lJoin ? (lAttach && lJoin.id === lAttach.id && lJoin.s === lAttach.s ? 'close shape' : 'join') : `${fmt(Math.hypot(lCur.x - lStart.x, lCur.y - lStart.y))} px · ${deg}°`);
+    } else s += ring(lHoverEnd, 'from');
     return s;
   },
+  deactivate() { lHoverEnd = null; },
 });
 
 // ---------- pen ----------
@@ -211,7 +290,39 @@ registerTool({
 let closing = false;
 
 // ---------- fill ----------
-let fillHover: string | null = null;
+let fillHover: string | null = null, fillOnStroke = false;
+/**
+ * What the Fill tool would paint at a point: shading / pattern layers resolve to the object they sit on,
+ * clicking inside an unfilled closed outline still finds it, and a click that only touches an outline targets the outline.
+ */
+function fillTarget(e: PEvt): { id: string; onStroke: boolean } | null {
+  const P = new paper.Point(e.x, e.y);
+  const geomOf = (it: PathItem) => toPaper(itemSub(it), store.worldMatrix(it.id), it.rule);
+  let id = hitTest(e.sx, e.sy, { deep: true });
+  if (id) {
+    const base = clipBaseId(id);
+    if (base && base !== id) id = base;
+    const it = store.get(id)!;
+    if (it.type === 'path' && it.stroke.t !== 'none' && it.sw > 0) {
+      const closed = itemSub(it).some(s => s.closed) || it.fill.t !== 'none';
+      const inside = closed && geomOf(it).contains(P);
+      return { id, onStroke: !inside };
+    }
+    return { id, onStroke: false };
+  }
+  // an unfilled closed shape doesn't catch clicks in its middle, so test its geometry
+  const visit = (items: Item[]): string | null => {
+    for (let i = items.length - 1; i >= 0; i--) {
+      const it = items[i];
+      if (!it.visible || it.locked || it.clip) continue;
+      if (it.type === 'group') { const r = visit(it.children); if (r) return r; continue; }
+      if (it.type === 'path' && it.fill.t === 'none' && itemSub(it).some(s => s.closed) && geomOf(it).contains(P)) return it.id;
+    }
+    return null;
+  };
+  const found = visit(container());
+  return found ? { id: found, onStroke: false } : null;
+}
 function applyPaint(it: Item, which: 'fill' | 'stroke', p: Paint) {
   if (it.type === 'group') { it.children.forEach(c => applyPaint(c, which, p)); return; }
   if (it.type === 'image' || it.type === 'symbol') return;
@@ -246,23 +357,23 @@ registerTool({
       store.commit('Fill region');
       return;
     }
-    const id = hitTest(e.sx, e.sy, { deep: true });
-    if (!id) {
+    const t = fillTarget(e);
+    if (!t) {
       if (e.x >= 0 && e.y >= 0 && e.x <= store.page.w && e.y <= store.page.h && e.ctrl) { store.page.bg = paintP.t === 'solid' ? paintP.c : null; store.commit('Background'); return; }
       backToSelect();
       return;
     }
-    const it = store.get(id)!;
-    const which = e.shift || store.opts.fillMode === 'stroke' ? 'stroke' : 'fill';
+    const it = store.get(t.id)!;
+    const which = e.shift || store.opts.fillMode === 'stroke' || t.onStroke ? 'stroke' : 'fill';
     applyPaint(it, which, which === 'stroke' ? (store.stroke.t === 'none' ? paintP : store.stroke) : paintP);
-    store.commit(which === 'fill' ? 'Fill' : 'Outline color');
+    store.commit(which === 'fill' ? 'Fill' : 'Outline colour');
   },
-  hover(e) { const id = hitTest(e.sx, e.sy, { deep: true }); if (id !== fillHover) { fillHover = id; requestOverlay(); } },
+  hover(e) { const t = fillTarget(e); const id = t?.id || null; if (id !== fillHover || !!t?.onStroke !== fillOnStroke) { fillHover = id; fillOnStroke = !!t?.onStroke; requestOverlay(); } },
   overlay() {
     if (!fillHover) return '';
     const b = store.bounds(fillHover); if (!b) return '';
     const r = rectScreen(b);
-    return `<rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" class="ov-hover"/>`;
+    return `<rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" class="ov-hover"/>` + (lastPointer ? label(lastPointer.sx, lastPointer.sy + 20, fillOnStroke || store.opts.fillMode === 'stroke' ? 'Outline' : 'Fill') : '');
   },
 });
 

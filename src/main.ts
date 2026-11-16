@@ -8,6 +8,8 @@ import './tools/text';
 import './tools/advanced';
 import './commands';
 import { buildApp } from './ui/app';
+import { registerDocFonts } from './ui/fonts';
+store.on(w => { if (w === 'assets') registerDocFonts(); });
 import { fit, renderAssets, renderDoc } from './canvas';
 import { autosave, loadAutosave, countItems, importFile } from './io';
 import { newDoc } from './model';
@@ -17,6 +19,8 @@ import { selectionOverlay } from './tools/select';
 // show the selection outline while drawing with other tools
 overlayExtras.push(() => (store.tool === 'select' || store.tool === 'direct' || store.tool === 'gradient' ? '' : selectionOverlay(null, false)));
 
+import { applyUiScale } from './ui/dialogs';
+applyUiScale();
 const { toast } = buildApp(document.getElementById('root')!);
 store.resetHistory();
 renderAssets();

@@ -310,3 +310,31 @@ export function patternLayersOf(id: string) {
   for (let i = f.index + 1; i < f.parent.length && f.parent[i].clip; i++) { const c = f.parent[i]; if (c.type === 'path' && c.fill.t === 'pattern') out.push(c); }
   return out;
 }
+
+// ======================= costume brushes =======================
+/** Makes a page (costume) usable as a brush tip and selects it. */
+export function pageToBrush(pageId = store.page.id, quiet = false) {
+  const page = store.doc.pages.find(p => p.id === pageId); if (!page) return;
+  page.brush = true;
+  store.opts.brushTip = 'brush:' + page.id; store.opts.brushNib = 'round';
+  store.savePrefs();
+  store.commit('Use page as brush'); store.emit('pages'); store.emit('opts');
+  if (!quiet) toast(`“${page.name}” is now a brush tip. Pick the Brush and paint with it`);
+}
+export function stopPageBrush(pageId = store.page.id) {
+  const page = store.doc.pages.find(p => p.id === pageId); if (!page) return;
+  delete page.brush;
+  if (store.opts.brushTip === 'brush:' + page.id) store.opts.brushTip = 'round';
+  store.commit('Stop using page as brush'); store.emit('pages'); store.emit('opts');
+}
+/** Creates an empty brush page and opens it for drawing the tip. */
+export function newBrushPage(size = 64) {
+  const page = newPage(`Brush ${store.doc.pages.filter(p => p.brush).length + 1}`, size, size);
+  page.brush = true;
+  store.doc.pages.push(page);
+  store.opts.brushTip = 'brush:' + page.id; store.opts.brushNib = 'round'; store.savePrefs();
+  store.commit('New brush page');
+  goToPage(page.id);
+  toast('Draw your brush tip. Strokes made with it update when you edit this page');
+}
+export const brushPages = () => store.doc.pages.filter(p => p.brush);

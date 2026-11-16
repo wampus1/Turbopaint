@@ -204,9 +204,26 @@ export function prefsDialog() {
     checkbox(p.snapPixel, 'Snap to whole pixels', v => { p.snapPixel = v; save(); }),
     row('Grid size', numInput(p.gridSize, v => { p.gridSize = Math.max(2, v); save(); }, { min: 2, max: 500, unit: 'px', width: '5rem' })),
     h('div', { class: 'pref-sec' }, 'Appearance'),
+    row('Interface size', segmented(String(p.uiScale || 1), [{ v: '0.85', l: 'Small' }, { v: '1', l: 'Normal' }, { v: '1.15', l: 'Large' }, { v: '1.3', l: 'Extra large' }], v => { p.uiScale = +v; save(); applyUiScale(); })),
     row('Theme', segmented(p.theme, [{ v: 'dark', l: 'Dark' }, { v: 'light', l: 'Light' }], v => { p.theme = v; save(); })),
     row('Accent', segmented(p.accent, [{ v: 'red', l: 'Red' }, { v: 'purple', l: 'Purple' }, { v: 'blue', l: 'Blue' }, { v: 'green', l: 'Green' }], v => { p.accent = v; save(); })),
     checkbox(p.dimOutside, 'Dim everything outside the page', v => { p.dimOutside = v; save(); }),
     checkbox(p.showGrid, 'Show grid', v => { p.showGrid = v; save(); }));
   modal('Preferences', body, [{ label: 'Done', primary: true }]);
+}
+
+/** Scales the whole interface (all sizes are in rem). */
+export function applyUiScale() {
+  document.documentElement.style.fontSize = 16 * (store.prefs.uiScale || 1) + 'px';
+  window.dispatchEvent(new Event('resize'));
+}
+
+/** A yes/no question that resolves to true when the user confirms. */
+export function confirmAsync(title: string, text: string, ok: string): Promise<boolean> {
+  return new Promise(res => {
+    let answered = false;
+    modal(title, h('p', { class: 'para' }, text), [
+      { label: 'Cancel', run: () => { answered = true; res(false); } },
+      { label: ok, primary: true, run: () => { answered = true; res(true); } }], { onClose: () => { if (!answered) res(false); } });
+  });
 }

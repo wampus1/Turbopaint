@@ -202,9 +202,14 @@ function collectOnly(page: Page, ids: Set<string>): Item[] {
 /** A complete standalone SVG document string. */
 export function pageToSVG(doc: Doc, page: Page, opts: { bg?: boolean; only?: Set<string> | null; box?: { x: number; y: number; w: number; h: number } } = {}): string {
   const { defs, body } = renderPage(doc, page, { exportMode: true, only: opts.only });
+  // embed uploaded fonts used on this page so exports render them
+  const used = new Set<string>();
+  const visitT = (items: Item[]) => items.forEach(i => { if (i.type === 'text') used.add(i.font); else if (i.type === 'group') visitT(i.children); });
+  page.layers.forEach(l => visitT(l.items));
+  const faces = (doc.fonts || []).filter(f => used.has(f.name)).map(f => `@font-face{font-family:"${f.name.replace(/"/g, '')}";src:url(${doc.assets[f.asset]});}`).join('');
   const b = opts.box || { x: 0, y: 0, w: page.w, h: page.h };
   const bg = opts.bg !== false && page.bg ? `<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" fill="${page.bg}"/>` : '';
-  return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" width="${b.w}" height="${b.h}" viewBox="${b.x} ${b.y} ${b.w} ${b.h}"><defs>${defs}</defs>${bg}${body}</svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" width="${b.w}" height="${b.h}" viewBox="${b.x} ${b.y} ${b.w} ${b.h}"><defs>${faces ? `<style>${faces}</style>` : ''}${defs}</defs>${bg}${body}</svg>`;
 }
 
 

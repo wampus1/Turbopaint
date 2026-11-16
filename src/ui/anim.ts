@@ -10,7 +10,7 @@ import { zip, unzip, md5 } from '../zip';
 import { setOnionProvider } from '../canvas';
 
 /** Costume pages = everything except pattern tiles and symbols. */
-export const costumePages = () => store.doc.pages.filter(p => !p.pattern && !p.symbol);
+export const costumePages = () => store.doc.pages.filter(p => !p.pattern && !p.symbol && !p.brush);
 
 // ---------- onion skin ----------
 setOnionProvider(() => {

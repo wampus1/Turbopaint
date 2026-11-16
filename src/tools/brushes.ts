@@ -4,9 +4,9 @@ import { store } from '../store';
 import { I } from '../ui/icons';
 import { hitTest, requestOverlay, lastPointer } from '../canvas';
 import { brushCursor, sp } from './helpers';
-import { paper, fromPaper, toPaper, itemSub, mul, inv, Pt, subBounds, rectsIntersect, transformSub } from '../geom';
+import { paper, fromPaper, toPaper, itemSub, mul, inv, Pt, subBounds, rectsIntersect, transformSub, subToD } from '../geom';
 import type { Mat } from '../model';
-import { PathItem, Item, newPath, solid, NONE, uid, newGroup } from '../model';
+import { PathItem, Item, newPath, solid, NONE, uid, newGroup, SubPath } from '../model';
 import { shade, normHex } from '../color';
 import { basePaintColor, addShadePiece, styleEffects, unifiedLight, unifiedShadow, ShadeStyle } from '../ops';
 import { newEffect } from '../effects';
@@ -68,7 +68,7 @@ function polyD(poly: Pt[]) {
 /** With a flat nib, stroke width follows the drawing direction relative to the nib angle. */
 function nibPts(points: SP[]): SP[] {
   const o = store.opts;
-  if (o.brushNib !== 'flat' || points.length < 2) return points;
+  if ((o.brushNib !== 'flat' && o.brushTip !== 'calligraphy') || points.length < 2) return points;
   const a = (o.nibAngle * Math.PI) / 180;
   const out: SP[] = [];
   let prev = 0.5;
@@ -83,8 +83,109 @@ function nibPts(points: SP[]): SP[] {
 }
 function brushOpts() {
   const o = store.opts;
-  if (o.brushNib === 'flat') return { taper: o.brushTaper, pressure: true, thin: 0.95, smoothing: o.brushSmoothing };
+  if (o.brushNib === 'flat' || o.brushTip === 'calligraphy') return { taper: o.brushTaper, pressure: true, thin: 0.95, smoothing: o.brushSmoothing };
   return { taper: o.brushTaper, pressure: o.brushPressure, smoothing: o.brushSmoothing };
+}
+
+// ---------- shaped tips (stamped along the stroke) ----------
+const K = 0.5523;
+const N = (x: number, y: number, ix = 0, iy = 0, ox = 0, oy = 0) => ({ x, y, ix, iy, ox, oy });
+/** Unit-sized tip outlines (about -0.5..0.5), all wound clockwise so overlapping stamps fill solidly. */
+export const TIP_SHAPES: Record<string, () => SubPath[]> = {
+  square: () => [{ closed: true, pts: [N(-0.5, -0.5), N(0.5, -0.5), N(0.5, 0.5), N(-0.5, 0.5)] }],
+  chisel: () => [{ closed: true, pts: [N(-0.5, -0.11), N(0.5, -0.11), N(0.5, 0.11), N(-0.5, 0.11)] }],
+  triangle: () => [{ closed: true, pts: [N(0, -0.55), N(0.5, 0.4), N(-0.5, 0.4)] }],
+  star: () => [{ closed: true, pts: Array.from({ length: 10 }, (_, i) => { const a = -Math.PI / 2 + (i * Math.PI) / 5, r = i % 2 ? 0.22 : 0.52; return N(Math.cos(a) * r, Math.sin(a) * r); }) }],
+  leaf: () => [{ closed: true, pts: [N(0, -0.5, -0.42, 0.35, 0.42, 0.35), N(0, 0.5, 0.42, -0.35, -0.42, -0.35)] }],
+  dot: () => [{ closed: true, pts: [N(0, -0.5, -0.5 * K, 0, 0.5 * K, 0), N(0.5, 0, 0, -0.5 * K, 0, 0.5 * K), N(0, 0.5, 0.5 * K, 0, -0.5 * K, 0), N(-0.5, 0, 0, 0.5 * K, 0, -0.5 * K)] }],
+  splatter: () => Array.from({ length: 5 }, () => { const a = Math.random() * 6.28, d = Math.random() * 0.4, r = 0.06 + Math.random() * 0.14, cx = Math.cos(a) * d, cy = Math.sin(a) * d;
+    return { closed: true, pts: [N(cx, cy - r, -r * K, 0, r * K, 0), N(cx + r, cy, 0, -r * K, 0, r * K), N(cx, cy + r, r * K, 0, -r * K, 0), N(cx - r, cy, 0, r * K, 0, -r * K)] }; }),
+};
+export const BUILTIN_TIPS = ['round', 'calligraphy', 'square', 'chisel', 'triangle', 'star', 'leaf', 'dot', 'splatter'];
+const isStampTip = () => { const t = store.opts.brushTip; return t !== 'round' && t !== 'calligraphy' && !!t; };
+interface Stamp { x: number; y: number; s: number; a: number }
+/** Places stamps along the stroke at the chosen spacing, with pressure, direction and jitter. */
+function placeStamps(points: SP[]): Stamp[] {
+  const o = store.opts, size = sz(o.brushSize);
+  const step = Math.max(0.3, size * o.tipSpacing);
+  const out: Stamp[] = [];
+  const rnd = (k: number) => (Math.random() * 2 - 1) * k;
+  const add = (x: number, y: number, p: number, dir: number) => {
+    const pf = o.brushPressure && (penInput || o.brushSimulate) ? 0.35 + p * 1.3 : 1;
+    const s = size * pf * (1 - Math.random() * o.tipSizeJitter);
+    const a = (o.tipFollow ? dir : 0) + (rnd(o.tipAngleJitter) * Math.PI) / 180;
+    const sc = rnd(o.tipScatter) * size;
+    out.push({ x: x - Math.sin(dir) * sc, y: y + Math.cos(dir) * sc, s, a });
+  };
+  if (points.length === 1) { add(points[0][0], points[0][1], points[0][2], 0); return out; }
+  let carry = 0;
+  add(points[0][0], points[0][1], points[0][2], Math.atan2(points[1][1] - points[0][1], points[1][0] - points[0][0]));
+  for (let i = 1; i < points.length; i++) {
+    const [x0, y0, p0] = points[i - 1], [x1, y1, p1] = points[i];
+    const L = Math.hypot(x1 - x0, y1 - y0); if (!L) continue;
+    const dir = Math.atan2(y1 - y0, x1 - x0);
+    let t = step - carry;
+    while (t <= L) { const k = t / L; add(x0 + (x1 - x0) * k, y0 + (y1 - y0) * k, p0 + (p1 - p0) * k, dir); t += step; }
+    carry = L - (t - step);
+    if (out.length > 2000) break;
+  }
+  return out;
+}
+function stampSubs(st: Stamp, tip: string): SubPath[] {
+  const c = Math.cos(st.a) * st.s, sn = Math.sin(st.a) * st.s;
+  const tf = (x: number, y: number) => ({ x: st.x + x * c - y * sn, y: st.y + x * sn + y * c });
+  const tv = (x: number, y: number) => ({ x: x * c - y * sn, y: x * sn + y * c });
+  return (TIP_SHAPES[tip] || TIP_SHAPES.dot)().map(sb => ({ closed: true, pts: sb.pts.map(q => { const p = tf(q.x, q.y), hi = tv(q.ix, q.iy), ho = tv(q.ox, q.oy); return { x: p.x, y: p.y, ix: hi.x, iy: hi.y, ox: ho.x, oy: ho.y }; }) }));
+}
+function commitStamps(strokes: SP[][]) {
+  const o = store.opts, tip = o.brushTip;
+  const stamps = strokes.flatMap(m => placeStamps(m));
+  if (!stamps.length) return;
+  const cont = container();
+  const P = store.scope ? store.worldMatrix(store.scope) : [1, 0, 0, 1, 0, 0] as Mat;
+  const Pi = inv(P);
+  if (tip.startsWith('brush:')) {
+    const page = store.doc.pages.find(p => p.id === tip.slice(6)); if (!page) return;
+    const k = 1 / Math.max(page.w, page.h);
+    const g = newGroup(stamps.map(st => {
+      const c = Math.cos(st.a) * st.s * k, sn = Math.sin(st.a) * st.s * k;
+      const local: Mat = [c, sn, -sn, c, st.x - (c * page.w / 2 - sn * page.h / 2), st.y - (sn * page.w / 2 + c * page.h / 2)];
+      return { id: uid(), name: page.name, type: 'symbol', page: page.id, visible: true, locked: false, opacity: 1, blend: 'normal', m: mul(Pi, local), fx: [] } as Item;
+    }), 'Brush stroke · ' + page.name);
+    if (o.tipTint && store.fill.t === 'solid') g.fx.push({ ...newEffect('colorOverlay'), p: { color: store.fill.c.slice(0, 7), opacity: 1 } });
+    cont.push(g);
+    store.commit('Costume brush');
+    return;
+  }
+  const fillPaint = store.fill.t === 'none' ? solid('#000000ff') : JSON.parse(JSON.stringify(store.fill));
+  let sub = stamps.flatMap(st => stampSubs(st, tip));
+  if (o.brushInside) {
+    const target = store.selectedPaths()[0];
+    if (target) { const g = toPaper(sub).intersect(worldGeom(target)); if (area(g) < 0.5) return; sub = fromPaper(g); }
+  }
+  const it = newPath(sub, fillPaint, NONE, 0, 'Brush stroke');
+  it.sub = it.sub.map(sb => ({ ...sb, pts: sb.pts.map(q => { const a = { x: Pi[0] * q.x + Pi[2] * q.y + Pi[4], y: Pi[1] * q.x + Pi[3] * q.y + Pi[5] }; return { ...q, x: a.x, y: a.y, ix: Pi[0] * q.ix + Pi[2] * q.iy, iy: Pi[1] * q.ix + Pi[3] * q.iy, ox: Pi[0] * q.ox + Pi[2] * q.oy, oy: Pi[1] * q.ox + Pi[3] * q.oy }; }) }));
+  cont.push(it);
+  store.selection = [];
+  store.commit('Brush');
+}
+function stampPreview(strokes: SP[][]): string {
+  const tip = store.opts.brushTip, z = store.view.zoom, v = store.view;
+  const stamps = strokes.flatMap(m => placeStamps(m)).slice(0, 600);
+  if (tip.startsWith('brush:')) return stamps.map(st => { const q = sp(st); const r = (st.s * z) / 2; return `<rect x="${q.x - r}" y="${q.y - r}" width="${2 * r}" height="${2 * r}" transform="rotate(${(st.a * 180) / Math.PI} ${q.x} ${q.y})" class="ov-stamp"/>`; }).join('');
+  const sub = stamps.flatMap(st => stampSubs(st, tip === 'splatter' ? 'dot' : tip));
+  return `<path d="${subToD(transformSub(sub, [z, 0, 0, z, v.x, v.y]))}" class="ov-stroke" style="fill:${previewColor()}"/>`;
+}
+/** Small preview of a tip for pickers. */
+export function tipPreviewSvg(tip: string): string {
+  if (tip === 'round') return '<svg viewBox="0 0 40 20"><path d="M3 14C10 3 18 3 22 10s10 7 15-4" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"/></svg>';
+  if (tip === 'calligraphy') return '<svg viewBox="0 0 40 20"><path d="M3 15 C10 2 18 2 22 10 S32 17 37 4 L35 3 C30 14 24 12 20 8 S8 1 1 13Z" fill="currentColor"/></svg>';
+  const pts: SP[] = Array.from({ length: 30 }, (_, i) => [3 + i * 1.2, 10 + Math.sin(i / 4.5) * 5, 0.5]);
+  const step = 5, stamps: Stamp[] = [];
+  for (let x = 4; x <= 36; x += step) stamps.push({ x, y: 10 + Math.sin((x - 3) / 5.4) * 5, s: 7, a: 0 });
+  void pts;
+  const sub = stamps.flatMap(st => stampSubs(st, tip));
+  return `<svg viewBox="0 0 40 20"><path d="${subToD(sub)}" fill="currentColor"/></svg>`;
 }
 
 // ---------- symmetry ----------
@@ -144,6 +245,7 @@ export const brushTool: Tool = {
     if (!pts.length) return;
     if (pts.length === 1) pts.push([pts[0][0] + 0.1, pts[0][1] + 0.1, pts[0][2]]);
     lastEnd = { x: pts[pts.length - 1][0], y: pts[pts.length - 1][1] };
+    if (isStampTip()) { commitStamps(mirrored(pts)); pts = []; return; }
     let g: paper.PathItem | null = null;
     for (const m of mirrored(pts)) {
       const sg = strokeGeom(nibPts(m), sz(o.brushSize), brushOpts());
@@ -188,7 +290,8 @@ export const brushTool: Tool = {
     let s = symmetryOverlay();
     if (drawing && pts.length) {
       const o = store.opts;
-      for (const m of mirrored(pts)) s += `<path d="${polyD(outline(nibPts(m), sz(o.brushSize), brushOpts()))}" class="ov-stroke" style="fill:${previewColor()}"/>`;
+      if (isStampTip()) s += stampPreview(mirrored(pts));
+      else for (const m of mirrored(pts)) s += `<path d="${polyD(outline(nibPts(m), sz(o.brushSize), brushOpts()))}" class="ov-stroke" style="fill:${previewColor()}"/>`;
     }
     return s + stabOverlay() + brushCursor(sz(store.opts.brushSize), lastPointer);
   },

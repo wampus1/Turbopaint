@@ -16,6 +16,7 @@ type Drag =
   | null;
 
 let sel: NodeRef[] = [];
+let lastInsert = 0;
 let drag: Drag = null;
 let hoverSeg: { id: string; s: number; i: number; t: number; p: Pt } | null = null;
 const key = (r: NodeRef) => `${r.id}:${r.s}:${r.i}`;
@@ -140,7 +141,7 @@ export function setSelectedPoint(x: number, y: number, final: boolean) {
 
 export const directTool: Tool = {
   id: 'direct', label: 'Reshape', key: 'a', icon: I.direct,
-  hint: 'Drag points/handles · Drag a segment to bend it · Double-click segment to add point · Double-click point to toggle smooth · Alt+drag handle breaks it · Del removes points',
+  hint: 'Drag points/handles · Click a segment to add a point · Drag a segment to bend it · Double-click point to toggle smooth · Alt+drag handle breaks it · Del removes points',
   cursor: 'default',
   activate() { sel = []; },
   deactivate() { sel = []; },
@@ -236,7 +237,13 @@ export const directTool: Tool = {
       return;
     }
     if (d.k === 'nodes' && !d.moved) return;
-    if (d.k === 'segment' && dist(d.start, e) * store.view.zoom < 1) return;
+    if (d.k === 'segment' && dist(d.start, e) * store.view.zoom < 2) {
+      // a plain click on a segment adds a point there
+      d.live.reset();
+      const r = insertNode(d.id, d.s, d.i, d.t);
+      if (r) { sel = [r]; lastInsert = Date.now(); store.commit('Add point'); }
+      return;
+    }
     store.commit(d.k === 'handle' ? 'Edit handle' : d.k === 'segment' ? 'Bend segment' : 'Move points');
   },
   hover(e) {
@@ -247,6 +254,7 @@ export const directTool: Tool = {
     if (prev !== hoverSeg) requestOverlay();
   },
   dblclick(e) {
+    if (Date.now() - lastInsert < 500) return; // the first click of this double-click already added a point
     const n = hitNode(e);
     if (n) { toggleSmooth(n); store.commit('Point type'); return; }
     const seg = hitSegment(e);

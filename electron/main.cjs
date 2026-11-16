@@ -47,6 +47,29 @@ function createWindow() {
   });
 }
 
+// ---- project files: save next to a known path, ask before overwriting (the renderer shows the prompt) ----
+const { dialog } = require('electron');
+const projectsDir = () => path.join(app.getPath('documents'), 'TurboPaint');
+ipcMain.handle('tp:save-info', (_e, name, preferred) => {
+  const target = preferred && path.basename(preferred) === name ? preferred : path.join(projectsDir(), name);
+  return { path: target, dir: path.dirname(target), exists: fs.existsSync(target) };
+});
+ipcMain.handle('tp:write', (_e, target, text) => {
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, text, 'utf8');
+  return true;
+});
+ipcMain.handle('tp:save-as', async (_e, name) => {
+  const r = await dialog.showSaveDialog(win, { defaultPath: path.join(projectsDir(), name), filters: [{ name: 'TurboPaint drawing', extensions: ['tpaint'] }] });
+  return r.canceled ? null : r.filePath;
+});
+ipcMain.handle('tp:open', async () => {
+  const r = await dialog.showOpenDialog(win, { defaultPath: projectsDir(), properties: ['openFile'], filters: [{ name: 'TurboPaint drawing', extensions: ['tpaint', 'json'] }, { name: 'Images & SVG', extensions: ['svg', 'png', 'jpg', 'jpeg', 'webp', 'gif'] }] });
+  if (r.canceled || !r.filePaths[0]) return null;
+  const p = r.filePaths[0];
+  return { path: p, name: path.basename(p), data: fs.readFileSync(p).toString('base64') };
+});
+
 ipcMain.handle('tp:pending-file', () => {
   if (!pendingFile) return null;
   const p = pendingFile; pendingFile = null;

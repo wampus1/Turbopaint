@@ -189,3 +189,24 @@ export function segmented<T extends string>(value: T, options: { v: T; l?: strin
   });
   return wrap;
 }
+
+/** Turns a label into a text box in place; Enter or clicking away saves, Escape cancels. */
+export function inlineRename(label: HTMLElement, current: string, done: (v: string) => void) {
+  const inp = h('input', { class: 'inline-rename', value: current, spellcheck: 'false' }) as HTMLInputElement;
+  const saved = [...label.childNodes];
+  label.replaceChildren(inp);
+  inp.focus(); inp.select();
+  let finished = false;
+  const finish = (ok: boolean) => {
+    if (finished) return; finished = true;
+    const v = inp.value.trim();
+    label.replaceChildren(...saved);
+    if (ok && v && v !== current) done(v);
+  };
+  inp.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') finish(true); if (e.key === 'Escape') finish(false); });
+  inp.addEventListener('blur', () => finish(true));
+  inp.addEventListener('pointerdown', e => e.stopPropagation());
+  inp.addEventListener('click', e => e.stopPropagation());
+}
+// Escape closes any open popover (colour picker, menus, tip picker…)
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && openPop && !document.querySelector('.modal-wrap')) { e.stopPropagation(); closePopover(); } }, true);

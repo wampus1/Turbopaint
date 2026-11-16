@@ -36,7 +36,9 @@ const two = () => store.selection.length > 1;
 add('file.new', 'New drawing…', 'File', ['mod+alt+n'], () => dlg.sizeDialog('new'));
 add('file.open', 'Open…', 'File', ['mod+o'], () => io.openProject());
 add('file.save', 'Save project', 'File', ['mod+s'], () => io.saveProject());
+add('file.saveAs', 'Save as…', 'File', ['mod+shift+s'], () => io.saveProject(true));
 add('file.import', 'Import image / SVG…', 'File', ['mod+i'], async () => { const fs = await io.pickFile('image/*,.svg', true); for (const f of fs) await io.importFile(f); });
+add('file.addFont', 'Add font file…', 'File', [], () => import('./ui/fonts').then(m => m.addFonts()));
 add('file.export', 'Export…', 'File', ['mod+e'], () => dlg.exportDialog());
 add('file.export1k', 'Quick export PNG 1K', 'File', [], () => dlg.quickExport(1024));
 add('file.export2k', 'Quick export PNG 2K', 'File', ['mod+shift+e'], () => dlg.quickExport(2048));
@@ -133,6 +135,9 @@ add('pattern.newPage', 'New pattern page (draw a tile with every tool)', 'Patter
 add('pattern.fromPage', 'Use this costume as a pattern', 'Patterns', [], () => pat.pageToPattern(), () => !store.page.pattern);
 add('pattern.stopPage', 'Stop using this costume as a pattern tile', 'Patterns', [], () => pat.stopPagePattern(), () => !!store.page.pattern);
 add('pattern.layer', 'Add pattern layer to selection', 'Patterns', ['mod+shift+b'], () => { const ids = pat.addPatternLayer(); if (ids?.length) (window as any).tpToast?.('Pattern layer added. Edit it in Properties → Pattern layers'); }, has);
+add('brush.newPage', 'New brush page (draw a tip with every tool)', 'Library', [], () => pat.newBrushPage());
+add('brush.fromPage', 'Use this costume as a brush', 'Library', [], () => pat.pageToBrush(), () => !store.page.brush);
+add('brush.stopPage', 'Stop using this costume as a brush', 'Library', [], () => pat.stopPageBrush(), () => !!store.page.brush);
 add('pattern.back', 'Back from pattern page', 'Patterns', [], () => pat.backFromPattern(), () => !!pat.patternReturnPage());
 add('fx.clear', 'Clear effects', 'Effects', [], () => { store.selected().forEach(i => (i.fx = [])); store.commit('Clear effects'); store.emit('selection'); }, has);
 add('fx.copy', 'Copy appearance', 'Effects', ['mod+alt+c'], () => { const s = store.selected()[0] as any; if (s) appearanceClip = JSON.stringify({ fill: s.fill, stroke: s.stroke, sw: s.sw, fx: s.fx, opacity: s.opacity, blend: s.blend }); }, has);
@@ -180,6 +185,9 @@ add('view.rulers', 'Show rulers & guides', 'View', ['mod+r'], () => { store.pref
 add('view.clearGuides', 'Clear guides', 'View', [], () => { store.page.guides = []; store.commit('Clear guides'); });
 add('view.dim', 'Dim outside page', 'View', [], () => { togglePref('dimOutside'); store.live(); });
 add('view.panels', 'Toggle side panels', 'View', ['tab', 'mod+\\'], () => { togglePref('dockCollapsed'); });
+add('view.uiBigger', 'Larger interface', 'View', ['mod+alt+='], () => { store.prefs.uiScale = Math.min(1.5, Math.round(((store.prefs.uiScale || 1) + 0.05) * 100) / 100); store.savePrefs(); dlg.applyUiScale(); });
+add('view.uiSmaller', 'Smaller interface', 'View', ['mod+alt+-'], () => { store.prefs.uiScale = Math.max(0.7, Math.round(((store.prefs.uiScale || 1) - 0.05) * 100) / 100); store.savePrefs(); dlg.applyUiScale(); });
+add('view.uiReset', 'Reset interface size & panels', 'View', [], () => { store.prefs.uiScale = 1; store.prefs.dockWidth = 0; store.prefs.pagesWidth = 0; store.savePrefs(); location.reload(); });
 add('view.theme', 'Toggle light / dark theme', 'View', [], () => { store.prefs.theme = store.prefs.theme === 'dark' ? 'light' : 'dark'; store.savePrefs(); store.emit('theme'); });
 
 // ---------- colour ----------

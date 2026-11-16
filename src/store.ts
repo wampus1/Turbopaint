@@ -11,10 +11,11 @@ export interface ToolOpts {
   shadeAcross: boolean; shadeUnified: boolean; shadeStyle: 'solid' | 'hatch' | 'crosshatch' | 'dots' | 'stipple';
   blendSteps: number;
   smoothSize: number; smoothStrength: number; lassoSelect: boolean; brushNib: 'round' | 'flat'; nibAngle: number; nibThin: number;
+  brushTip: string; tipSpacing: number; tipFollow: boolean; tipScatter: number; tipSizeJitter: number; tipAngleJitter: number; tipTint: boolean;
   sizeOnScreen: boolean; stabilizer: number; brushSimulate: boolean; pencilWidth: number; pencilSmoothing: number;
   spraySize: number; sprayDensity: number; sprayDot: number; sprayVar: number; sprayClip: boolean; sprayShade: boolean;
   rectRadius: number; polySides: number; starPoints: number; starInner: number;
-  lineArrowEnd: boolean; lineArrowStart: boolean;
+  lineArrowEnd: boolean; lineArrowStart: boolean; lineConnect: boolean;
   fillMode: 'fill' | 'stroke'; fillRegion: boolean;
   gradientType: 'linear' | 'radial';
   textSize: number; textFont: string;
@@ -27,7 +28,7 @@ export interface Prefs {
   outlineView: boolean; dimOutside: boolean; theme: 'dark' | 'light'; accent: 'red' | 'purple' | 'blue' | 'green';
   keys: Record<string, string[]>;
   pagesCollapsed: boolean; dockCollapsed: boolean;
-  returnToSelect: boolean; navigator: boolean; pixelGrid: boolean; springTools: boolean; keymap: string; tilePreview: boolean; rulers: boolean; guidesLocked: boolean; onion: boolean; onionNext: boolean;
+  returnToSelect: boolean; navigator: boolean; pixelGrid: boolean; springTools: boolean; keymap: string; tilePreview: boolean; dockWidth: number; pagesWidth: number; uiScale: number; rulers: boolean; guidesLocked: boolean; onion: boolean; onionNext: boolean;
 }
 
 const LS_PREFS = 'turbopaint.prefs.v1';
@@ -42,10 +43,11 @@ export const DEFAULT_OPTS: ToolOpts = {
   shadeAcross: false, shadeUnified: false, shadeStyle: 'solid',
   blendSteps: 6,
   smoothSize: 30, smoothStrength: 0.5, lassoSelect: false, brushNib: 'round', nibAngle: 40, nibThin: 0.15,
+  brushTip: 'round', tipSpacing: 0.25, tipFollow: true, tipScatter: 0, tipSizeJitter: 0, tipAngleJitter: 0, tipTint: false,
   sizeOnScreen: false, stabilizer: 0, brushSimulate: true, pencilWidth: 2, pencilSmoothing: 0.35,
   spraySize: 40, sprayDensity: 6, sprayDot: 3, sprayVar: 0.6, sprayClip: true, sprayShade: true,
   rectRadius: 0, polySides: 6, starPoints: 5, starInner: 0.5,
-  lineArrowEnd: false, lineArrowStart: false,
+  lineArrowEnd: false, lineArrowStart: false, lineConnect: true,
   fillMode: 'fill', fillRegion: false, gradientType: 'linear',
   textSize: 36, textFont: 'Sans Serif', penSmooth: true, scaleStrokes: false,
 };
@@ -62,10 +64,11 @@ class Store {
   fill: Paint = solid('#9966ffff');
   stroke: Paint = solid('#000000ff');
   strokeWidth = 4;
-  opts: ToolOpts = loadJSON(LS_OPTS, DEFAULT_OPTS);
+  // fill mode always starts on Fill so a forgotten 'Outline' setting can't make the tool seem broken
+  opts: ToolOpts = { ...loadJSON(LS_OPTS, DEFAULT_OPTS), fillMode: 'fill' };
   prefs: Prefs = loadJSON(LS_PREFS, {
     snapGrid: false, snapObjects: true, snapPixel: false, gridSize: 20, showGrid: false,
-    outlineView: false, dimOutside: true, theme: 'dark', accent: 'red', keys: {}, pagesCollapsed: false, dockCollapsed: false, returnToSelect: true, navigator: true, pixelGrid: true, springTools: true, keymap: 'default', tilePreview: true, rulers: true, guidesLocked: false, onion: false, onionNext: true,
+    outlineView: false, dimOutside: true, theme: 'dark', accent: 'red', keys: {}, pagesCollapsed: false, dockCollapsed: false, returnToSelect: true, navigator: true, pixelGrid: true, springTools: true, keymap: 'default', tilePreview: true, dockWidth: 0, pagesWidth: 0, uiScale: 1, rulers: true, guidesLocked: false, onion: false, onionNext: true,
   } as Prefs);
   recentColors: string[] = [];
   clipboard: Item[] = [];

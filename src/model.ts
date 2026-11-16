@@ -65,6 +65,8 @@ export interface PathItem extends BaseItem {
   shape?: ShapeMeta;
   /** Variable stroke width: multipliers of `sw` along each sub-path (t = 0..1). */
   wp?: { t: number; w: number }[];
+  /** Has arrowhead sub-paths (so it isn't joined onto by the Line tool). */
+  arrows?: boolean;
 }
 export interface TextItem extends BaseItem {
   type: 'text';
@@ -86,7 +88,7 @@ export interface Layer {
 }
 export type PatternRepeat = 'grid' | 'brick' | 'halfdrop';
 /** `pattern` marks a page as a pattern tile: the editor shows repeats around it and wraps art across its edges. */
-export interface Page { id: string; name: string; w: number; h: number; bg: string | null; layers: Layer[]; pattern?: { repeat: PatternRepeat; preview?: boolean }; symbol?: boolean; guides?: Guide[] }
+export interface Page { id: string; name: string; w: number; h: number; bg: string | null; layers: Layer[]; pattern?: { repeat: PatternRepeat; preview?: boolean }; symbol?: boolean; brush?: boolean; guides?: Guide[] }
 /** A ruler guide: a vertical line at x (o = 'v') or a horizontal line at y (o = 'h'). */
 export interface Guide { o: 'v' | 'h'; v: number }
 /** A user-made repeating tile. `body` is SVG markup drawn in the `vb` viewBox. */
@@ -96,7 +98,7 @@ export interface CustomPattern {
   page?: string;
   grid?: { n: number; cells: string; shape: 'square' | 'round'; repeat: 'grid' | 'brick' | 'halfdrop' };
 }
-export interface Doc { version: 1; name: string; pages: Page[]; assets: Record<string, string>; swatches: string[]; patterns?: CustomPattern[] }
+export interface Doc { version: 1; name: string; pages: Page[]; assets: Record<string, string>; swatches: string[]; patterns?: CustomPattern[]; fonts?: DocFont[] }
 
 let idCounter = 0;
 export function uid(prefix = 'n'): string {
@@ -145,7 +147,11 @@ export const FONTS: { label: string; css: string }[] = [
   { label: 'Condensed', css: '"Arial Narrow", "Roboto Condensed", sans-serif-condensed, sans-serif' },
   { label: 'Impact', css: 'Impact, Haettenschweiler, "Arial Black", sans-serif' },
 ];
-export const fontCss = (label: string) => (FONTS.find(f => f.label === label) || FONTS[0]).css;
+/** Fonts the user uploaded (stored in the document as data URLs). */
+export interface DocFont { name: string; asset: string }
+export const userFonts = new Set<string>();
+export const fontCss = (label: string) => userFonts.has(label) ? `"${label.replace(/"/g, '')}", "Helvetica Neue", Arial, sans-serif` : (FONTS.find(f => f.label === label) || FONTS[0]).css;
+export const allFonts = () => [...FONTS.map(f => f.label), ...[...userFonts].sort()];
 
 export function walkItems(items: Item[], fn: (it: Item, parent: Item[], idx: number) => void | boolean) {
   for (let i = 0; i < items.length; i++) {

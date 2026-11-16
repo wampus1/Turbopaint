@@ -24,23 +24,85 @@ const readDataURL = (f: Blob) => new Promise<string>((res, rej) => { const r = n
 const safe = (s: string) => (s || 'drawing').replace(/[^\w\- ]+/g, '').trim() || 'drawing';
 
 // ---------- project ----------
-export function saveProject() {
+interface DesktopFiles {
+  saveInfo(name: string, preferred?: string | null): Promise<{ path: string; dir: string; exists: boolean }>;
+  writeFile(path: string, text: string): Promise<boolean>;
+  saveAs(name: string): Promise<string | null>;
+  openFile(): Promise<{ path: string; name: string; data: string } | null>;
+}
+const desktop = () => (window as any).tpDesktop as (DesktopFiles & { isDesktop: boolean }) | undefined;
+/** Files the user already agreed to overwrite this session (so Ctrl+S doesn't ask every time). */
+const confirmed = new Set<string>();
+const handles = new Map<string, any>(); // browser File System Access handles by file name
+let desktopPath: string | null = null;  // where the current drawing was opened from / saved to
+async function askOverwrite(file: string, where?: string): Promise<boolean> {
+  const { confirmAsync } = await import('./ui/dialogs');
+  return confirmAsync('Replace existing file?', `A save file named “${file}” already exists${where ? ` in ${where}` : ''}. Do you want to overwrite it with this drawing?`, 'Overwrite');
+}
+export async function saveProject(saveAs = false) {
+  const name = safe(store.doc.name) + '.tpaint';
   const json = JSON.stringify(store.doc);
-  download(safe(store.doc.name) + '.tpaint', new Blob([json], { type: 'application/json' }));
+  const d = desktop();
+  if (d?.saveInfo) {
+    let target: string;
+    if (saveAs) { const p = await d.saveAs(name); if (!p) return; target = p; confirmed.add(p); }
+    else {
+      const info = await d.saveInfo(name, desktopPath);
+      target = info.path;
+      if (info.exists && !confirmed.has(target) && !(await askOverwrite(name, info.dir))) return;
+    }
+    await d.writeFile(target, json);
+    confirmed.add(target); desktopPath = target;
+    store.dirty = false; toast('Saved to ' + target);
+    return;
+  }
+  const w = window as any;
+  if (w.showSaveFilePicker) {
+    let hnd = saveAs ? null : handles.get(name);
+    if (hnd && !confirmed.has(name) && !(await askOverwrite(name))) return;
+    if (!hnd) {
+      try { hnd = await w.showSaveFilePicker({ suggestedName: name, types: [{ description: 'TurboPaint drawing', accept: { 'application/json': ['.tpaint'] } }] }); }
+      catch { return; } // cancelled (the system dialog already asked about overwriting)
+      handles.set(hnd.name, hnd);
+    }
+    const ws = await hnd.createWritable(); await ws.write(json); await ws.close();
+    confirmed.add(hnd.name);
+    store.dirty = false; toast('Saved ' + hnd.name);
+    return;
+  }
+  download(name, new Blob([json], { type: 'application/json' }));
   store.dirty = false;
-  toast('Project saved');
+  toast('Project downloaded (this browser can’t overwrite files, so it may be saved as a copy)');
+}
+function loadProjectText(text: string, fileName: string) {
+  const d = JSON.parse(text) as Doc;
+  if (!d.pages) throw new Error('not a project');
+  store.loadDoc(d);
+  toast('Opened ' + fileName);
 }
 export async function openProject() {
+  const d = desktop();
+  if (d?.openFile) {
+    const r = await d.openFile(); if (!r) return;
+    const bytes = Uint8Array.from(atob(r.data), c => c.charCodeAt(0));
+    if (/\.(tpaint|json)$/i.test(r.name)) {
+      try { loadProjectText(new TextDecoder().decode(bytes), r.name); desktopPath = r.path; } catch { toast('Could not open that file'); }
+    } else await importFile(new File([bytes], r.name, { type: /\.svg$/i.test(r.name) ? 'image/svg+xml' : 'image/' + (r.name.split('.').pop() || 'png').replace('jpg', 'jpeg') }));
+    return;
+  }
+  const w = window as any;
+  if (w.showOpenFilePicker) {
+    let hnd: any;
+    try { [hnd] = await w.showOpenFilePicker({ types: [{ description: 'TurboPaint drawing or image', accept: { 'application/json': ['.tpaint', '.json'], 'image/*': ['.svg', '.png', '.jpg', '.jpeg', '.webp', '.gif'] } }] }); } catch { return; }
+    const f: File = await hnd.getFile();
+    if (/\.(tpaint|json)$/i.test(f.name)) { try { loadProjectText(await f.text(), f.name); handles.set(f.name, hnd); } catch { toast('Could not open that file'); } }
+    else await importFile(f);
+    return;
+  }
   const [f] = await pickFile('.tpaint,.json,.svg,image/*');
   if (!f) return;
-  if (f.name.endsWith('.svg') || f.type === 'image/svg+xml') { await importFile(f); return; }
-  if (f.type.startsWith('image/')) { await importFile(f); return; }
-  try {
-    const d = JSON.parse(await readText(f)) as Doc;
-    if (!d.pages) throw new Error('not a project');
-    store.loadDoc(d);
-    toast('Opened ' + f.name);
-  } catch { toast('Could not open that file'); }
+  if (f.name.endsWith('.svg') || f.type === 'image/svg+xml' || f.type.startsWith('image/')) { await importFile(f); return; }
+  try { loadProjectText(await readText(f), f.name); } catch { toast('Could not open that file'); }
 }
 
 // ---------- export ----------

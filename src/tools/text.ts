@@ -17,10 +17,11 @@ export function editText(id: string, isNew = false) {
   editing = { id, isNew, before: it.text };
   store.select([id]);
   setHidden([id]);
-  position(it);
+  // show the editor before measuring it, otherwise it measures as 0 px tall
   textEditor.value = it.text;
   textEditor.classList.add('on');
-  requestAnimationFrame(() => { textEditor.focus(); if (!isNew) textEditor.select(); });
+  position(it);
+  requestAnimationFrame(() => { position(it); textEditor.focus(); if (!isNew) textEditor.select(); });
 }
 function position(it: TextItem) {
   const W = store.worldMatrix(it.id);
@@ -40,8 +41,9 @@ function position(it: TextItem) {
 }
 function autosize() {
   textEditor.style.width = '10px'; textEditor.style.height = '10px';
+  const minH = parseFloat(textEditor.style.fontSize || '16') * (parseFloat(textEditor.style.lineHeight || '1.2') || 1.2);
   textEditor.style.width = Math.max(40, textEditor.scrollWidth + 8) + 'px';
-  textEditor.style.height = textEditor.scrollHeight + 'px';
+  textEditor.style.height = Math.max(minH + 4, textEditor.scrollHeight) + 'px';
   if (editing) {
     const it = store.get(editing.id) as TextItem | null;
     if (it && it.align !== 'start') {
