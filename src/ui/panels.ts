@@ -343,15 +343,23 @@ export const layersEl = h('div', { class: 'layers' });
 let lQueued = false;
 export function renderLayers() { if (lQueued) return; lQueued = true; requestAnimationFrame(() => { lQueued = false; buildLayers(); }); }
 const expanded = new Set<string>();
+let lastScrollSel = '';
 let dragSrc: { kind: 'item' | 'layer'; id: string } | null = null;
 
+/** Thumbnail markup cached per object, keyed by its content, so the layer list doesn't re-render every icon on each change. */
+const thumbCache = new Map<string, { key: string; html: string }>();
 function thumb(it: Item): HTMLElement {
   const box = h('span', { class: 'lthumb' });
+  const key = JSON.stringify(it);
+  const hit = thumbCache.get(it.id);
+  if (hit && hit.key === key) { box.innerHTML = hit.html; return box; }
   const b = store.localBox(it.id);
   if (!b || (!b.w && !b.h)) return box;
   const { defs, body } = renderItems(store.doc, [{ ...it, m: [1, 0, 0, 1, 0, 0], fx: [], opacity: 1, clip: false, visible: true } as Item], { noSync: true });
   const pad = Math.max(b.w, b.h) * 0.08 + 1;
   box.innerHTML = `<svg viewBox="${b.x - pad} ${b.y - pad} ${b.w + pad * 2} ${b.h + pad * 2}" preserveAspectRatio="xMidYMid meet"><defs>${defs.replace(/id="/g, 'id="t' + it.id).replace(/url\(#/g, 'url(#t' + it.id)}</defs>${body.replace(/ id="el-[^"]+"/g, '').replace(/url\(#/g, 'url(#t' + it.id)}</svg>`;
+  if (thumbCache.size > 2000) thumbCache.clear();
+  thumbCache.set(it.id, { key, html: box.innerHTML });
   return box;
 }
 function buildLayers() {
@@ -387,7 +395,8 @@ function buildLayers() {
       h('span', { class: 'grow' }),
       iconBtn(I.trash, 'Delete layer', () => run('layer.delete'), { cls: 'mini' })));
   layersEl.append(list, footer);
-  const selRow = list.querySelector('.lrow.sel'); if (selRow) (selRow as HTMLElement).scrollIntoView({ block: 'nearest' });
+  const sk = store.selection.join();
+  if (sk !== lastScrollSel) { lastScrollSel = sk; const selRow = list.querySelector('.lrow.sel'); if (selRow) (selRow as HTMLElement).scrollIntoView({ block: 'nearest' }); }
 }
 function toggleBtn(icon: string, tipText: string, on: boolean, fn: () => void) {
   return h('button', { class: 'ltoggle' + (on ? ' on' : ''), 'data-tip': tipText, html: icon, onclick: (e: MouseEvent) => { e.stopPropagation(); fn(); buildLayers(); } });
@@ -493,9 +502,22 @@ export function renderHistory() {
 
 store.on(w => {
   if (w === 'selection') { renderProps(); renderLayers(); }
-  else if (w === 'doc') { if (isPressed()) return; if (!suppress) renderProps(); renderLayers(); }
-  else if (w === 'history') renderHistory();
+  else if (w === 'doc') {
+    // live updates (dragging a slider, colour picker…) arrive every frame: refresh the panels once things settle
+    if (isPressed()) return;
+    soonProps = soonProps || !suppress;
+    clearTimeout(soonTimer);
+    soonTimer = window.setTimeout(() => { if (soonProps) renderProps(); soonProps = false; renderLayers(); }, 140);
+  }
+  else if (w === 'history') {
+    // a committed change: refresh right away
+    clearTimeout(soonTimer);
+    if (!suppress && soonProps) renderProps();
+    soonProps = false;
+    renderLayers(); renderHistory();
+  }
   else if (w === 'layer' || w === 'pages') { renderLayers(); renderProps(); }
   else if (w === 'nodes' || w === 'tool') renderProps();
 });
+let soonTimer = 0, soonProps = false;
 void closePopover;

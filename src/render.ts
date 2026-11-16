@@ -52,7 +52,7 @@ class Ctx {
     if (it.opacity < 1) a += ` opacity="${it.opacity}"`;
     if (it.blend && it.blend !== 'normal') a += ` style="mix-blend-mode:${it.blend}${extra}"`;
     else if (extra) a += ` style="${extra.slice(1)}"`;
-    const f = buildFilter('fx-' + it.id, it.fx, it.fx.some(e => e.on && e.type === 'pattern') ? localOrigin(it as any) : undefined);
+    const f = it.fx.length ? buildFilter('fx-' + it.id, it.fx, it.fx.some(e => e.on && e.type === 'pattern') ? localOrigin(it as any) : undefined, fxBox(it as any)) : '';
     if (f) { this.defs.push(f); a += ` filter="url(#fx-${it.id})"`; }
     return a;
   }
@@ -116,26 +116,30 @@ class Ctx {
   }
   /** Renders a list, wrapping runs of clip=true items in an alpha mask of the base below. */
   list(items: { id: string; clip?: boolean; visible: boolean }[], render: (x: any) => string = x => this.item(x)): string {
-    let out = '', base: { id: string; visible: boolean } | null = null, run = '';
+    return this.blocks(items, render).join('');
+  }
+  /** Like list(), but keeps each top-level object (or clipped run) as its own string so the canvas can patch only what changed. */
+  blocks(items: { id: string; clip?: boolean; visible: boolean }[], render: (x: any) => string = x => this.item(x)): string[] {
+    const blocks: string[] = [];
+    let base: { id: string; visible: boolean } | null = null, run = '';
     const flush = () => {
       if (!run) return;
       if (base && !this.o.outline) {
         const mid = 'mk-' + base.id;
         this.defs.push(`<mask id="${mid}" maskUnits="userSpaceOnUse" x="-100000" y="-100000" width="200000" height="200000" style="mask-type:alpha" mask-type="alpha">${this.maskShape(base as any)}</mask>`);
-        out += `<g mask="url(#${mid})" data-clipgroup="1">${run}</g>`;
-        out += this.strokeOverlay(base as any);
-      } else out += run;
+        blocks.push(`<g mask="url(#${mid})" data-clipgroup="1">${run}</g>` + this.strokeOverlay(base as any));
+      } else blocks.push(run);
       run = '';
     };
     for (const it of items) {
       if (it.clip && base) { run += render(it); continue; }
       flush();
       const s = render(it);
-      out += s;
+      if (s) blocks.push(s);
       base = s ? it : null;
     }
     flush();
-    return out;
+    return blocks;
   }
   /** Geometry-only (white, no effects/opacity) copy of a clip base, used as its alpha mask. */
   maskShape(it: any): string {
@@ -169,8 +173,36 @@ class Ctx {
   page(p: Page): string {
     return this.list(p.layers, l => this.layer(l));
   }
+  /** The page as patchable blocks: plain layers also expose their own object blocks. */
+  pageBlocks(p: Page): RBlock[] {
+    const inner = new Map<string, { open: string; kids: string[] }>();
+    const strs = this.blocks(p.layers, (l: Layer) => {
+      if (!l.visible || this.o.hidden?.has(l.id)) return '';
+      const open = `<g id="el-${l.id}" data-layer="${l.id}"${this.common({ ...l, visible: true })}>`;
+      const kids = this.blocks(l.items);
+      const str = open + kids.join('') + '</g>';
+      inner.set(str, { open, kids });
+      return str;
+    });
+    return strs.map(s => ({ s, ...(inner.get(s) || {}) }));
+  }
+}
+export interface RBlock { s: string; open?: string; kids?: string[] }
+/** Page content split into blocks, plus each <defs> entry separately (for incremental canvas updates). */
+export function renderPageBlocks(doc: Doc, page: Page, o: RenderOpts = {}): { defs: string[]; blocks: RBlock[] } {
+  const c = new Ctx(doc, o);
+  const blocks = c.pageBlocks(page);
+  return { defs: c.defs, blocks };
 }
 
+/** Local bounds (with outline) of a path, for sizing its effect region; null for other object types. */
+function fxBox(it: Item): { x: number; y: number; w: number; h: number } | null {
+  if (it.type !== 'path') return null;
+  const b = subBounds(itemSub(it)); if (!b) return null;
+  const wmax = it.wp?.length ? Math.max(1, ...it.wp.map(p => p.w)) : 1;
+  const s = it.stroke.t !== 'none' ? it.sw * wmax * (it.join === 'miter' ? 2 : 0.75) : 0;
+  return { x: b.x - s, y: b.y - s, w: b.w + 2 * s, h: b.h + 2 * s };
+}
 /** Top-left of an item's own geometry (local space), used to anchor tiled textures. */
 function localOrigin(it: Item): { x: number; y: number } {
   if (it.type === 'path') { const b = subBounds(itemSub(it)); return b ? { x: b.x, y: b.y } : { x: 0, y: 0 }; }

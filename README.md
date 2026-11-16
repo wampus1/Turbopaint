@@ -98,7 +98,23 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 
 **Interface**: drag the edges of the costume list and the right-hand panel to resize them (double-click to reset). Preferences → Interface size scales everything (also Ctrl+Alt+= / Ctrl+Alt+-). Labels collapse to icons when space is short. Layers rename in place with a double-click.
 
-**Performance**: Moving, scaling and rotating only update the moved objects while you drag, and the document is rebuilt once when you let go. Colour picker drags send one update per frame. The picker also has an optional saturation/brightness square (the ▦ button).
+**Performance**:
+- The canvas is updated incrementally. Each object's markup is compared with what's already on screen, and only changed objects are re-parsed and repainted. On a 600-object test document, a live edit went from about 140 ms to about 17 ms per frame.
+- Moving, scaling and rotating only update the moved objects while you drag. The document is rebuilt once when you let go.
+- Effect filters are sized to how far each effect can actually reach, instead of a fixed area three times the object's size.
+- The Properties and Layers panels refresh once a live change settles, not on every frame. Layer thumbnails are cached.
+- Object lookups use an index that checks itself before each use.
+- Autosave runs when the browser is idle. Images and fonts are saved only when they change.
+- Colour picker drags send one update per frame. The picker also has an optional saturation/brightness square (the ▦ button).
+
+**Library workflow (patterns, brushes, symbols)**:
+- The pages panel groups pages into **Costumes**, **Patterns**, **Brushes** and **Symbols**. Click a section header to collapse it. Each section's **+** makes a new tile. If something is selected, it makes the tile from the selection.
+- The round **+** button at the bottom lists everything you can add, including *Brush tip from selection* (Ctrl+Alt+U).
+- On a pattern, brush or symbol page, the bar on top always offers **← Back to** your costume (Shift+\`). **Make costume** turns the page back into a normal costume.
+- **\`** switches between the current page and the previous one.
+- In the brush tip picker, **From selection** makes a tip and starts painting with it, and double-clicking a custom tip opens it for editing. The pattern library in the Fill picker has a **+** tile for new patterns.
+
+**Navigation**: The scroll wheel zooms around the cursor. Shift+scroll pans sideways, and Alt or Space + scroll pans. Trackpad pinch zooms. You can switch the wheel back to panning in Preferences.
 
 **Quality of life**: Preferences (Ctrl+,), including **Return to Select**. When it's on, clicking empty canvas with the Reshape, Text, Fill, Gradient, Eyedropper or Blend tool switches back to the Select tool. Command palette (Ctrl+K). A shortcut list (**?**) where you can rebind every key. History panel, right-click menus, number fields you can drag to change and that accept maths, an outline view, a grid, snap to pixels, and copy/paste appearance.
 

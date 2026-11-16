@@ -138,7 +138,10 @@ add('pattern.layer', 'Add pattern layer to selection', 'Patterns', ['mod+shift+b
 add('brush.newPage', 'New brush page (draw a tip with every tool)', 'Library', [], () => pat.newBrushPage());
 add('brush.fromPage', 'Use this costume as a brush', 'Library', [], () => pat.pageToBrush(), () => !store.page.brush);
 add('brush.stopPage', 'Stop using this costume as a brush', 'Library', [], () => pat.stopPageBrush(), () => !!store.page.brush);
-add('pattern.back', 'Back from pattern page', 'Patterns', [], () => pat.backFromPattern(), () => !!pat.patternReturnPage());
+add('pattern.back', 'Back to costume', 'Page', ['shift+`'], () => pat.backFromPattern(), () => !!pat.patternReturnPage());
+add('brush.fromSelection', 'Make brush tip from selection', 'Library', ['mod+alt+u'], () => pat.brushFromSelection(), has);
+add('page.toggleLast', 'Switch to previous page', 'Page', ['`'], () => pat.togglePreviousPage());
+add('page.makeCostume', 'Make this a normal costume', 'Page', [], () => pat.makeCostume(), () => !pat.isCostume(store.page));
 add('fx.clear', 'Clear effects', 'Effects', [], () => { store.selected().forEach(i => (i.fx = [])); store.commit('Clear effects'); store.emit('selection'); }, has);
 add('fx.copy', 'Copy appearance', 'Effects', ['mod+alt+c'], () => { const s = store.selected()[0] as any; if (s) appearanceClip = JSON.stringify({ fill: s.fill, stroke: s.stroke, sw: s.sw, fx: s.fx, opacity: s.opacity, blend: s.blend }); }, has);
 add('fx.paste', 'Paste appearance', 'Effects', ['mod+alt+v'], () => {
@@ -154,7 +157,7 @@ add('layer.new', 'New layer', 'Layer', ['mod+shift+n'], () => ops.addLayer());
 add('layer.duplicate', 'Duplicate layer', 'Layer', [], () => ops.duplicateLayer());
 add('layer.delete', 'Delete layer', 'Layer', [], () => ops.deleteLayer());
 add('layer.mergeDown', 'Merge layer down', 'Layer', ['mod+alt+e'], () => ops.mergeDown());
-add('page.new', 'New page', 'Page', [], () => { const p = newPage('costume' + (store.doc.pages.length + 1), store.page.w, store.page.h); store.doc.pages.splice(store.pageIdx + 1, 0, p); store.commit('New page'); store.setPage(store.pageIdx + 1); });
+add('page.new', 'New page', 'Page', [], () => { const p = newPage('costume' + (store.doc.pages.filter(x => !x.pattern && !x.brush && !x.symbol).length + 1), store.page.w, store.page.h); store.doc.pages.splice(store.pageIdx + 1, 0, p); store.commit('New page'); store.setPage(store.pageIdx + 1); });
 add('page.duplicate', 'Duplicate page', 'Page', [], () => {
   const src = store.page; const p = JSON.parse(JSON.stringify(src)); p.id = uid('P'); p.name = src.name + ' copy';
   p.layers.forEach((l: any) => { l.id = uid('L'); l.items = l.items.map((i: any) => cloneItem(i)); });

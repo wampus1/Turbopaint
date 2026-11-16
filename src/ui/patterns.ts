@@ -1,7 +1,7 @@
 import { h, segmented, select } from './dom';
 import { modal } from './dialogs';
 import { store } from '../store';
-import { CustomPattern, uid, newPage, newPath, solid, NONE, cloneItem, PatternRepeat, defaultPatternPaint, PatternPaint, Item } from '../model';
+import { CustomPattern, uid, newPage, newPath, solid, NONE, cloneItem, PatternRepeat, defaultPatternPaint, PatternPaint, Item, Page } from '../model';
 import { customTileSvg, svgUrl, newEffect, syncPatterns } from '../effects';
 import { pageToSVG } from '../render';
 import { toast, withClipRuns, sortedItems, applyTransform } from '../ops';
@@ -175,11 +175,33 @@ export function applyPattern(p: CustomPattern) {
 
 // ======================= pattern pages (full-editor pattern making) =======================
 let returnPage: string | null = null;
-export const patternReturnPage = () => (returnPage ? store.doc.pages.find(p => p.id === returnPage) || null : null);
+/** A costume is an ordinary page (not a pattern tile, brush tip or symbol). */
+export const isCostume = (p: Page) => !p.pattern && !p.brush && !p.symbol;
+// remember where the user came from, so asset pages can always jump straight back
+let curPage = '', prevPage = '', lastCostume = '';
+store.on(w => {
+  if (w !== 'pages' && w !== 'doc') return;
+  const p = store.page; if (!p || p.id === curPage) return;
+  prevPage = curPage; curPage = p.id;
+  if (isCostume(p)) lastCostume = p.id;
+});
+const pageById = (id: string) => (id ? store.doc.pages.find(p => p.id === id) || null : null);
+/** Where "Back" goes from a pattern/brush/symbol page: the page that opened it, else the last costume. */
+export const patternReturnPage = () => {
+  if (isCostume(store.page)) return null;
+  const r = pageById(returnPage || '') || pageById(lastCostume) || store.doc.pages.find(isCostume) || null;
+  return r && r.id !== store.page.id ? r : null;
+};
 export function backFromPattern() {
-  const i = store.doc.pages.findIndex(p => p.id === returnPage);
+  const r = patternReturnPage();
   returnPage = null;
-  if (i >= 0) store.setPage(i);
+  if (r) store.setPage(store.doc.pages.indexOf(r));
+}
+/** Jumps between the current page and the one visited before it. */
+export function togglePreviousPage() {
+  const i = store.doc.pages.findIndex(p => p.id === prevPage);
+  if (i < 0 || i === store.pageIdx) { toast('No previous page yet'); return; }
+  store.setPage(i);
 }
 export function goToPage(id: string) {
   const i = store.doc.pages.findIndex(p => p.id === id);
@@ -338,3 +360,32 @@ export function newBrushPage(size = 64) {
   toast('Draw your brush tip. Strokes made with it update when you edit this page');
 }
 export const brushPages = () => store.doc.pages.filter(p => p.brush);
+
+/** Copies the selected artwork onto a new brush page and starts painting with it (you stay on this costume). */
+export function brushFromSelection() {
+  if (!store.selection.length) { toast('Select the artwork to turn into a brush tip'); return; }
+  const b = store.selectionBounds(); if (!b) return;
+  const side = Math.ceil(Math.max(b.w, b.h) + 4);
+  const ox = b.x + b.w / 2 - side / 2, oy = b.y + b.h / 2 - side / 2;
+  const items = sortedItems(withClipRuns(store.selection)).map(f => {
+    const c = cloneItem(f.item);
+    applyTransform(c, store.parentMatrix(f.item.id), false);
+    applyTransform(c, translate(-ox, -oy), false);
+    return c;
+  });
+  const page = newPage(`Brush ${store.doc.pages.filter(p => p.brush).length + 1}`, side, side);
+  page.brush = true;
+  page.layers[0].items.push(...items);
+  store.doc.pages.push(page);
+  store.opts.brushTip = 'brush:' + page.id; store.opts.brushNib = 'round'; store.savePrefs();
+  store.commit('Brush from selection'); store.emit('pages'); store.emit('opts');
+  store.setTool('brush');
+  toast(`Saved brush tip “${page.name}”. You're painting with it now`);
+}
+/** Turns the current page into a plain costume again (stops it being a pattern, brush or symbol). */
+export function makeCostume(pageId = store.page.id) {
+  const page = store.doc.pages.find(p => p.id === pageId); if (!page) return;
+  delete page.pattern; delete page.brush; delete page.symbol;
+  if (store.opts.brushTip === 'brush:' + page.id) store.opts.brushTip = 'round';
+  store.commit('Make costume'); store.emit('pages'); store.emit('opts');
+}

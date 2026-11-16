@@ -682,3 +682,27 @@ kbd { font-family: inherit; font-size: 0.625rem; font-weight: bold; padding: 1px
 .sv-square { position: relative; height: 120px; border-radius: 6px; margin: 2px 0 8px; cursor: crosshair; touch-action: none; box-shadow: inset 0 0 0 1px rgba(0,0,0,.25); }
 .sv-dot { position: absolute; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.5); pointer-events: none; }
 .mini-btn.on { color: var(--accent); }
+
+/* library sections in the pages panel */
+.page-sec { display: flex; align-items: center; gap: 0.3rem; padding: 0.15rem 0.1rem 0.05rem; margin-top: 0.25rem; font-size: 0.6875rem; font-weight: 700; color: var(--text-dim); cursor: pointer; user-select: none; text-transform: uppercase; letter-spacing: 0.03em; }
+.page-sec:first-child { margin-top: 0; }
+.page-sec.cur .ps-title { color: var(--text-primary, inherit); }
+.page-sec .ic { width: 13px; height: 13px; }
+.page-sec .ps-caret { display: flex; transition: transform 0.12s; }
+.page-sec.closed .ps-caret { transform: rotate(-90deg); }
+.page-sec .ps-ic { display: flex; opacity: 0.8; }
+.page-sec .ps-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.page-sec .ps-n { font-weight: 600; opacity: 0.75; }
+.page-sec .ps-add { width: 18px; height: 18px; border-radius: 4px; border: none; background: transparent; color: var(--text-dim); display: flex; align-items: center; justify-content: center; cursor: pointer; padding: 0; }
+.page-sec .ps-add:hover { background: var(--accent-t); color: var(--accent); }
+.pat-tile.pat-add { display: flex; align-items: center; justify-content: center; font-size: 1.1rem; font-weight: 700; color: var(--text-dim); background: transparent; border-style: dashed; }
+.pat-tile.pat-add:hover { color: var(--accent); border-color: var(--accent); }
+/* narrow pages column: keep the section name, drop the icon and count */
+.pages-list { container-type: inline-size; }
+.page-sec { gap: 0.15rem; font-size: 0.625rem; letter-spacing: 0; }
+.page-sec .ps-ic, .page-sec .ps-n { display: none; }
+@container (min-width: 130px) { .page-sec .ps-ic, .page-sec .ps-n { display: flex; } .page-sec { gap: 0.3rem; font-size: 0.6875rem; } }
+.page-sec { text-transform: none; }
+.page-sec .ps-caret { display: none; }
+.page-sec.closed .ps-title::after { content: ' ›'; }
+@container (min-width: 130px) { .page-sec .ps-caret { display: flex; } .page-sec.closed .ps-title::after { content: ''; } }

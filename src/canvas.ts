@@ -1,5 +1,6 @@
 import { store } from './store';
-import { renderPage } from './render';
+import { renderPageBlocks } from './render';
+import { patchBlocks, Slot } from './patch';
 import { tools, PEvt } from './tools/tool';
 import { Pt, clamp } from './geom';
 import { Item } from './model';
@@ -44,19 +45,29 @@ let hidden: Set<string> | undefined;
 /** Temporarily hide items from the canvas render (e.g. while editing text). */
 export function setHidden(ids: string[] | null) { hidden = ids ? new Set(ids) : undefined; renderDoc(); }
 
+let defSlots: Slot[] = [], bodySlots: Slot[] = [];
+let lastFrame = '', lastOnion = '', lastGhosts = '', lastGrid = '';
+/** Forces the next render to rebuild the canvas from scratch. */
+export function resetCanvasCache() { defSlots = []; bodySlots = []; artDefs.textContent = ''; content.textContent = ''; lastOnion = lastGhosts = lastGrid = lastFrame = ''; }
 export function renderDoc() {
   const p = store.page;
-  const { defs, body } = renderPage(store.doc, p, { outline: store.prefs.outlineView, hidden });
-  artDefs.innerHTML = defs;
-  content.innerHTML = body;
-  const bg = $<SVGRectElement>('#artboard-bg');
-  bg.setAttribute('width', String(p.w)); bg.setAttribute('height', String(p.h));
-  bg.setAttribute('fill', p.bg || 'url(#checker)');
-  const br = $<SVGRectElement>('#artboard-border');
-  br.setAttribute('width', String(p.w)); br.setAttribute('height', String(p.h));
-  const dim = $<SVGPathElement>('#outside-dim');
-  dim.setAttribute('d', store.prefs.dimOutside ? `M-100000 -100000H100000V100000H-100000Z M0 0V${p.h}H${p.w}V0Z` : '');
-  $<SVGGElement>('#onion').innerHTML = onionProvider ? onionProvider() : '';
+  const { defs, blocks } = renderPageBlocks(store.doc, p, { outline: store.prefs.outlineView, hidden });
+  // only the objects (and defs) whose markup changed are re-parsed; everything else keeps its DOM nodes
+  defSlots = patchBlocks(artDefs, defSlots, defs);
+  bodySlots = patchBlocks(content, bodySlots, blocks);
+  const frame = `${p.w}|${p.h}|${p.bg}|${store.prefs.dimOutside}`;
+  if (frame !== lastFrame) {
+    lastFrame = frame;
+    const bg = $<SVGRectElement>('#artboard-bg');
+    bg.setAttribute('width', String(p.w)); bg.setAttribute('height', String(p.h));
+    bg.setAttribute('fill', p.bg || 'url(#checker)');
+    const br = $<SVGRectElement>('#artboard-border');
+    br.setAttribute('width', String(p.w)); br.setAttribute('height', String(p.h));
+    const dim = $<SVGPathElement>('#outside-dim');
+    dim.setAttribute('d', store.prefs.dimOutside ? `M-100000 -100000H100000V100000H-100000Z M0 0V${p.h}H${p.w}V0Z` : '');
+  }
+  const onion = onionProvider ? onionProvider() : '';
+  if (onion !== lastOnion) { lastOnion = onion; $<SVGGElement>('#onion').innerHTML = onion; }
   renderGrid();
   renderGhosts();
   requestOverlay();
@@ -65,8 +76,11 @@ export function renderDoc() {
 function renderGhosts() {
   const g = $<SVGGElement>('#tile-ghosts');
   const p = store.page;
-  if (!p.pattern || p.pattern.preview === false) { g.innerHTML = ''; return; }
-  const w = p.w, h = p.h, r = p.pattern.repeat;
+  const key = p.pattern && p.pattern.preview !== false ? `${p.w}|${p.h}|${p.pattern.repeat}|${p.bg}` : '';
+  if (key === lastGhosts) return;
+  lastGhosts = key;
+  if (!key) { g.innerHTML = ''; return; }
+  const w = p.w, h = p.h, r = p.pattern!.repeat;
   const offs: [number, number][] = [];
   for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) {
     let x = i * w, y = j * h;
@@ -89,6 +103,9 @@ export function renderAssets() {
 }
 function renderGrid() {
   const g = $<SVGGElement>('#grid');
+  const key = store.prefs.showGrid ? `${store.page.w}|${store.page.h}|${store.prefs.gridSize}` : '';
+  if (key === lastGrid) return;
+  lastGrid = key;
   if (!store.prefs.showGrid) { g.innerHTML = ''; return; }
   const p = store.page, s = store.prefs.gridSize;
   let d = '';
@@ -238,11 +255,17 @@ stage.addEventListener('pointerleave', () => { if (!pressed) { lastPointer = nul
 stage.addEventListener('wheel', e => {
   e.preventDefault();
   const r = stage.getBoundingClientRect();
-  if (e.ctrlKey || e.metaKey || e.altKey) {
-    const f = Math.exp(-e.deltaY * (e.ctrlKey && !e.metaKey && Math.abs(e.deltaY) < 30 ? 0.02 : 0.0025));
-    zoomAt(f, e.clientX - r.left, e.clientY - r.top);
-  } else if (e.shiftKey) store.setView({ x: store.view.x - (e.deltaY || e.deltaX) });
-  else store.setView({ x: store.view.x - e.deltaX, y: store.view.y - e.deltaY });
+  const zoomMode = store.prefs.wheel !== 'pan';
+  // pixel deltas (trackpads, smooth wheels) are small; line/page deltas get scaled up
+  const k = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1;
+  const dx = e.deltaX * k, dy = e.deltaY * k;
+  const zoom = (d: number, rate: number) => zoomAt(Math.exp(-d * rate), e.clientX - r.left, e.clientY - r.top);
+  if (e.ctrlKey || e.metaKey) zoom(dy, e.ctrlKey && !e.metaKey && Math.abs(dy) < 30 ? 0.02 : 0.0025); // pinch / Ctrl+wheel
+  else if (e.shiftKey) store.setView({ x: store.view.x - (dy || dx) });
+  else if (zoomMode && !e.altKey && !spaceDown) {
+    if (Math.abs(dx) > Math.abs(dy)) store.setView({ x: store.view.x - dx }); // sideways trackpad swipe still pans
+    else zoom(dy, 0.0025);
+  } else store.setView({ x: store.view.x - dx, y: store.view.y - dy });
 }, { passive: false });
 
 export const posListeners: ((e: PEvt) => void)[] = [];
@@ -277,3 +300,12 @@ new ResizeObserver(() => requestOverlay()).observe(stage);
 
 export function screenPt(p: Pt) { return store.worldToScreen(p); }
 export { art, content, overlay };
+/** Debug/test helper: true when the incrementally patched canvas matches a full re-render. */
+(window as any).tpCanvasCheck = () => {
+  const { defs, blocks } = renderPageBlocks(store.doc, store.page, { outline: store.prefs.outlineView, hidden });
+  const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+  g.innerHTML = blocks.map(b => b.s).join('');
+  const d = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+  d.innerHTML = defs.join('');
+  return { body: g.innerHTML === content.innerHTML, defs: d.innerHTML === artDefs.innerHTML };
+};

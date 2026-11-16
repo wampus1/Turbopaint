@@ -190,6 +190,7 @@ export function prefsDialog() {
   const body = h('div', { class: 'prefs' },
     h('div', { class: 'pref-sec' }, 'Tools'),
     checkbox(p.returnToSelect, 'Return to the Select tool after clicking empty canvas', v => { p.returnToSelect = v; save(); }),
+    checkbox(p.wheel !== 'pan', 'Scroll wheel zooms (Alt or Space + scroll pans; Shift + scroll pans sideways)', v => { p.wheel = v ? 'zoom' : 'pan'; save(); }),
     h('div', { class: 'hint pref-hint' }, 'Applies to Reshape, Text (after finishing an edit), Fill, Gradient, Eyedropper and Blend.'),
     checkbox(o.scaleStrokes, 'Scale outline widths when resizing', v => { o.scaleStrokes = v; save(); }),
     checkbox(p.springTools, 'Spring-loaded tools: holding a tool key switches back on release', v => { p.springTools = v; save(); }),

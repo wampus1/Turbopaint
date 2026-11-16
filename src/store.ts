@@ -29,6 +29,8 @@ export interface Prefs {
   keys: Record<string, string[]>;
   pagesCollapsed: boolean; dockCollapsed: boolean;
   returnToSelect: boolean; navigator: boolean; pixelGrid: boolean; springTools: boolean; keymap: string; tilePreview: boolean; dockWidth: number; pagesWidth: number; uiScale: number; rulers: boolean; guidesLocked: boolean; onion: boolean; onionNext: boolean;
+  /** What the plain scroll wheel does on the canvas (default: zoom). */
+  wheel?: 'zoom' | 'pan';
 }
 
 const LS_PREFS = 'turbopaint.prefs.v1';
@@ -68,7 +70,7 @@ class Store {
   opts: ToolOpts = { ...loadJSON(LS_OPTS, DEFAULT_OPTS), fillMode: 'fill' };
   prefs: Prefs = loadJSON(LS_PREFS, {
     snapGrid: false, snapObjects: true, snapPixel: false, gridSize: 20, showGrid: false,
-    outlineView: false, dimOutside: true, theme: 'dark', accent: 'red', keys: {}, pagesCollapsed: false, dockCollapsed: false, returnToSelect: true, navigator: true, pixelGrid: true, springTools: true, keymap: 'default', tilePreview: true, dockWidth: 0, pagesWidth: 0, uiScale: 1, rulers: true, guidesLocked: false, onion: false, onionNext: true,
+    outlineView: false, dimOutside: true, theme: 'dark', accent: 'red', keys: {}, pagesCollapsed: false, dockCollapsed: false, returnToSelect: true, navigator: true, pixelGrid: true, springTools: true, keymap: 'default', tilePreview: true, dockWidth: 0, pagesWidth: 0, uiScale: 1, rulers: true, guidesLocked: false, onion: false, onionNext: true, wheel: 'zoom',
   } as Prefs);
   recentColors: string[] = [];
   clipboard: Item[] = [];
@@ -88,11 +90,29 @@ class Store {
 
   // ---------- lookup ----------
   find(id: string): { item: Item; parent: Item[]; index: number; layer: Layer; path: GroupItem[] } | null {
-    for (const layer of this.page.layers) {
-      const r = findIn(layer.items, id, []);
-      if (r) return { ...r, layer };
-    }
-    return null;
+    // fast path: an index of where every item was last seen, re-checked level by level before use
+    const e = this.idx.get(id);
+    if (e && this.valid(e, id)) return { item: e.parent[e.index], parent: e.parent, index: e.index, layer: e.layer, path: e.path };
+    this.reindex();
+    const f = this.idx.get(id);
+    return f ? { item: f.parent[f.index], parent: f.parent, index: f.index, layer: f.layer, path: f.path } : null;
+  }
+  private idx = new Map<string, IdxEntry>();
+  private idxPage: Page | null = null;
+  private valid(e: IdxEntry, id: string): boolean {
+    if (this.idxPage !== this.page || e.parent[e.index]?.id !== id) return false;
+    const li = this.page.layers.indexOf(e.layer); if (li < 0) return false;
+    let items: Item[] = e.layer.items;
+    for (let k = 0; k < e.path.length; k++) { if (items[e.pathIdx[k]] !== e.path[k]) return false; items = e.path[k].children; }
+    return items === e.parent;
+  }
+  private reindex() {
+    this.idx.clear(); this.idxPage = this.page;
+    const walk = (layer: Layer, items: Item[], path: GroupItem[], pathIdx: number[]) => items.forEach((it, i) => {
+      this.idx.set(it.id, { parent: items, index: i, layer, path, pathIdx });
+      if (it.type === 'group') walk(layer, it.children, [...path, it], [...pathIdx, i]);
+    });
+    for (const layer of this.page.layers) walk(layer, layer.items, [], []);
   }
   get(id: string): Item | null { return this.find(id)?.item || null; }
   findLayer(id: string) { return this.page.layers.find(l => l.id === id) || null; }
@@ -238,7 +258,8 @@ class Store {
   }
 }
 
-function findIn(items: Item[], id: string, path: GroupItem[]): { item: Item; parent: Item[]; index: number; path: GroupItem[] } | null {
+interface IdxEntry { parent: Item[]; index: number; layer: Layer; path: GroupItem[]; pathIdx: number[] }
+export function findIn(items: Item[], id: string, path: GroupItem[]): { item: Item; parent: Item[]; index: number; path: GroupItem[] } | null {
   for (let i = 0; i < items.length; i++) {
     const it = items[i];
     if (it.id === id) return { item: it, parent: items, index: i, path };

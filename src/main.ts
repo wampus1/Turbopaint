@@ -54,7 +54,7 @@ let t = 0;
 store.on(w => {
   if (w !== 'history') return;
   clearTimeout(t);
-  t = window.setTimeout(() => { if (!isPressed()) autosave(); }, 800);
+  t = window.setTimeout(() => { const run = () => { if (!isPressed()) autosave(); }; const ric = (window as any).requestIdleCallback; ric ? ric(run, { timeout: 2000 }) : run(); }, 800);
 });
 window.addEventListener('beforeunload', () => { autosave(); });
 void renderDoc;

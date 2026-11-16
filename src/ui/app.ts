@@ -109,6 +109,7 @@ export function buildApp(root: HTMLElement) {
     ...row1Btns.map(b => b || h('div', { class: 'edivider' })),
     h('div', { class: 'grow' }),
     h('button', { class: 'lbtn', html: I.more + '<span>More</span>', onclick: (e: MouseEvent) => menu(e.currentTarget as HTMLElement, [c('obj.flipH'), c('obj.flipV'), c('obj.rotCW'), sep(), c('path.outline'), c('path.offset'), c('path.compound'), c('path.break'), sep(), c('shade.auto'), c('obj.repeat'), c('obj.clip'), c('obj.rasterize')]) }));
+  let row1Queued = false;
   const refreshRow1 = () => {
     row1Btns.forEach(b => { if (b) { const cmd = cmdMap.get((b as any).cmd)!; (b as HTMLButtonElement).disabled = !!cmd.when && !cmd.when(); } });
     const { undo, redo } = store.historyLabels;
@@ -170,8 +171,15 @@ export function buildApp(root: HTMLElement) {
   // ---------- pattern page bar ----------
   const patBar = h('div', { class: 'pattern-bar' });
   canvasWrap.append(patBar);
-  const renderPatBar = () => {
+  const backBtn = (back: ReturnType<typeof patternReturnPage>) => back ? h('button', { class: 'mini-btn add', 'data-tip': 'Back to the costume you were working on', 'data-key': shortcutFor('pattern.back'), onclick: () => backFromPattern() }, `← Back to ${back.name}`) : '';
+  const asCostumeBtn = () => h('button', { class: 'mini-btn', 'data-tip': 'Turn this back into a normal costume', onclick: () => run('page.makeCostume') }, 'Make costume');
+  let patBarKey = '';
+  const renderPatBar = (force = false) => {
     const p = store.page;
+    // rebuilt only when something it shows changes (not on every drawing update)
+    const key = [p.id, p.w, p.h, JSON.stringify(p.pattern || null), !!p.symbol, !!p.brush, store.opts.brushTip, patternReturnPage()?.id, p.symbol ? symbolUses(p.id) : ''].join('|');
+    if (!force && key === patBarKey) return;
+    patBarKey = key;
     patBar.classList.toggle('on', !!p.pattern || !!p.symbol || !!p.brush);
     if (p.brush && !p.pattern && !p.symbol) {
       const back = patternReturnPage();
@@ -179,14 +187,14 @@ export function buildApp(root: HTMLElement) {
       const active = store.opts.brushTip === 'brush:' + p.id;
       patBar.append(h('span', { class: 'pb-title', html: I.brush + '<span>Brush tip</span>' }), h('span', { class: 'mhint' }, 'Strokes painted with this tip update as you edit it'), h('span', { class: 'grow' }),
         h('button', { class: 'mini-btn' + (active ? ' on' : ''), onclick: () => { pageToBrush(p.id, true); toast('Brush tip selected'); store.setTool('brush'); } }, active ? 'Selected ✓' : 'Use this tip'),
-        back ? h('button', { class: 'mini-btn add', onclick: () => backFromPattern() }, `← Back to ${back.name}`) : '');
+        asCostumeBtn(), backBtn(back));
       return;
     }
     if (p.symbol && !p.pattern) {
       const back = patternReturnPage();
       patBar.innerHTML = '';
       patBar.append(h('span', { class: 'pb-title', html: I.symbol + '<span>Symbol</span>' }), h('span', { class: 'mhint' }, `${symbolUses(p.id)} instance(s) update as you edit`), h('span', { class: 'grow' }),
-        back ? h('button', { class: 'mini-btn add', onclick: () => backFromPattern() }, `← Back to ${back.name}`) : '');
+        backBtn(back));
       return;
     }
     if (!p.pattern) { patBar.innerHTML = ''; return; }
@@ -199,9 +207,9 @@ export function buildApp(root: HTMLElement) {
       checkbox(p.pattern.preview !== false, 'Show repeats', v => { p.pattern!.preview = v; store.commit(v ? 'Show repeats' : 'Hide repeats'); }),
       h('span', { class: 'grow' }),
       h('button', { class: 'mini-btn', 'data-tip': 'Put this pattern on the selected objects (on the page you came from)', onclick: () => { const pat = (store.doc.patterns || []).find(x => x.page === p.id); if (!pat) return; store.fill = { ...currentPattern(), id: 'custom:' + pat.id, s: Math.max(32, Math.min(p.w, 128)) }; store.emit('paint'); toast('Fill set to this pattern'); } }, 'Use as fill'),
-      back ? h('button', { class: 'mini-btn add', onclick: () => backFromPattern() }, `← Back to ${back.name}`) : '');
+      asCostumeBtn(), backBtn(back));
   };
-  store.on(w => { if (w === 'pages' || w === 'doc' || w === 'prefs') renderPatBar(); });
+  store.on(w => { if (w === 'pages' || w === 'prefs' || w === 'opts') renderPatBar(true); else if (w === 'doc') renderPatBar(); });
   // ---------- navigator (mini-map) for working zoomed in on details ----------
   const navImg = h('img', { alt: '' }) as HTMLImageElement;
   const navView = h('div', { class: 'nav-view' });
@@ -266,7 +274,8 @@ export function buildApp(root: HTMLElement) {
     const b = store.selectionBounds();
     selInfo.textContent = `${n === 1 ? store.selected()[0]?.name || '1 object' : n + ' objects'}${b ? ` · ${Math.round(b.w)} × ${Math.round(b.h)}` : ''}`;
   };
-  store.on(w => { if (w === 'selection' || w === 'doc') requestAnimationFrame(syncSel); });
+  let selQueued = false;
+  store.on(w => { if ((w === 'selection' || w === 'doc') && !selQueued) { selQueued = true; requestAnimationFrame(() => { selQueued = false; syncSel(); }); } });
   requestAnimationFrame(() => syncSel());
   posListeners.push(e => { coords.textContent = `${Math.round(e.x)}, ${Math.round(e.y)}`; });
   const syncZoom = () => { zoomLbl.textContent = Math.round(store.view.zoom * 100) + '%'; };
@@ -280,12 +289,61 @@ export function buildApp(root: HTMLElement) {
     h('div', { class: 'pages-tools' },
       (() => { const b = h('button', { class: 'pt-btn', 'data-tip': 'Onion skin: see the neighbouring costumes', 'data-key': shortcutFor('anim.onion'), html: I.onion, onclick: () => run('anim.onion') }); store.on(w => { if (w === 'prefs') b.classList.toggle('on', store.prefs.onion); }); b.classList.toggle('on', store.prefs.onion); return b; })(),
       h('button', { class: 'pt-btn', 'data-tip': 'Play costumes as an animation', 'data-key': shortcutFor('anim.play'), html: I.play, onclick: () => run('anim.play') })),
-    h('button', { class: 'add-page', 'data-tip': 'New page', html: I.plus, onclick: () => run('page.new') }));
+    (() => {
+      const addBtn = h('button', { class: 'add-page', 'data-tip': 'New costume, pattern or brush', html: I.plus });
+      addBtn.addEventListener('click', () => menu(addBtn, addMenu()));
+      return addBtn;
+    })());
+  /** Everything that can be added from the pages panel, in one place. */
+  const addMenu = (): MenuItem[] => {
+    const hasSel = store.selection.length > 0;
+    return [
+      { label: 'New costume', run: () => run('page.new') },
+      { label: 'New pattern tile', run: () => run('pattern.newPage') },
+      { label: 'New brush tip', run: () => run('brush.newPage') },
+      sep(),
+      { label: 'Pattern from selection', run: () => run('pattern.fromSelection'), disabled: !hasSel },
+      { label: 'Brush tip from selection', run: () => run('brush.fromSelection'), disabled: !hasSel },
+      { label: 'Symbol from selection', run: () => run('symbol.make'), disabled: !hasSel },
+    ] as MenuItem[];
+  };
+  const collapsedSecs = new Set<string>((() => { try { return JSON.parse(localStorage.getItem('tp-page-secs') || '[]'); } catch { return []; } })());
   let pagesTimer = 0;
   const thumbCache = new Map<string, { key: string; url: string }>();
   const renderPages = () => {
     pagesList.innerHTML = '';
-    store.doc.pages.forEach((p, i) => {
+    // costumes first, then the library (patterns, brushes, symbols) in their own collapsible sections
+    const kind = (p: typeof store.page) => p.pattern ? 'pattern' : p.brush ? 'brush' : p.symbol ? 'symbol' : 'costume';
+    const secs: { k: string; title: string; icon: string; add?: () => void; addTip?: string }[] = [
+      { k: 'costume', title: 'Costumes', icon: I.layers, add: () => run('page.new'), addTip: 'New costume' },
+      { k: 'pattern', title: 'Patterns', icon: I.patterns, add: () => run(store.selection.length ? 'pattern.fromSelection' : 'pattern.newPage'), addTip: 'New pattern tile (from the selection, if any)' },
+      { k: 'brush', title: 'Brushes', icon: I.brush, add: () => run(store.selection.length ? 'brush.fromSelection' : 'brush.newPage'), addTip: 'New brush tip (from the selection, if any)' },
+      { k: 'symbol', title: 'Symbols', icon: I.symbol, add: store.selection.length ? () => run('symbol.make') : undefined, addTip: 'Symbol from the selection' },
+    ];
+    const libCount = store.doc.pages.filter(p => kind(p) !== 'costume').length;
+    let costumeNo = 0;
+    for (const sec of secs) {
+      const list = store.doc.pages.map((p, i) => ({ p, i })).filter(x => kind(x.p) === sec.k);
+      if (!list.length && sec.k !== 'costume') continue;
+      const closed = collapsedSecs.has(sec.k);
+      const showHead = libCount > 0;
+      if (showHead) {
+        const head = h('div', { class: 'page-sec' + (closed ? ' closed' : '') + (list.some(x => x.i === store.pageIdx) ? ' cur' : '') },
+          h('span', { class: 'ps-caret', html: I.chevronDown }), h('span', { class: 'ps-ic', html: sec.icon }), h('span', { class: 'ps-title' }, sec.title), h('span', { class: 'ps-n' }, String(list.length)),
+          sec.add ? h('button', { class: 'ps-add', 'data-tip': sec.addTip || 'Add', html: I.plus, onclick: (e: MouseEvent) => { e.stopPropagation(); sec.add!(); } }) : null);
+        head.addEventListener('click', () => {
+          if (closed) collapsedSecs.delete(sec.k); else collapsedSecs.add(sec.k);
+          try { localStorage.setItem('tp-page-secs', JSON.stringify([...collapsedSecs])); } catch { /* ignore */ }
+          renderPages();
+        });
+        pagesList.append(head);
+      }
+      if (closed && !list.some(x => x.i === store.pageIdx)) continue;
+      list.forEach(({ p, i }) => addTile(p, i, sec.k === 'costume' ? ++costumeNo : 0));
+    }
+  };
+  const addTile = (p: typeof store.page, i: number, num: number) => {
+    {
       const key = JSON.stringify(p.layers).length + ':' + p.w + 'x' + p.h + (p.bg || '') + hashish(p);
       let cached = thumbCache.get(p.id);
       if (!cached || cached.key !== key) {
@@ -295,7 +353,7 @@ export function buildApp(root: HTMLElement) {
         thumbCache.set(p.id, cached);
       }
       const tile = h('div', { class: 'page-tile' + (i === store.pageIdx ? ' sel' : ''), draggable: 'true', onclick: () => { if (i !== store.pageIdx) store.setPage(i); } },
-        h('span', { class: 'page-num' }, String(i + 1)),
+        num ? h('span', { class: 'page-num' }, String(num)) : null,
         h('div', { class: 'page-img' }, h('img', { src: cached.url, alt: '' })),
         h('div', { class: 'page-name' }, p.name),
         h('div', { class: 'page-size' }, `${p.w}×${p.h}`),
@@ -303,12 +361,12 @@ export function buildApp(root: HTMLElement) {
         p.brush ? h('span', { class: 'page-pat', 'data-tip': 'Brush tip', html: I.brush }) : null,
         p.pattern ? h('span', { class: 'page-pat', 'data-tip': 'Pattern tile: used live wherever this pattern appears', html: I.patterns }) : null,
         store.doc.pages.length > 1 && i === store.pageIdx ? h('button', { class: 'page-del', 'data-tip': 'Delete page', html: I.close, onclick: (e: MouseEvent) => { e.stopPropagation(); run('page.delete'); } }) : null);
-      tile.addEventListener('contextmenu', e => { e.preventDefault(); store.setPage(i); menu({ x: e.clientX, y: e.clientY }, [c('page.duplicate'), c('page.size'), sep(), p.pattern ? c('pattern.stopPage') : c('pattern.fromPage'), p.brush ? c('brush.stopPage') : c('brush.fromPage'), sep(), c('page.delete')]); });
+      tile.addEventListener('contextmenu', e => { e.preventDefault(); store.setPage(i); menu({ x: e.clientX, y: e.clientY }, [c('page.duplicate'), c('page.size'), sep(), p.pattern ? c('pattern.stopPage') : c('pattern.fromPage'), p.brush ? c('brush.stopPage') : c('brush.fromPage'), c('page.makeCostume'), sep(), c('page.delete')]); });
       tile.addEventListener('dragstart', e => { e.dataTransfer!.setData('text/tp-page', String(i)); });
       tile.addEventListener('dragover', e => { if (e.dataTransfer!.types.includes('text/tp-page')) e.preventDefault(); });
       tile.addEventListener('drop', e => { const from = +e.dataTransfer!.getData('text/tp-page'); if (isNaN(from) || from === i) return; const [pg] = store.doc.pages.splice(from, 1); store.doc.pages.splice(i, 0, pg); store.commit('Reorder pages'); store.setPage(i); });
       pagesList.append(tile);
-    });
+    }
   };
   const schedulePages = (delay = 400) => { clearTimeout(pagesTimer); pagesTimer = window.setTimeout(renderPages, delay); };
   store.on(w => { if (w === 'doc') schedulePages(); if (w === 'pages') schedulePages(0); });
@@ -384,6 +442,7 @@ export function buildApp(root: HTMLElement) {
         const tile = (t: string, inner: HTMLElement | string, name: string) => {
           const b2 = h('button', { class: 'tip-tile' + (t === cur ? ' on' : ''), 'data-tip': name }, typeof inner === 'string' ? h('span', { html: inner }) : inner, h('span', { class: 'tip-name' }, name));
           b2.addEventListener('click', () => { o.brushTip = t; o.brushNib = t === 'calligraphy' ? 'flat' : 'round'; store.savePrefs(); closePopover(); renderModeBar(); requestOverlay(); });
+          if (t.startsWith('brush:')) b2.addEventListener('dblclick', () => { closePopover(); goToPage(t.slice(6)); });
           return b2;
         };
         const grid = h('div', { class: 'tip-grid' }, ...BUILTIN_TIPS.map(t => tile(t, tipPreviewSvg(t), t[0].toUpperCase() + t.slice(1))),
@@ -400,6 +459,7 @@ export function buildApp(root: HTMLElement) {
             cur.startsWith('brush:') ? checkbox(o.tipTint, 'Tint with the Fill colour', v => set('tipTint', v)) : '') : '',
           h('div', { class: 'pat-btns' },
             h('button', { class: 'mini-btn', 'data-tip': 'Draw a new tip with every tool', onclick: () => { closePopover(); newBrushPage(); } }, '+ Brush page'),
+            store.selection.length ? h('button', { class: 'mini-btn', 'data-tip': 'Turn the selected artwork into a tip and paint with it', 'data-key': shortcutFor('brush.fromSelection'), onclick: () => { closePopover(); run('brush.fromSelection'); } }, 'From selection') : '',
             store.page.brush ? '' : h('button', { class: 'mini-btn', 'data-tip': 'Use the costume you are on as a brush tip', onclick: () => { closePopover(); pageToBrush(); } }, 'Use this costume'),
             cur.startsWith('brush:') ? h('button', { class: 'mini-btn', onclick: () => { closePopover(); goToPage(cur.slice(6)); } }, 'Edit tip') : '')), { cls: 'menu-pop', onClose: () => urls.forEach(u => URL.revokeObjectURL(u)) });
       });
@@ -502,7 +562,8 @@ export function buildApp(root: HTMLElement) {
   store.on(w => {
     if (w === 'tool') { tools[prevTool]?.deactivate?.(); finishText(); tools[store.tool]?.activate?.(); prevTool = store.tool; syncTool(); }
     if (w === 'opts') renderModeBar();
-    if (w === 'history' || w === 'selection' || w === 'doc') refreshRow1();
+    // toolbar enable states: skipped during drags (live 'doc' updates), coalesced to one per frame
+    if (w === 'history' || w === 'selection' || (w === 'doc' && !isPressed())) { if (!row1Queued) { row1Queued = true; requestAnimationFrame(() => { row1Queued = false; refreshRow1(); }); } }
   });
 
   // ---------------- context menu ----------------

@@ -1,4 +1,4 @@
-import { h, segmented, numInput, slider } from './dom';
+import { h, segmented, numInput, slider, menu } from './dom';
 import { Paint, Stop, PatternPaint, defaultPatternPaint } from '../model';
 import { PATTERNS, patternThumb, customPatterns } from '../effects';
 import { patternEditor, newPatternPage, editPattern } from './patterns';
@@ -177,6 +177,15 @@ export function paintPicker(initial: Paint, onChange: (p: Paint, final: boolean)
     };
     PATTERNS.forEach(k => lib.appendChild(tile(k, k[0].toUpperCase() + k.slice(1))));
     (store.doc.patterns || []).forEach(cp => lib.appendChild(tile('custom:' + cp.id, (customPatterns.get(cp.id)?.name || cp.name) + ' (double-click to edit)')));
+    // add a new pattern right from the library
+    const add = h('button', { class: 'pat-tile pat-add', 'data-tip': 'New pattern', html: '+' });
+    add.addEventListener('click', () => menu(add, [
+      { label: 'Draw a new pattern tile', run: () => (window as any).tpRun?.('pattern.newPage') },
+      { label: 'Pattern from selection', run: () => (window as any).tpRun?.('pattern.fromSelection'), disabled: !store.selection.length },
+      { label: 'Use this costume as a pattern', run: () => (window as any).tpRun?.('pattern.fromPage'), disabled: !!store.page.pattern },
+      { label: 'Quick tile painter…', run: () => (window as any).tpRun?.('pattern.new') },
+    ]));
+    lib.appendChild(add);
   };
   const patCtl = h('div', { class: 'pat-ctl' });
   const drawCtl = () => {

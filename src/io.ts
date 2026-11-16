@@ -287,11 +287,16 @@ function idb(): Promise<IDBDatabase> {
     r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
   });
 }
+let lastAssetKey = '';
 export async function autosave() {
   try {
     const db = await idb();
     const tx = db.transaction(STORE, 'readwrite');
-    tx.objectStore(STORE).put(JSON.stringify(store.doc), 'doc');
+    // images and fonts are large and rarely change: store them separately, only when they change
+    const assets = store.doc.assets;
+    const aKey = Object.keys(assets).sort().join(',');
+    if (aKey !== lastAssetKey) { tx.objectStore(STORE).put(JSON.stringify(assets), 'assets'); lastAssetKey = aKey; }
+    tx.objectStore(STORE).put(JSON.stringify({ ...store.doc, assets: {} }), 'doc');
     tx.objectStore(STORE).put(Date.now(), 'time');
   } catch { /* storage unavailable */ }
 }
@@ -299,9 +304,11 @@ export async function loadAutosave(): Promise<{ doc: Doc; time: number } | null>
   try {
     const db = await idb();
     const get = (k: string) => new Promise<any>(res => { const r = db.transaction(STORE).objectStore(STORE).get(k); r.onsuccess = () => res(r.result); r.onerror = () => res(null); });
-    const d = await get('doc'), t = await get('time');
+    const d = await get('doc'), t = await get('time'), a = await get('assets');
     if (!d) return null;
-    return { doc: JSON.parse(d), time: t || 0 };
+    const doc = JSON.parse(d) as Doc;
+    if (a) { doc.assets = { ...JSON.parse(a), ...doc.assets }; lastAssetKey = Object.keys(doc.assets).sort().join(','); }
+    return { doc, time: t || 0 };
   } catch { return null; }
 }
 export function countItems(d: Doc) { let n = 0; d.pages.forEach(p => p.layers.forEach(l => walkItems(l.items, () => { n++; }))); return n; }

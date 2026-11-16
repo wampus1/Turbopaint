@@ -55,7 +55,31 @@ function flood(color: string, opacity: number, result: string) {
 }
 
 /** Returns filter primitive markup for a chain of effects, or '' when nothing is active. */
-export function buildFilter(id: string, fx: Effect[], origin = { x: 0, y: 0 }): string {
+/** How far (in the object's own units) an effect chain can paint outside the object. */
+function fxMargin(act: Effect[]): number {
+  let m = 0;
+  for (const e of act) {
+    const p = e.p;
+    switch (e.type) {
+      case 'blur': m += 3.5 * n(p.r); break;
+      case 'motionBlur': m += 3.5 * n(p.amount); break;
+      case 'dropShadow': m += 3.5 * n(p.blur) + Math.max(Math.abs(n(p.x)), Math.abs(n(p.y))); break;
+      case 'longShadow': m += n(p.length); break;
+      case 'outerGlow': m += n(p.spread) + 3.5 * n(p.blur); break;
+      case 'outline': m += n(p.width); break;
+      case 'distort': m += n(p.scale); break;
+      case 'bevel': m += 3.5 * n(p.blur); break;
+      default: break; // inner effects, colour changes and textures stay inside the shape
+    }
+  }
+  return m + 2;
+}
+/**
+ * Returns filter markup for a chain of effects, or '' when nothing is active. With the object's local
+ * bounds, the filter region is sized to what the effects can actually reach instead of a fixed 3× box,
+ * so the browser rasterises far fewer pixels.
+ */
+export function buildFilter(id: string, fx: Effect[], origin = { x: 0, y: 0 }, box?: { x: number; y: number; w: number; h: number } | null): string {
   const act = fx.filter(e => e.on);
   if (!act.length) return '';
   let cur = 'SourceGraphic';
@@ -197,6 +221,11 @@ export function buildFilter(id: string, fx: Effect[], origin = { x: 0, y: 0 }): 
     }
     cur = r;
   });
+  if (box && isFinite(box.x) && isFinite(box.w)) {
+    const m = fxMargin(act);
+    const r = (v: number) => +v.toFixed(2);
+    return `<filter id="${id}" filterUnits="userSpaceOnUse" x="${r(box.x - m)}" y="${r(box.y - m)}" width="${r(box.w + 2 * m)}" height="${r(box.h + 2 * m)}" color-interpolation-filters="sRGB">${s}</filter>`;
+  }
   return `<filter id="${id}" x="-100%" y="-100%" width="300%" height="300%" color-interpolation-filters="sRGB">${s}</filter>`;
 }
 
@@ -281,3 +310,4 @@ export function patternThumb(v: string, color = '#000') {
   }
   return svgUrl(`<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 16 16" color="${color}">${builtinBody(v, 16, 0.25)}</svg>`);
 }
+(window as any).tpEffectDefaults = (t: EffectType) => ({ ...effectDef(t).defaults });
