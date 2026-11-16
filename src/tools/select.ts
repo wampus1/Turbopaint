@@ -3,9 +3,9 @@ import { store } from '../store';
 import { I } from '../ui/icons';
 import { hitTest, requestOverlay, lastPointer } from '../canvas';
 import { TransformPreview, rectScreen, setCursor, label, fmt, duplicateInPlace, sp } from './helpers';
-import { Rect, Pt, translate, scaleM, rotateM, ptsBounds, rectsIntersect, rectCorners, mul, inPoly, lassoD } from '../geom';
+import { Rect, Pt, translate, scaleM, rotateM, ptsBounds, rectsIntersect, rectCorners, mul, inv, inPoly, lassoD } from '../geom';
 import { clipBaseId } from '../ops';
-import type { Mat } from '../model';
+import type { Mat, PathItem } from '../model';
 import { snapRect, snapPoint, guidesSvg, clearGuides } from '../snap';
 import { editText } from './text';
 import { editSymbol } from '../ui/symbols';
@@ -15,6 +15,9 @@ type Mode =
   | { k: 'scale'; h: string; start: Pt; live: TransformPreview; b0: Rect }
   | { k: 'rotate'; start: Pt; live: TransformPreview; b0: Rect; c: Pt; ang: number }
   | { k: 'marquee'; start: Pt; cur: Pt; add: boolean; lasso?: Pt[] }
+  | { k: 'radius'; id: string; corner: number; all: boolean }
+  | { k: 'skew'; h: string; start: Pt; live: TransformPreview; b0: Rect }
+  | { k: 'pivot' }
   | null;
 
 const HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
@@ -64,17 +67,60 @@ function pickTarget(id: string | null): string | null {
   if (!base || base === id) return id;
   return store.selection.includes(base) || store.selection.includes(id) ? id : base;
 }
+// ---------- rotation pivot (drag the small crosshair; resets when the selection changes) ----------
+let pivot: Pt | null = null, pivotKey = '';
+function currentPivot(b: Rect): Pt {
+  if (pivot && pivotKey === store.selection.join()) return pivot;
+  return { x: b.x + b.w / 2, y: b.y + b.h / 2 };
+}
+function hitPivot(e: PEvt): boolean {
+  if (!store.selection.length || !e.ctrl) return false; // Ctrl+drag: plain drags near the centre still move the object
+  const b = store.selectionBounds(); if (!b || Math.min(b.w, b.h) * store.view.zoom < 30) return false;
+  const p = sp(currentPivot(b));
+  return Math.hypot(p.x - e.sx, p.y - e.sy) < 6;
+}
+
+// ---------- live corner radius for rectangles (drag the dots inside the corners) ----------
+function radiusTarget(): PathItem | null {
+  if (store.selection.length !== 1) return null;
+  const it = store.get(store.selection[0]);
+  return it && it.type === 'path' && it.shape?.k === 'rect' && !it.locked ? it : null;
+}
+/** Screen positions of the four corner-radius dots of a rectangle. */
+function radiusDots(it: PathItem): Pt[] {
+  const sh = it.shape as Extract<NonNullable<PathItem['shape']>, { k: 'rect' }>;
+  const W = store.worldMatrix(it.id), z = store.view.zoom;
+  const sx = Math.hypot(W[0], W[1]) * z || 1, sy = Math.hypot(W[2], W[3]) * z || 1;
+  const corners: [number, number, number, number][] = [[0, 0, 1, 1], [sh.w, 0, -1, 1], [sh.w, sh.h, -1, -1], [0, sh.h, 1, -1]];
+  return corners.map(([x, y, dx, dy], i) => {
+    const r = sh.r[i] || 0;
+    // the dot sits on the corner's diagonal, at the radius (or a little inside when square)
+    const ox = Math.max(r, 14 / sx), oy = Math.max(r, 14 / sy);
+    const lx = Math.min(sh.w / 2, ox), ly = Math.min(sh.h / 2, oy);
+    return sp({ x: W[0] * (x + dx * lx) + W[2] * (y + dy * ly) + W[4], y: W[1] * (x + dx * lx) + W[3] * (y + dy * ly) + W[5] });
+  });
+}
+function hitRadius(e: PEvt): number {
+  const it = radiusTarget(); if (!it) return -1;
+  const b = store.bounds(it.id); if (!b || Math.min(b.w, b.h) * store.view.zoom < 40) return -1;
+  return radiusDots(it).findIndex(p => Math.hypot(p.x - e.sx, p.y - e.sy) < 6);
+}
 export const selectTool: Tool = {
   id: 'select', label: 'Select', key: 'v', icon: I.select,
-  hint: 'Click to select · Shift adds · Alt+drag duplicates · Drag corners to scale (Shift: keep ratio, Alt: from center) · Double-click to enter groups',
+  hint: 'Click to select · Shift adds · Alt+drag duplicates · Drag corners to scale (Shift: keep ratio, Alt: from center) · Ctrl+drag a side handle to skew · Ctrl+drag the centre crosshair to move the rotation pivot · Double-click to enter groups',
   cursor: 'default',
   down(e) {
+    const rc = hitRadius(e);
+    if (rc >= 0) { mode = { k: 'radius', id: store.selection[0], corner: rc, all: !e.alt }; return; }
+    if (hitPivot(e)) { mode = { k: 'pivot' }; return; }
     const hh = hitHandle(e);
     const b0 = store.selectionBounds();
     if (hh && b0) {
       const live = new TransformPreview(store.selection);
-      if (hh.k === 'scale') mode = { k: 'scale', h: hh.h, start: e, live, b0 };
-      else { const c = { x: b0.x + b0.w / 2, y: b0.y + b0.h / 2 }; mode = { k: 'rotate', start: e, live, b0, c, ang: 0 }; }
+      // Ctrl+drag a side handle skews
+      if (hh.k === 'scale' && e.ctrl && hh.h.length === 1) mode = { k: 'skew', h: hh.h, start: e, live, b0 };
+      else if (hh.k === 'scale') mode = { k: 'scale', h: hh.h, start: e, live, b0 };
+      else { const c = currentPivot(b0); mode = { k: 'rotate', start: e, live, b0, c, ang: 0 }; }
       return;
     }
     const id = pickTarget(hitTest(e.sx, e.sy));
@@ -94,6 +140,36 @@ export const selectTool: Tool = {
   move(e) {
     if (!mode) return;
     if (mode.k === 'marquee') { mode.cur = e; mode.lasso?.push({ x: e.x, y: e.y }); return; }
+    if (mode.k === 'pivot') {
+      const p = e.ctrl ? { x: e.x, y: e.y } : snapPoint(e, [], false);
+      // snaps to the box's corners, edges and centre
+      const b = store.selectionBounds();
+      let q: Pt = p;
+      if (b && !e.ctrl) { const cands = HANDLES.map(h => handlePos(b, h)).concat([{ x: b.x + b.w / 2, y: b.y + b.h / 2 }]); const near = cands.find(c => Math.hypot(c.x - p.x, c.y - p.y) * store.view.zoom < 8); if (near) q = near; }
+      pivot = q; pivotKey = store.selection.join(); info = 'Rotation pivot';
+      requestOverlay(); return;
+    }
+    if (mode.k === 'skew') {
+      const b = mode.b0, h = mode.h;
+      const anchor = handlePos(b, opposite(h)), hp = handlePos(b, h);
+      let W: Mat;
+      if (h === 'n' || h === 's') { const kx = (e.x - mode.start.x) / ((hp.y - anchor.y) || 1); W = [1, 0, kx, 1, -kx * anchor.y, 0]; info = `Skew ${fmt(Math.atan(kx) * 180 / Math.PI)}°`; }
+      else { const ky = (e.y - mode.start.y) / ((hp.x - anchor.x) || 1); W = [1, ky, 0, 1, 0, -ky * anchor.x]; info = `Skew ${fmt(Math.atan(ky) * 180 / Math.PI)}°`; }
+      mode.live.apply(W); requestOverlay(); return;
+    }
+    if (mode.k === 'radius') {
+      const it = store.get(mode.id) as PathItem | null; if (!it || it.shape?.k !== 'rect') return;
+      const sh = it.shape, W = store.worldMatrix(it.id), Wi = inv(W);
+      const l = { x: Wi[0] * e.x + Wi[2] * e.y + Wi[4], y: Wi[1] * e.x + Wi[3] * e.y + Wi[5] };
+      const cx = mode.corner === 1 || mode.corner === 2 ? sh.w : 0, cy = mode.corner >= 2 ? sh.h : 0;
+      let r = (Math.abs(l.x - cx) + Math.abs(l.y - cy)) / 2;
+      r = Math.max(0, Math.min(Math.min(sh.w, sh.h) / 2, r));
+      if (e.shift) r = Math.round(r);
+      if (mode.all) sh.r = [r, r, r, r]; else sh.r[mode.corner] = r;
+      info = `Radius ${fmt(r)}`;
+      store.live([it.id]);
+      return;
+    }
     if (mode.k === 'move') {
       let dx = e.x - mode.start.x, dy = e.y - mode.start.y;
       if (e.shift) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }
@@ -133,6 +209,9 @@ export const selectTool: Tool = {
     if (!mode) return;
     const m = mode; mode = null; info = '';
     clearGuides();
+    if (m.k === 'radius') { store.commit('Corner radius'); return; }
+    if (m.k === 'pivot') { requestOverlay(); return; }
+    if (m.k === 'skew') { if (m.live.moved()) m.live.commit('Skew'); else m.live.reset(); store.emit('selection'); return; }
     if (m.k === 'marquee') {
       const r = ptsBounds(m.lasso && m.lasso.length > 2 ? m.lasso : [m.start, m.cur]);
       if (r.w * store.view.zoom < 3 && r.h * store.view.zoom < 3) { if (!m.add && store.scope) { store.scope = null; store.emit('selection'); } return; }
@@ -165,6 +244,8 @@ export const selectTool: Tool = {
     store.emit('selection');
   },
   hover(e) {
+    if (hitRadius(e) >= 0) { setCursor(selectTool, 'pointer'); return; }
+    if (hitPivot(e)) { setCursor(selectTool, 'move'); return; }
     const hh = hitHandle(e);
     if (hh) { setCursor(selectTool, hh.k === 'rotate' ? 'grab' : cursorFor(hh.h)); hover = null; return; }
     const id = hitTest(e.sx, e.sy);
@@ -184,7 +265,7 @@ export const selectTool: Tool = {
     else if (it.type === 'path') { store.select([id]); store.setTool('direct'); }
   },
   keydown(e) {
-    if (e.key === 'Escape' && mode && mode.k !== 'marquee') { mode.live.reset(); const d = mode.k === 'move' && mode.dup; mode = null; if (d) store.commit('Duplicate'); else requestOverlay(); return true; }
+    if (e.key === 'Escape' && mode && mode.k !== 'marquee' && mode.k !== 'radius' && mode.k !== 'pivot') { mode.live.reset(); const d = mode.k === 'move' && mode.dup; mode = null; if (d) store.commit('Duplicate'); else requestOverlay(); return true; }
     if (e.key === 'Escape' && store.scope) { const g = store.scope; store.scope = null; store.select([g]); return true; }
     return false;
   },
@@ -199,7 +280,14 @@ export const selectTool: Tool = {
       const b = store.bounds(hover);
       if (b) { const r = rectScreen(b); s += `<rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" class="ov-hover"/>`; }
     }
-    s += selectionOverlay(mode?.k === 'rotate' ? mode : null, true, mode && mode.k !== 'marquee' ? mode.live.W : undefined);
+    s += selectionOverlay(mode?.k === 'rotate' ? mode : null, true, mode && 'live' in mode ? mode.live.W : undefined);
+    // rotation pivot crosshair
+    if (store.selection.length && (!mode || mode.k === 'pivot' || mode.k === 'rotate')) {
+      const b = store.selectionBounds();
+      if (b && Math.min(b.w, b.h) * store.view.zoom >= 30) { const q = sp(mode?.k === 'rotate' ? mode.c : currentPivot(b)); s += `<g class="ov-pivot"><circle cx="${q.x}" cy="${q.y}" r="4"/><path d="M${q.x - 8} ${q.y}h16M${q.x} ${q.y - 8}v16"/></g>`; }
+    }
+    const rt = !mode || mode.k === 'radius' ? radiusTarget() : null;
+    if (rt) { const b = store.bounds(rt.id); if (b && Math.min(b.w, b.h) * store.view.zoom >= 40) radiusDots(rt).forEach(p => { s += `<circle cx="${p.x}" cy="${p.y}" r="4" class="ov-radius"/>`; }); }
     if (mode?.k === 'marquee' && mode.lasso) s += `<path d="${lassoD(mode.lasso, sp)}" class="ov-marquee"/>`;
     else if (mode?.k === 'marquee') {
       const r = rectScreen(ptsBounds([mode.start, mode.cur]));

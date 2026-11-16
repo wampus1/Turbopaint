@@ -33,6 +33,8 @@ export interface Prefs {
   returnToSelect: boolean; navigator: boolean; pixelGrid: boolean; springTools: boolean; keymap: string; tilePreview: boolean; dockWidth: number; pagesWidth: number; uiScale: number; rulers: boolean; guidesLocked: boolean; onion: boolean; onionNext: boolean;
   /** What the plain scroll wheel does on the canvas (default: zoom). */
   wheel?: 'zoom' | 'pan';
+  /** 'optimized' (default) or 'quality': quality turns off optimisations that change what you see (GPU-scaled previews, simplified thumbnails). */
+  perfMode?: 'optimized' | 'quality';
 }
 
 const LS_PREFS = 'turbopaint.prefs.v1';
@@ -231,7 +233,11 @@ class Store {
     this.emit('history');
   }
   /** Emits a re-render without recording history (used while dragging). */
-  live(changed?: string[]) { this.liveHint = changed || null; try { this.emit('doc'); } finally { this.liveHint = null; } }
+  live(changed?: string[]) { this.liveHint = changed || null; this.liveUnhinted = !changed; try { this.emit('doc'); } finally { this.liveHint = null; this.liveUnhinted = false; } }
+  /** During a live update with no hint (the canvas checks the selection plus a rotating slice of the rest). */
+  liveUnhinted = false;
+  /** Optimizations that change what you see (GPU-scaled previews, simplified/deferred previews) are on. */
+  get optimized() { return this.prefs.perfMode !== 'quality'; }
   /** During a live update: the only objects that changed (lets the canvas skip checking the rest), or null = anything. */
   liveHint: string[] | null = null;
   /** Live update where only the selected objects changed. */

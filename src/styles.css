@@ -172,8 +172,12 @@ kbd { font-family: inherit; font-size: 0.625rem; font-weight: bold; padding: 1px
 .canvas-wrap { flex: 1; position: relative; min-height: 0; border-radius: 0.5rem; overflow: hidden; border: 1px solid var(--ui-border); background: var(--canvas-bg); background-image: radial-gradient(var(--canvas-dot) 1px, transparent 1px); background-size: 20px 20px; }
 .stage { position: absolute; inset: 0; touch-action: none; overflow: hidden; }
 .stage.drop { outline: 3px dashed var(--accent); outline-offset: -6px; }
-.stage svg.art, .stage svg.overlay { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-.stage svg.art { will-change: transform; }
+.stage svg.overlay { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+/* the drawing: a stack of SVG layers (base, chunks, split layers, top) moved together while panning */
+.art-stack { position: absolute; }
+.art-stack > svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; overflow: hidden; transform-origin: var(--org, 0 0); }
+.art-stack > svg { will-change: transform; }
+.art-stack > svg.art-top, .art-stack > svg.art-live, .art-stack > svg.art-above { pointer-events: none; }
 .stage svg.overlay { pointer-events: none; overflow: visible; will-change: transform; } /* own layer: redrawing handles never repaints the page */
 .assets-svg { position: absolute; width: 0; height: 0; }
 #artboard-bg { filter: drop-shadow(0 2px 10px #0006); }
@@ -575,7 +579,7 @@ kbd { font-family: inherit; font-size: 0.625rem; font-weight: bold; padding: 1px
 .pat-btns { display: flex; gap: 0.3rem; flex-wrap: wrap; }
 
 /* pattern pages */
-.pattern-bar { position: absolute; top: 0.5rem; left: 50%; transform: translateX(-50%); display: none; align-items: center; gap: 0.5rem; padding: 0.3rem 0.4rem 0.3rem 0.6rem; background: var(--ui-secondary); border: 1px solid var(--accent); border-radius: 0.5rem; box-shadow: 0 2px 10px #0006; z-index: 4; max-width: calc(100% - 1rem); white-space: nowrap; }
+.pattern-bar { position: absolute; top: 0.5rem; left: 50%; transform: translateX(-50%); display: none; align-items: center; gap: 0.5rem; padding: 0.3rem 0.4rem 0.3rem 0.6rem; background: var(--ui-secondary); border: 1px solid var(--accent); border-radius: 0.5rem; box-shadow: 0 2px 10px #0006; z-index: 4; max-width: calc(100% - 1rem); white-space: nowrap; flex-wrap: wrap; row-gap: 0.3rem; justify-content: center; }
 .pattern-bar.on { display: flex; }
 .pb-title { display: flex; align-items: center; gap: 0.35rem; font-weight: bold; font-size: 0.75rem; color: var(--accent); --ic-accent: var(--accent); }
 .pb-title .ic { width: 16px; height: 16px; }
@@ -712,5 +716,8 @@ kbd { font-family: inherit; font-size: 0.625rem; font-weight: bold; padding: 1px
 .res-pick { display: flex; gap: 0.4rem; align-items: center; flex-wrap: wrap; }
 .res-info { font-size: 0.75rem; color: var(--text-dim); margin: 0.25rem 0 0.4rem; font-variant-numeric: tabular-nums; }
 /* interactive layers used while dragging (see split.ts) */
-.stage svg.art-live, .stage svg.art-above { position: absolute; will-change: transform; pointer-events: none; overflow: visible; }
+
 .lspacer { flex: none; }
+.ov-radius { fill: #fff; stroke: var(--accent); stroke-width: 1.5; }
+.ov-pivot circle { fill: none; stroke: var(--accent); stroke-width: 1.5; } .ov-pivot path { stroke: var(--accent); stroke-width: 1; }
+.ov-gstop.sel { stroke: var(--accent); stroke-width: 2.5; }

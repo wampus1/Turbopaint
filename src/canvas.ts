@@ -12,6 +12,7 @@ export const stage = document.createElement('div');
 stage.className = 'stage';
 stage.innerHTML = `
 <svg class="assets-svg" width="0" height="0" aria-hidden="true"><defs id="asset-defs"></defs></svg>
+<div class="art-stack" id="art-stack">
 <svg class="art" id="art">
   <defs>
     <pattern id="checker" width="16" height="16" patternUnits="userSpaceOnUse"><rect width="16" height="16" fill="#fff"/><rect width="8" height="8" fill="#e6e6e6"/><rect x="8" y="8" width="8" height="8" fill="#e6e6e6"/></pattern>
@@ -21,26 +22,30 @@ stage.innerHTML = `
     <filter id="onion-next" color-interpolation-filters="sRGB"><feColorMatrix type="matrix" values="0 0 0 0 0.2  0 0 0 0 0.75  0 0 0 0 0.4  0 0 0 1 0"/></filter>
   </defs>
   <defs id="art-defs"></defs>
-  <g id="viewport">
+  <g id="viewport" class="vp">
     <rect id="artboard-shadow" fill="none"/>
     <rect id="artboard-bg"/>
     <g id="onion" pointer-events="none"></g>
-    <g id="content"></g>
+  </g>
+</svg>
+<svg class="art art-top" id="art-top">
+  <g class="vp">
     <path id="outside-dim" fill-rule="evenodd" pointer-events="none"/>
     <g id="tile-ghosts" pointer-events="none" opacity="0.55"></g>
     <g id="grid" pointer-events="none"></g>
     <rect id="artboard-border" fill="none" pointer-events="none" vector-effect="non-scaling-stroke"/>
   </g>
 </svg>
+</div>
 <svg class="overlay" id="overlay"></svg>
 <textarea class="text-editor" id="text-editor" spellcheck="false"></textarea>`;
 
 const $ = <T extends Element>(sel: string) => stage.querySelector(sel) as T;
 const art = $<SVGSVGElement>('#art');
-const content = $<SVGGElement>('#content');
+const artStack = $<HTMLDivElement>('#art-stack');
+const artTop = $<SVGSVGElement>('#art-top');
 const artDefs = $<SVGDefsElement>('#art-defs');
 const assetDefs = $<SVGDefsElement>('#asset-defs');
-const viewport = $<SVGGElement>('#viewport');
 const overlay = $<SVGSVGElement>('#overlay');
 export const textEditor = $<HTMLTextAreaElement>('#text-editor');
 
@@ -48,10 +53,196 @@ let hidden: Set<string> | undefined;
 /** Temporarily hide items from the canvas render (e.g. while editing text). */
 export function setHidden(ids: string[] | null) { hidden = ids ? new Set(ids) : undefined; renderDoc(); }
 
-let defSlots: Slot[] = [], bodySlots: Slot[] = [];
+let defSlots: Slot[] = [];
 let lastFrame = '', lastOnion = '', lastGhosts = '', lastGrid = '';
+
+/*
+ * Chunked layers. The drawing is split into a stack of SVG "chunks", each holding a contiguous run of
+ * objects in paint order and each its own GPU layer. An edit only repaints the chunk it touches, and the
+ * interactive split (split.ts) only has to divide that one chunk. Chunk membership is kept stable between
+ * renders (objects stay in the chunk they were in), so edits never reshuffle the page; chunks that grow
+ * too big are split in two.
+ * The split never changes the look: layers with group effects (opacity, filters, blend, masks, or that
+ * other layers clip to) stay whole, and everything up to the last object with a blend mode stays in the
+ * first chunk, so blending sees the same backdrop.
+ */
+export interface Chunk { id: string; svg: SVGSVGElement; g: SVGGElement; slots: Slot[]; box?: { x: number; y: number; w: number; h: number } }
+interface Unit { key: string; open?: string; layer?: string; html: string; whole?: RBlock; attach: boolean; blend: boolean }
+let chunks: Chunk[] = [];
+let lastUnits: Unit[] = [];
+let verifyRR = 0;
+let chunkOf = new Map<string, string>();
+let chunkSeq = 0;
+const CHUNK_MAX = 220;
+const NS = 'http://www.w3.org/2000/svg';
+const UNIT_RE = /^<[a-z]+ (?:id="el-([^"]+)"|mask="url\(#mk-([^)]+)\)"|data-overlay-of="([^"]+)")/;
+export const allChunks = () => chunks;
+/** True if an element is part of the drawing (inside one of the chunks). */
+export const inDrawing = (el: Element) => !!el.closest('.chunk-content');
+function newChunk(before: Element): Chunk {
+  const svg = document.createElementNS(NS, 'svg') as SVGSVGElement;
+  svg.setAttribute('class', 'art chunk');
+  const vp = document.createElementNS(NS, 'g'); vp.setAttribute('class', 'vp');
+  vp.setAttribute('transform', (art.querySelector('.vp') as Element).getAttribute('transform') || '');
+  const g = document.createElementNS(NS, 'g') as SVGGElement; g.setAttribute('class', 'chunk-content');
+  vp.appendChild(g); svg.appendChild(vp);
+  artStack.insertBefore(svg, before);
+  return { id: 'c' + ++chunkSeq, svg, g, slots: [] };
+}
+const plainOpen = (open: string) => !/ (filter|mask|opacity)=| style="[^"]*mix-blend-mode/.test(open);
+const firstTag = (s: string) => s.slice(0, s.indexOf('>') + 1);
+function toUnits(blocks: RBlock[]): Unit[] {
+  const out: Unit[] = [];
+  blocks.forEach((b, i) => {
+    const next = blocks[i + 1];
+    const isClipBase = !!next && !next.kids && next.s.startsWith('<g mask=');
+    if (b.kids && b.open && plainOpen(b.open) && !isClipBase) {
+      const layer = /data-layer="([^"]+)"/.exec(b.open)![1];
+      b.kids.forEach((k, j) => {
+        const m = UNIT_RE.exec(k);
+        out.push({ key: m ? (m[1] || 'm:' + m[2] || 'o:' + m[3]) : layer + '#' + j, open: b.open, layer, html: k, attach: !!m && !m[1], blend: /mix-blend-mode/.test(firstTag(k)) });
+      });
+    } else {
+      const layer = b.open ? /data-layer="([^"]+)"/.exec(b.open)?.[1] : undefined;
+      out.push({ key: layer ? 'L:' + layer : 'S' + i, html: '', whole: b, attach: !b.kids && i > 0, blend: !!b.open && /mix-blend-mode/.test(b.open) });
+    }
+  });
+  return out;
+}
+/** Decides which chunk each unit goes in (stable), creating/splitting/removing chunks as needed. */
+function assignChunks(units: Unit[]): Unit[][] {
+  if (!chunks.length) chunks.push(newChunk(artTop));
+  const single = !!store.page.pattern; // tile ghosts show the first chunk only
+  let lastBlend = -1; units.forEach((u, i) => { if (u.blend) lastBlend = i; });
+  const idx = new Map(chunks.map((c, i) => [c.id, i]));
+  const res: number[] = [];
+  let cur = 0;
+  units.forEach((u, i) => {
+    if (single || i <= lastBlend) { res.push(0); return; }
+    if (u.attach && i > 0) { res.push(res[i - 1]); return; }
+    const c = chunkOf.get(u.key); const ci = c !== undefined ? idx.get(c) ?? -1 : -1;
+    if (ci > cur) cur = ci;
+    res.push(cur);
+  });
+  // split chunks that grew too big (never inside the forced first run or between an object and its shading)
+  for (let guard = 0; guard < 64; guard++) {
+    const counts = chunks.map(() => 0); res.forEach(c => counts[c]++);
+    const big = counts.findIndex((n, ci) => n > CHUNK_MAX && !(ci === 0 && (single || lastBlend >= 0 && counts[0] - 1 <= lastBlend + CHUNK_MAX)));
+    if (big < 0) break;
+    const first = res.indexOf(big), last = res.lastIndexOf(big);
+    let cut = Math.max(first + Math.floor((last - first + 1) / 2), lastBlend + 1);
+    while (cut <= last && units[cut].attach) cut++;
+    if (cut > last || cut <= first) break;
+    const nc = newChunk(chunks[big + 1]?.svg || artTop);
+    chunks.splice(big + 1, 0, nc);
+    for (let i = 0; i < res.length; i++) { if (res[i] > big) res[i]++; else if (res[i] === big && i >= cut) res[i] = big + 1; }
+  }
+  // drop empty chunks (always keep one)
+  const used = new Set(res);
+  if (used.size < chunks.length) {
+    const keep = chunks.map((_, i) => used.has(i) || (i === 0 && !used.size));
+    const remap = new Map<number, number>(); let n = 0;
+    chunks.forEach((c, i) => { if (keep[i]) remap.set(i, n++); else c.svg.remove(); });
+    chunks = chunks.filter((_, i) => keep[i]);
+    for (let i = 0; i < res.length; i++) res[i] = remap.get(res[i])!;
+  }
+  chunkOf = new Map(units.map((u, i) => [u.key, chunks[res[i]].id]));
+  // the first chunk's content is what pattern tile ghosts reference
+  chunks.forEach((c, i) => { if (i === 0) c.g.setAttribute('id', 'content'); else c.g.removeAttribute('id'); });
+  const per: Unit[][] = chunks.map(() => []);
+  units.forEach((u, i) => per[res[i]].push(u));
+  return per;
+}
+function patchChunks(units: Unit[]) {
+  const per = assignChunks(units);
+  const seen = new Set<string>();
+  chunks.forEach((c, i) => {
+    const before = c.slots;
+    c.slots = patchBlocks(c.g, c.slots, chunkBlocks(per[i], seen));
+    if (c.slots !== before || !c.box) layoutChunk(c, false);
+  });
+  lastUnits = units;
+}
+/*
+ * Each chunk's layer only covers the area its objects occupy (plus room for shadows and glows), not the
+ * whole stage: less to composite while zooming and less GPU memory. It is re-fitted when the view is
+ * committed, or when edits make its objects reach outside it.
+ */
+function layoutChunk(c: Chunk, force: boolean) {
+  const v = committed || store.view;
+  let b: { x: number; y: number; width: number; height: number };
+  try { b = c.g.getBBox(); } catch { b = { x: 0, y: 0, width: 0, height: 0 }; }
+  const pad = 90 * (store.doc.res || 1);
+  const want = { x: b.x - pad, y: b.y - pad, w: b.width + 2 * pad, h: b.height + 2 * pad };
+  const box = c.box;
+  // keep the current layer if it still contains everything (and isn't far too big): no re-raster needed
+  if (!force && box && want.x >= box.x && want.y >= box.y && want.x + want.w <= box.x + box.w && want.y + want.h <= box.y + box.h && box.w * box.h < want.w * want.h * 4 + 1e6) return;
+  const grow = force ? 0 : pad; // leave some slack so small edits don't resize it again
+  c.box = { x: want.x - grow, y: want.y - grow, w: want.w + 2 * grow, h: want.h + 2 * grow };
+  const W = artStack.clientWidth, H = artStack.clientHeight;
+  // layer rect in stack coordinates, clipped to the stack (anything outside is never visible)
+  let L = mx + v.x + v.zoom * c.box.x, T = my + v.y + v.zoom * c.box.y;
+  let R = L + v.zoom * c.box.w, B = T + v.zoom * c.box.h;
+  L = Math.max(0, Math.floor(L)); T = Math.max(0, Math.floor(T)); R = Math.min(W, Math.ceil(R)); B = Math.min(H, Math.ceil(B));
+  if (R <= L || B <= T) { L = 0; T = 0; R = 1; B = 1; }
+  Object.assign(c.svg.style, { left: L + 'px', top: T + 'px', width: R - L + 'px', height: B - T + 'px', transformOrigin: `${mx - L}px ${my - T}px` });
+  (c.svg.firstChild as Element).setAttribute('transform', `translate(${v.x + mx - L} ${v.y + my - T}) scale(${v.zoom})`);
+}
+/** Nothing but the isolated objects changed since the last render (same objects, same order, same markup). */
+function sameStructure(units: Unit[], prev: Unit[], ids: string[]): boolean {
+  if (units.length !== prev.length) return false;
+  const want = new Set(ids); ids.forEach(id => { want.add('m:' + (clipBaseId(id) || id)); want.add('o:' + id); });
+  for (let i = 0; i < units.length; i++) {
+    const a = units[i], b = prev[i];
+    if (a.key !== b.key || a.open !== b.open) return false;
+    if (!want.has(a.key) && (a.whole ? a.whole.s !== b.whole?.s : a.html !== b.html)) return false;
+  }
+  return true;
+}
+/*
+ * Unhinted live updates (a tool changed "something"): check the selection, its shading and groups every
+ * frame, plus a rotating slice of everything else, instead of re-checking every object each frame.
+ * New or removed objects always show up immediately (the structure is compared in full), and a full check
+ * runs as soon as the edit pauses or is committed.
+ */
+function unhintedCheck(): Set<string> {
+  const check = new Set<string>();
+  for (const id of withClipRuns(store.selection)) { check.add(id); store.find(id)?.path.forEach(g => check.add(g.id)); }
+  const top: string[] = [];
+  for (const l of store.page.layers) for (const it of l.items) top.push(it.id);
+  const n = Math.min(top.length, 120);
+  for (let k = 0; k < n; k++) check.add(top[(verifyRR + k) % top.length]);
+  verifyRR = top.length ? (verifyRR + n) % top.length : 0;
+  return check;
+}
+/** A layer group's markup, built only if needed. */
+function lazyLayer(open: string, kids: string[]): RBlock { let full: string | null = null; return { open, kids, get s() { return full ??= open + kids.join('') + '</g>'; } }; }
+/** The blocks for one chunk: its units grouped back into their layer groups. */
+function chunkBlocks(units: Unit[], seenLayers: Set<string>): RBlock[] {
+  const out: RBlock[] = [];
+  let cur: { open: string; layer: string; kids: string[] } | null = null;
+  const flush = () => { if (cur) { out.push(lazyLayer(cur.open, cur.kids)); cur = null; } };
+  for (const u of units) {
+    if (u.whole) { flush(); out.push(u.whole); continue; }
+    if (!cur || cur.layer !== u.layer) {
+      flush();
+      // a layer spread over several chunks keeps its id only in the first one
+      const open = seenLayers.has(u.layer!) ? u.open!.replace(/ id="el-[^"]+"/, '') : u.open!;
+      seenLayers.add(u.layer!);
+      cur = { open, layer: u.layer!, kids: [] };
+    }
+    cur.kids.push(u.html);
+  }
+  flush();
+  return out;
+}
 /** Forces the next render to rebuild the canvas from scratch. */
-export function resetCanvasCache() { defSlots = []; bodySlots = []; artDefs.textContent = ''; content.textContent = ''; lastOnion = lastGhosts = lastGrid = lastFrame = ''; }
+export function resetCanvasCache() {
+  endIsolation();
+  defSlots = []; artDefs.textContent = '';
+  chunks.forEach(c => c.svg.remove()); chunks = []; chunkOf = new Map();
+  lastOnion = lastGhosts = lastGrid = lastFrame = '';
+}
 /*
  * Live-edit isolation: while the same objects are edited live (colour picker, Properties sliders, reshaping…),
  * they are mirrored in their own layer (see split.ts) so each frame repaints only them, not everything
@@ -65,21 +256,6 @@ function isolate(ids: string[]) {
   else { endIsolation(); const sp = splitForDrag(ids); if (sp) iso = { key, split: sp }; }
   if (iso) whenIdle('iso', endIsolation, 500);
 }
-/** The markup of the isolated objects' blocks, grouped by layer (null if they can't be found). */
-function isoParts(blocks: RBlock[], ids: Set<string>, bases: Set<string>): { open: string; html: string }[] | null {
-  const out: { open: string; html: string }[] = [];
-  // the identifying attribute is always the first one, so this never scans long path data
-  const re = /^<[a-z]+ (?:id="el-([^"]+)"|mask="url\(#mk-([^)]+)\)"|data-overlay-of="([^"]+)")/;
-  for (const b of blocks) {
-    if (!b.kids || !b.open) continue;
-    for (const k of b.kids) {
-      const m = re.exec(k); if (!m) continue;
-      // an object's own block, or the shading group / outline overlay of its shape
-      if ((m[1] && ids.has(m[1])) || (m[2] && bases.has(m[2])) || (m[3] && ids.has(m[3]))) out.push({ open: b.open, html: k });
-    }
-  }
-  return out.length ? out : null;
-}
 export function renderDoc() {
   const p = store.page;
   if (!store.liveHint) endIsolation();
@@ -88,24 +264,25 @@ export function renderDoc() {
   if (store.liveHint) {
     check = new Set<string>();
     for (const id of withClipRuns(store.liveHint)) { check.add(id); const f = store.find(id); f?.path.forEach(g => check!.add(g.id)); }
-  }
+  } else if (store.liveUnhinted) check = unhintedCheck();
   const { defs, blocks } = renderPageBlocks(store.doc, p, { outline: store.prefs.outlineView, hidden, cache: renderContextKey(store.doc, store.prefs.outlineView), check });
   // only the objects (and defs) whose markup changed are re-parsed; everything else keeps its DOM nodes
   defSlots = patchBlocks(artDefs, defSlots, defs);
+  const units = toUnits(blocks);
   const hintIds = store.liveHint && store.liveHint.length ? withClipRuns(store.liveHint) : null;
-  if (hintIds && iso && iso.key === hintIds.join()) {
-    // already isolated: redraw just those objects in their own layer; the main layer keeps its (hidden)
-    // copies untouched until the edit ends, so it needs no repaint at all
+  if (hintIds && iso && iso.key === hintIds.join() && sameStructure(units, lastUnits, hintIds)) {
+    // already isolated: redraw just those objects in their own layer; the chunks keep their (hidden)
+    // copies untouched until the edit ends, so they need no repaint at all
     const bases = new Set<string>(); hintIds.forEach(id => bases.add(clipBaseId(id) || id));
-    const parts = isoParts(blocks, new Set(hintIds), bases);
-    // only valid if nothing else changed (e.g. a layer's opacity): otherwise patch the page normally
-    const sameFrame = blocks.length === bodySlots.length && blocks.every((b, i) => b.kids ? b.open === bodySlots[i].open && b.kids.length === bodySlots[i].kids?.length : b.s === bodySlots[i].s);
-    if (parts && sameFrame) { iso.split.setLive(parts); whenIdle('iso', endIsolation, 500); }
-    else { endIsolation(); bodySlots = patchBlocks(content, bodySlots, blocks); }
+    const want = new Set(hintIds);
+    const parts = units.filter(u => !u.whole && (want.has(u.key) || (u.key.startsWith('m:') && bases.has(u.key.slice(2))) || (u.key.startsWith('o:') && want.has(u.key.slice(2))))).map(u => ({ open: u.open!, html: u.html }));
+    if (parts.length) { iso.split.setLive(parts); whenIdle('iso', endIsolation, 500); }
+    else { endIsolation(); patchChunks(units); }
   } else {
-    bodySlots = patchBlocks(content, bodySlots, blocks);
+    patchChunks(units);
     if (hintIds) isolate(hintIds);
   }
+  if (store.liveUnhinted) whenIdle('verify', () => { if (!isPressed()) store.emit('doc'); }, 300);
   const res = store.doc.res || 1;
   const frame = `${p.w}|${p.h}|${p.bg}|${store.prefs.dimOutside}|${res}`;
   if (frame !== lastFrame) {
@@ -179,27 +356,39 @@ let committed: { x: number; y: number; zoom: number } | null = null;
 let mx = 0, my = 0;
 function sizeArt() {
   const r = stage.getBoundingClientRect();
-  mx = Math.round(r.width * 0.5); my = Math.round(r.height * 0.5);
-  Object.assign(art.style, { left: -mx + 'px', top: -my + 'px', width: r.width + 2 * mx + 'px', height: r.height + 2 * my + 'px', transformOrigin: `${mx}px ${my}px` });
+  mx = Math.round(r.width * 0.25); my = Math.round(r.height * 0.25);
+  Object.assign(artStack.style, { left: -mx + 'px', top: -my + 'px', width: r.width + 2 * mx + 'px', height: r.height + 2 * my + 'px', transformOrigin: `${mx}px ${my}px` });
+  artStack.style.setProperty('--org', `${mx}px ${my}px`);
   commitView();
 }
+/**
+ * The pan/zoom preview transform goes on each layer itself (each is a GPU layer), so the browser just
+ * re-composites their existing pictures instead of re-rasterising them at a new scale.
+ */
+function setStackTransform(t: string) {
+  for (const el of artStack.children) if (!(el as HTMLElement).dataset.ownTransform) (el as HTMLElement).style.transform = t;
+}
+/** The real view, applied to every layer of the drawing (base, chunks, split layers, top). */
 export function commitView() {
   cancelSettle('view');
   const v = store.view;
   committed = { ...v };
-  art.style.transform = '';
-  viewport.setAttribute('transform', `translate(${v.x + mx} ${v.y + my}) scale(${v.zoom})`);
+  setStackTransform('');
+  const t = `translate(${v.x + mx} ${v.y + my}) scale(${v.zoom})`;
+  // full-size layers (base, top, split layers) get the plain view; chunks are fitted to their contents
+  artStack.querySelectorAll(':scope > svg:not(.chunk) > .vp').forEach(g => g.setAttribute('transform', t));
+  chunks.forEach(c => layoutChunk(c, true));
 }
 function applyView() {
   endIsolation();
   const v = store.view, c = committed;
-  if (!c) commitView();
+  if (!c || store.prefs.perfMode === 'quality') commitView(); // unoptimized mode: always draw the real view
   else {
     const k = v.zoom / c.zoom;
     // keep the GPU-scaled picture from getting too blurry or too far off before repainting
     if (k > 4 || k < 0.25) commitView();
     else {
-      art.style.transform = `translate(${v.x - k * c.x}px, ${v.y - k * c.y}px) scale(${k})`;
+      setStackTransform(`translate(${v.x - k * c.x}px, ${v.y - k * c.y}px) scale(${k})`);
       const settle = () => { if (pressed?.pan) { settleAfter('view', settle); return; } commitView(); };
       settleAfter('view', settle, 160);
     }
@@ -252,7 +441,7 @@ export function hitTest(sx: number, sy: number, opts: { deep?: boolean; includeL
   const r = stage.getBoundingClientRect();
   const els = document.elementsFromPoint(r.left + sx, r.top + sy);
   for (const el of els) {
-    if (!content.contains(el)) continue;
+    if (!inDrawing(el)) continue;
     const idEl = el.closest('[data-id]');
     if (!idEl) continue;
     const id = idEl.getAttribute('data-id')!;
@@ -388,7 +577,7 @@ store.on(w => {
 new ResizeObserver(() => { sizeArt(); requestOverlay(); }).observe(stage);
 
 export function screenPt(p: Pt) { return store.worldToScreen(p); }
-export { art, content, overlay };
+export { art, overlay };
 /** Debug/test helper: true when the incrementally patched canvas matches a full re-render. */
 (window as any).tpCanvasCheck = () => {
   const { defs, blocks } = renderPageBlocks(store.doc, store.page, { outline: store.prefs.outlineView, hidden });
@@ -396,5 +585,20 @@ export { art, content, overlay };
   g.innerHTML = blocks.map(b => b.s).join('');
   const d = document.createElementNS('http://www.w3.org/2000/svg', 'g');
   d.innerHTML = defs.join('');
-  return { body: g.innerHTML === content.innerHTML, defs: d.innerHTML === artDefs.innerHTML };
+  // compare object by object (layer groups may be spread over several chunks)
+  const canon = (roots: Element[]) => {
+    const out: string[] = []; let lastLayer = '', pending = '';
+    const walk = (el: Element) => {
+      for (const c of el.children) {
+        const L = c.getAttribute('data-layer');
+        if (L) {
+          if (L !== lastLayer) { lastLayer = L; pending = 'L:' + [...c.attributes].filter(a => a.name !== 'id').map(a => a.name + '=' + a.value).join(' '); }
+          walk(c);
+        } else { if (pending) { out.push(pending); pending = ''; } out.push(c.outerHTML); }
+      }
+    };
+    roots.forEach(walk);
+    return out.join('\n');
+  };
+  return { body: canon([g]) === canon(chunks.map(c => c.g)), defs: d.innerHTML === artDefs.innerHTML, chunks: chunks.map(c => c.g.childElementCount) };
 };

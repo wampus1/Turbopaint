@@ -355,6 +355,7 @@ function thumb(it: Item): HTMLElement {
   const hit = thumbCache.get(it.id);
   if (hit && hit.key === key) { box.innerHTML = hit.html; return box; }
   // not cached: drawn in idle time so building the list (selecting, scrolling) stays instant
+  if (!store.optimized) { box.innerHTML = makeThumb(it); return box; } // unoptimized: draw it right away
   thumbQueue.push({ it, box });
   if (!thumbRunning) { thumbRunning = true; idleThumbs(); }
   return box;

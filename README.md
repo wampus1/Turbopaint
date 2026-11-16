@@ -99,23 +99,26 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 **Interface**: drag the edges of the costume list and the right-hand panel to resize them (double-click to reset). Preferences → Interface size scales everything (also Ctrl+Alt+= / Ctrl+Alt+-). Labels collapse to icons when space is short. Layers rename in place with a double-click.
 
 **Performance** (built for 1,000+ objects with effects, patterns, shading and complex paths). The techniques come from how other editors handle big scenes: Excalidraw's static/interactive canvas split, tldraw's culling and spatial checks, and Figma/Penpot raster caching.
-- *Interactive layer split*: when you drag, scale, rotate or reshape, or make a live edit (colour picker, Properties), the objects involved move into their own GPU layer. Whichever is smaller, the objects above or the objects below them, moves into another, so stacking order is kept. The rest of the drawing stays painted. Moving is then pure compositing. Scaling and rotating transform the layer on the GPU and redraw sharp whenever you pause. Live edits redraw only the edited objects. The split is skipped automatically when it can't keep the exact look, for example blend modes across layers, layer effects, or objects inside groups.
-- *Incremental canvas*: each object's markup is cached and only rebuilt when its data changes. Live edits say which objects changed, so nothing else is re-checked. Only changed objects are re-parsed into the page.
-- *Pan & zoom on the GPU*: during a gesture only a CSS transform changes. The drawing is repainted sharp only after several quiet frames, so a single slow frame can't set off a chain of repaints.
-- *Tight paint regions*: effect filters and shading masks are sized to the area they can actually touch.
-- *Panels*: the Layers list is virtualised, so only rows in view exist and long documents rebuild it quickly. Thumbnails are drawn in idle time. Selecting only restyles rows. The navigator mini-map is a bitmap, and the selection overlay has its own layer, so neither repaints the drawing.
+- *Chunked layers*: the drawing is a stack of SVG chunks, each a contiguous run of objects in paint order and each its own GPU layer, sized to the area its objects cover. An edit only repaints its chunk. Objects stay in their chunk between renders, and chunks that grow too big are split in two. Chunks never change the look: layers with group effects stay whole, and everything up to the last object with a blend mode stays in the first chunk.
+- *Interactive layer split*: when you drag, scale, rotate or reshape, or make a live edit (colour picker, Properties), the objects involved move into their own layer. Only their chunk is divided, so starting a drag is cheap. Moving is pure compositing, scaling and rotating are GPU-transformed and redrawn sharp when you pause, and live edits redraw only the edited objects.
+- *Incremental canvas*: each object's markup is cached. Hinted live edits re-check only the objects they touch. Unhinted live edits check the selection every frame plus a rotating slice of everything else, and run a full check as soon as the edit pauses or is committed. Added or removed objects always show at once.
+- *Pan & zoom on the GPU*, settling sharp after several quiet frames.
+- *Tight paint regions*: effect filters and shading masks are sized to the area they can touch.
+- *Panels*: a virtualised Layers list, idle-time thumbnails, a bitmap navigator and an overlay on its own layer.
 - *Undo history* is stored per object, and undo reuses unchanged objects.
+- **Optimized / Unoptimized** (Preferences → Performance). Optimized is the default. Unoptimized turns off the optimisations that change what you see while working: GPU-scaled pan, zoom, scale and rotate previews, simplified thumbnails and navigator, and deferred thumbnails. Everything is then drawn at full quality every frame. Optimisations that never change the picture stay on in both modes.
 - *Measured* with 1,000 effect-heavy, overlapping objects in headless Chrome using *software* rendering (a real GPU is faster). Median frame times:
 
   | Action | Median frame time |
   |---|---|
-  | Idle, hover, pan, zoom | 17 ms (60 fps) |
-  | Move, scale and rotate drags | 17 ms (60 fps) |
-  | Marquee selection, brush strokes | 17 ms (60 fps) |
-  | Live edits (colour picker, Properties) | 17 ms (60 fps) |
-  | Reshape point drags | ~20 ms (~50 fps) |
+  | Idle, hover, pan | 17 ms (60 fps) |
+  | Move, scale, rotate drags | 17 ms (60 fps) |
+  | Box selection, brush strokes | 17 ms (60 fps) |
+  | Live edits, hinted or not | 17 ms (60 fps) |
+  | Reshape point drags | 17–18 ms |
+  | Zoom | about 23–29 ms |
 
-  Commit is about 60–80 ms and undo about 60–110 ms. The first frame of a drag or live edit sets up the layer split, which costs one full repaint in a very dense scene.
+  Zoom is held back by software compositing of the stacked layers, which a GPU does almost for free. The first frame of a drag costs about 100 ms here (one chunk is split), down from about 400 ms. Commit is about 60 ms, undo about 95 ms and click-select about 35 ms.
 
 **Project resolution** (File → Project resolution…, or when creating a drawing): pick a scale ratio (0.5×, 1×, 1.5×, 2×, 3×, 4× or a custom value). Every page and everything on it is scaled, including outlines, effects, patterns, text and guides, so the art looks the same with more room for detail. Scratch / TurboWarp export keeps the original size: the SVG declares the 1× size, and PNG costumes are rendered at Scratch's 2× bitmap resolution. Normal 1× costumes imported from a .sprite3 are scaled up to the project's resolution.
 
@@ -123,6 +126,19 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 - Pieces that touch, share an edge or sit a hairline apart are fused into one shape, with one continuous outline and no seams or slivers along the joins. The geometry is only reshaped where pieces actually meet.
 - The merged object keeps the main shape's look. It also takes an outline from the others if the main shape had none, and any effects the others had (no duplicates), so the shadow, glow and so on apply once to the whole shape.
 - Shading and pattern layers of absorbed shapes move onto the merged shape. The Brush now also merges into same-coloured shapes that have outlines or effects, and joins every touching shape at once.
+
+**Tool upgrades**:
+- **Select**:
+  - Ctrl+drag a side handle to **skew**.
+  - Ctrl+drag the centre crosshair to move the **rotation pivot**. The pivot snaps to the box corners, edges and centre, and resets when the selection changes.
+  - Selected rectangles show **corner-radius dots**. Drag one to round all corners, Alt-drag to round just that corner, Shift to round to whole numbers.
+- **Polygon / Star / Rectangle**: press ↑/↓ while drawing to change the number of sides or points, or the corner radius. On stars, ←/→ makes them thinner or fatter.
+- **Gradient**: edit colour stops on the canvas:
+  - Click the gradient line to add a stop in the colour already at that point, then drag stops to move them.
+  - Alt+click or Delete removes a stop.
+  - Double-click a stop to give it the Fill colour.
+- **Knife**: draw a closed loop to **cut out** the area inside it as its own piece. Both pieces keep their outline, effects and shading.
+- **Eyedropper**: Ctrl+click copies an object's whole look (fill, outline, width, cap/join/dash, width profile, effects, opacity, blend) onto the selection.
 
 **Tools for detailed art**:
 - **Lasso Fill (Shift+L)**: draw a loop to fill it with the Fill colour. Starting on a shape adds the loop as clipped shading inside it (great for cel shading). Alt+loop erases shading, or carves the shape itself.

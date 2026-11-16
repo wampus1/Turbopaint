@@ -87,7 +87,7 @@ export class TransformPreview {
     if (!this.started) this.start();
     this.W = W;
     const pure = Math.abs(W[0] - 1) + Math.abs(W[1]) + Math.abs(W[2]) + Math.abs(W[3] - 1) < 1e-9;
-    if (this.split) {
+    if (this.split && store.optimized) {
       // the GPU transforms the dragged layer relative to what it currently shows (nothing is repainted);
       // when scaling/rotating pauses, the objects are redrawn sharp at their real transform
       const D = mul(W, inv(this.shown)), z = store.view.zoom, v = store.view;

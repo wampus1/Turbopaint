@@ -6,10 +6,10 @@ import { label, fmt, sp, setCursor, rectScreen, backToSelect } from './helpers';
 import { blendShapes, blendPreview, basePaintColor, clipBaseId } from '../ops';
 import { fillLineArt, perspectiveSnap } from './detail';
 import { Pt, P, snapAngle, ptsBounds, inv, ap, mul } from '../geom';
-import { newPath, PathItem, ShapeMeta, PNode, SubPath, NONE, Paint, solid, Item } from '../model';
+import { newPath, PathItem, ShapeMeta, PNode, SubPath, NONE, Paint, solid, Item, uid } from '../model';
 import { snapPoint, guidesSvg, clearGuides } from '../snap';
 import { toPaper, fromPaper, paper, itemSub, subToD } from '../geom';
-import { normHex, toHex, parseColor } from '../color';
+import { normHex, toHex, parseColor, mix as mixHex } from '../color';
 
 const container = () => store.scopeContainer();
 function parentInv() { return store.scope ? inv(store.worldMatrix(store.scope)) : null; }
@@ -48,7 +48,22 @@ function shapeTool(id: 'rect' | 'ellipse' | 'polygon' | 'star', lbl: string, key
   };
   const t: Tool = {
     id, label: lbl, key, icon, cursor: 'crosshair',
-    hint: 'Drag to draw · Shift: equal sides · Alt: from centre · Ctrl: disable snapping',
+    hint: id === 'polygon' ? 'Drag to draw · ↑/↓ while drawing: more/fewer sides · Shift: equal sides · Alt: from centre · Ctrl: no snapping'
+      : id === 'star' ? 'Drag to draw · ↑/↓ while drawing: more/fewer points · ←/→: thinner/fatter star · Shift: equal sides · Alt: from centre'
+      : id === 'rect' ? 'Drag to draw · ↑/↓ while drawing: rounder/sharper corners · Shift: square · Alt: from centre · Select a rectangle to drag its corner-radius dots'
+      : 'Drag to draw · Shift: circle · Alt: from centre · Ctrl: disable snapping',
+    keydown(e) {
+      // adjust the shape while it is being drawn, like Illustrator's arrow keys
+      if (!start || !e.key.startsWith('Arrow')) return false;
+      const o = store.opts, up = e.key === 'ArrowUp', down = e.key === 'ArrowDown', side = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0;
+      if (id === 'polygon' && (up || down)) o.polySides = Math.max(3, Math.min(64, o.polySides + (up ? 1 : -1)));
+      else if (id === 'star' && (up || down)) o.starPoints = Math.max(3, Math.min(64, o.starPoints + (up ? 1 : -1)));
+      else if (id === 'star' && side) o.starInner = Math.max(0.05, Math.min(0.95, +(o.starInner + side * 0.05).toFixed(2)));
+      else if (id === 'rect' && (up || down)) o.rectRadius = Math.max(0, o.rectRadius + (up ? 2 : -2));
+      else return false;
+      store.savePrefs(); store.emit('opts'); requestOverlay();
+      return true;
+    },
     down(e) { start = snapPoint(e, [], e.ctrl); cur = start; alt = e.alt; shift = e.shift; },
     move(e) { cur = snapPoint(e, [], e.ctrl); alt = e.alt; shift = e.shift; },
     up() {
@@ -80,7 +95,9 @@ function shapeTool(id: 'rect' | 'ellipse' | 'polygon' | 'star', lbl: string, key
         s += `<path d="${d}" class="ov-preview"/>`;
         const b = ptsBounds([start, cur]);
         const sc = sp({ x: cur.x, y: cur.y });
-        s += label(sc.x, sc.y + 16, `${fmt(Math.abs(b.w) * (alt ? 2 : 1))} × ${fmt(Math.abs(b.h) * (alt ? 2 : 1))}`);
+        const o = store.opts;
+        const extra = id === 'polygon' ? ` · ${o.polySides} sides` : id === 'star' ? ` · ${o.starPoints} points` : id === 'rect' && o.rectRadius ? ` · r ${o.rectRadius}` : '';
+        s += label(sc.x, sc.y + 16, `${fmt(Math.abs(b.w) * (alt ? 2 : 1))} × ${fmt(Math.abs(b.h) * (alt ? 2 : 1))}${extra}`);
       }
       return s;
     },
@@ -382,7 +399,15 @@ registerTool({
 });
 
 // ---------- gradient ----------
-let gDrag: { id: string; start: Pt; cur: Pt; which: 'new' | 'p1' | 'p2' } | null = null;
+let gDrag: { id: string; start: Pt; cur: Pt; which: 'new' | 'p1' | 'p2' | 'stop'; stop?: number } | null = null;
+let gStop = -1; // the selected colour stop (Delete removes it)
+/** Colour of a gradient at offset t (for new stops). */
+function gradColorAt(stops: { o: number; c: string }[], t: number): string {
+  const st = [...stops].sort((a, b) => a.o - b.o);
+  if (t <= st[0].o) return st[0].c;
+  for (let i = 0; i < st.length - 1; i++) if (t <= st[i + 1].o) { const k = (t - st[i].o) / ((st[i + 1].o - st[i].o) || 1); return mixHex(st[i].c, st[i + 1].c, k); }
+  return st[st.length - 1].c;
+}
 function localBoxWorld(id: string) {
   const lb = store.localBox(id); if (!lb) return null;
   return { lb, W: store.worldMatrix(id) };
@@ -399,14 +424,35 @@ function fromUnit(id: string, u: Pt) {
 function gradTarget(): PathItem | null { const s = store.selected()[0]; return s && (s.type === 'path' || s.type === 'text') ? s as PathItem : null; }
 registerTool({
   id: 'gradient', label: 'Gradient', key: 'g', icon: I.gradient, cursor: 'crosshair',
-  hint: 'Drag across a shape to set the gradient direction · Drag the end dots to adjust · Shift snaps the angle · Alt: radial',
+  hint: 'Drag across a shape to set the direction · Drag the end dots to adjust · Click the line to add a colour stop, drag stops to move them · Alt+click or Delete removes a stop · Double-click a stop to give it the Fill colour · Shift snaps the angle · Alt: radial',
   down(e) {
     const t = gradTarget();
     if (t && (t.fill.t === 'linear' || t.fill.t === 'radial')) {
       const f = t.fill;
       const p1 = sp(fromUnit(t.id, { x: f.x1, y: f.y1 })), p2 = sp(fromUnit(t.id, { x: f.x2, y: f.y2 }));
-      if (Math.hypot(p1.x - e.sx, p1.y - e.sy) < 8) { gDrag = { id: t.id, start: e, cur: e, which: 'p1' }; return; }
-      if (Math.hypot(p2.x - e.sx, p2.y - e.sy) < 8) { gDrag = { id: t.id, start: e, cur: e, which: 'p2' }; return; }
+      // colour stops along the line: drag to move, Alt+click to remove
+      const at = (o: number) => ({ x: p1.x + (p2.x - p1.x) * o, y: p1.y + (p2.y - p1.y) * o });
+      const si = f.stops.findIndex(st => st.o > 0.02 && st.o < 0.98 && Math.hypot(at(st.o).x - e.sx, at(st.o).y - e.sy) < 6);
+      if (si >= 0) {
+        gStop = si;
+        if (e.alt && f.stops.length > 2) { f.stops.splice(si, 1); gStop = -1; store.commit('Remove gradient stop'); return; }
+        gDrag = { id: t.id, start: e, cur: e, which: 'stop', stop: si }; return;
+      }
+      if (Math.hypot(p1.x - e.sx, p1.y - e.sy) < 8) { gStop = f.stops.reduce((bi, st, i, a) => (st.o < a[bi].o ? i : bi), 0); gDrag = { id: t.id, start: e, cur: e, which: 'p1' }; return; }
+      if (Math.hypot(p2.x - e.sx, p2.y - e.sy) < 8) { gStop = f.stops.reduce((bi, st, i, a) => (st.o > a[bi].o ? i : bi), 0); gDrag = { id: t.id, start: e, cur: e, which: 'p2' }; return; }
+      // click on the line: add a stop there (in the colour the gradient already has at that point)
+      const L2 = (p2.x - p1.x) ** 2 + (p2.y - p1.y) ** 2;
+      if (L2 > 1) {
+        const o = Math.max(0, Math.min(1, ((e.sx - p1.x) * (p2.x - p1.x) + (e.sy - p1.y) * (p2.y - p1.y)) / L2));
+        const q = at(o);
+        if (Math.hypot(q.x - e.sx, q.y - e.sy) < 5 && o > 0.02 && o < 0.98) {
+          f.stops.push({ o, c: gradColorAt(f.stops, o) });
+          gStop = f.stops.length - 1;
+          gDrag = { id: t.id, start: e, cur: e, which: 'stop', stop: gStop };
+          store.live([t.id]);
+          return;
+        }
+      }
     }
     const hit = hitTest(e.sx, e.sy, { deep: true });
     if (!hit && store.prefs.returnToSelect) { store.deselect(); backToSelect(); return; }
@@ -418,6 +464,14 @@ registerTool({
   },
   move(e) {
     if (!gDrag) return;
+    if (gDrag.which === 'stop') {
+      const it = store.get(gDrag.id) as PathItem; const f = it.fill;
+      if (f.t !== 'linear' && f.t !== 'radial') return;
+      const p1 = sp(fromUnit(it.id, { x: f.x1, y: f.y1 })), p2 = sp(fromUnit(it.id, { x: f.x2, y: f.y2 }));
+      const L2 = (p2.x - p1.x) ** 2 + (p2.y - p1.y) ** 2 || 1;
+      f.stops[gDrag.stop!].o = Math.max(0, Math.min(1, ((e.sx - p1.x) * (p2.x - p1.x) + (e.sy - p1.y) * (p2.y - p1.y)) / L2));
+      store.live([it.id]); return;
+    }
     gDrag.cur = e.shift ? snapAngle(gDrag.which === 'p2' || gDrag.which === 'new' ? (gDrag.which === 'new' ? gDrag.start : fromUnit(gDrag.id, { x: (store.get(gDrag.id) as any).fill.x1, y: (store.get(gDrag.id) as any).fill.y1 })) : e, e) : e;
     const it = store.get(gDrag.id) as PathItem;
     const u = toUnit(gDrag.id, gDrag.cur);
@@ -433,13 +487,26 @@ registerTool({
     }
     store.live([it.id]);
   },
-  up() { if (gDrag) { gDrag = null; store.commit('Gradient'); store.emit('selection'); } },
+  up() { if (gDrag) { const w = gDrag.which; gDrag = null; store.commit(w === 'stop' ? 'Gradient stop' : 'Gradient'); store.emit('selection'); } },
+  dblclick(e) {
+    // double-click a stop (or an end) to give it the current Fill colour
+    const t = gradTarget(); if (!t || (t.fill.t !== 'linear' && t.fill.t !== 'radial') || gStop < 0 || !t.fill.stops[gStop]) return;
+    const c = store.fill.t === 'solid' ? store.fill.c : null; if (!c) return;
+    void e; t.fill.stops[gStop].c = c; store.commit('Stop colour');
+  },
+  keydown(e) {
+    const t = gradTarget();
+    if ((e.key === 'Delete' || e.key === 'Backspace') && t && (t.fill.t === 'linear' || t.fill.t === 'radial') && gStop >= 0 && t.fill.stops.length > 2) {
+      t.fill.stops.splice(gStop, 1); gStop = -1; store.commit('Remove gradient stop'); return true;
+    }
+    return false;
+  },
   overlay() {
     const t = gradTarget(); if (!t || (t.fill.t !== 'linear' && t.fill.t !== 'radial')) return '';
     const f = t.fill;
     const a = sp(fromUnit(t.id, { x: f.x1, y: f.y1 })), b = sp(fromUnit(t.id, { x: f.x2, y: f.y2 }));
     let s = `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" class="ov-gline"/>`;
-    f.stops.forEach(st => { const x = a.x + (b.x - a.x) * st.o, y = a.y + (b.y - a.y) * st.o; s += `<circle cx="${x}" cy="${y}" r="5" class="ov-gstop" style="fill:${st.c.slice(0, 7)}"/>`; });
+    f.stops.forEach((st, i) => { const x = a.x + (b.x - a.x) * st.o, y = a.y + (b.y - a.y) * st.o; s += `<circle cx="${x}" cy="${y}" r="${i === gStop ? 6.5 : 5}" class="ov-gstop${i === gStop ? ' sel' : ''}" style="fill:${st.c.slice(0, 7)}"/>`; });
     s += `<circle cx="${a.x}" cy="${a.y}" r="7" class="ov-gend"/><circle cx="${b.x}" cy="${b.y}" r="7" class="ov-gend"/>`;
     return s;
   },
@@ -454,12 +521,33 @@ export function pickColorOnce(cb: (c: string) => void) {
 }
 registerTool({
   id: 'eyedropper', label: 'Eyedropper', key: 'i', icon: I.eyedropper, cursor: 'crosshair',
-  hint: 'Click to pick the fill colour of a shape · Shift+click picks its outline · Alt+click applies to the selection',
+  hint: 'Click to pick the fill colour of a shape · Shift+click picks its outline · Alt+click applies to the selection · Ctrl+click copies its whole look (fill, outline, effects, opacity, blend) onto the selection',
   down(e) {
     const id = hitTest(e.sx, e.sy, { deep: true, includeLocked: true });
     let c: string | null = null;
     if (id) {
       const it = store.get(id)!;
+      // Ctrl+click: copy the whole appearance (fill, outline, width, effects, opacity, blend) onto the selection
+      if (e.ctrl && !eyedropperCallback && (it.type === 'path' || it.type === 'text')) {
+        const targets = store.selected().filter(t => t.id !== it.id);
+        const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v));
+        if (targets.length) {
+          const apply = (t: Item) => {
+            if (t.type === 'group') { t.children.forEach(apply); return; }
+            if (t.type !== 'path' && t.type !== 'text') return;
+            t.fill = clone(it.fill); t.stroke = clone(it.stroke); t.sw = it.sw;
+            if (t.type === 'path' && it.type === 'path') { t.cap = it.cap; t.join = it.join; t.dash = [...(it.dash || [])]; if (it.wp) t.wp = clone(it.wp); else delete t.wp; }
+            t.opacity = it.opacity; t.blend = it.blend;
+            t.fx = it.fx.map(f => ({ ...clone(f), id: uid('fx') }));
+          };
+          targets.forEach(apply);
+          store.commit('Copy appearance');
+        } else {
+          store.fill = clone(it.fill); store.stroke = clone(it.stroke); store.strokeWidth = it.sw; store.emit('paint');
+          (window as any).tpToast?.('Picked fill, outline and width. Select objects first to copy effects too');
+        }
+        return;
+      }
       if (it.type === 'path' || it.type === 'text') {
         const p = e.shift ? it.stroke : it.fill;
         c = p.t === 'none' ? null : basePaintColor(p);

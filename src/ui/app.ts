@@ -222,7 +222,7 @@ export function buildApp(root: HTMLElement) {
   let navGen = 0;
   const updateNavImage = () => {
     if (!store.prefs.navigator) return;
-    const svg = pageToSVG(store.doc, store.page, { bg: true, lite: true });
+    const svg = pageToSVG(store.doc, store.page, { bg: true, lite: store.optimized });
     if (navUrl) URL.revokeObjectURL(navUrl);
     navUrl = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
     const img = new Image(), gen = ++navGen, p = store.page, k = navScale(), dpr = window.devicePixelRatio || 1;
@@ -360,7 +360,7 @@ export function buildApp(root: HTMLElement) {
       const key = JSON.stringify(p.layers).length + ':' + p.w + 'x' + p.h + (p.bg || '') + hashish(p);
       let cached = thumbCache.get(p.id);
       if (!cached || cached.key !== key) {
-        const svg = pageToSVG(store.doc, p, { bg: true, lite: true });
+        const svg = pageToSVG(store.doc, p, { bg: true, lite: store.optimized });
         if (cached) URL.revokeObjectURL(cached.url);
         cached = { key, url: URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' })) };
         thumbCache.set(p.id, cached);

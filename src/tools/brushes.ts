@@ -702,12 +702,21 @@ export const sprayTool: Tool = {
 // ---------- knife ----------
 export const knifeTool: Tool = {
   id: 'knife', label: 'Knife', key: 'k', icon: I.knife, cursor: 'crosshair',
-  hint: 'Drag across shapes to slice them into separate pieces · Shift for a straight cut',
+  hint: 'Drag across shapes to slice them into separate pieces · Draw a closed loop to cut out the area inside it · Shift for a straight cut',
   down(e) { drawing = true; pts = [[e.x, e.y, 0.5]]; knifeShift = e.shift; },
   move(e) { if (!drawing) return; if (knifeShift || e.shift) pts = [pts[0], [e.x, e.y, 0.5]]; else pts.push([e.x, e.y, 0.5]); },
   up() {
     drawing = false;
     if (pts.length < 2) { pts = []; return; }
+    // a loop that ends where it started cuts out the enclosed area as its own piece (cookie cutter)
+    const p0 = pts[0], pn = pts[pts.length - 1];
+    if (pts.length > 8 && Math.hypot(pn[0] - p0[0], pn[1] - p0[1]) * store.view.zoom < 14) {
+      const loop = new paper.Path({ segments: pts.map(p => [p[0], p[1]]), closed: true, insert: false } as any);
+      loop.simplify(0.5 / store.view.zoom);
+      pts = [];
+      cookieCut(loop);
+      return;
+    }
     const line = new paper.Path({ segments: pts.map(p => [p[0], p[1]]), insert: false } as any);
     if (pts.length > 2) line.simplify(1);
     pts = [];
@@ -759,6 +768,32 @@ export const knifeTool: Tool = {
   },
 };
 let knifeShift = false;
+/** Splits every shape under a closed loop into the part inside it and the part outside it. */
+function cookieCut(loop: paper.Path) {
+  const cont = container();
+  const lb = loop.bounds; const lr = { x: lb.x, y: lb.y, w: lb.width, h: lb.height };
+  const newIds: string[] = [];
+  for (let i = cont.length - 1; i >= 0; i--) {
+    const it = cont[i];
+    if (it.type !== 'path' || it.locked || !it.visible || it.clip) continue;
+    if (!itemSub(it).some(sb => sb.closed)) continue;
+    const b = store.bounds(it.id); if (!b || !rectsIntersect(b, lr)) continue;
+    const wg = worldGeom(it);
+    const inside = wg.intersect(loop), outside = wg.subtract(loop);
+    if (area(inside) < 0.5 || area(outside) < 0.5) continue;
+    const P = store.parentMatrix(it.id);
+    const run = clipRun(cont, i);
+    const piece = (g: paper.PathItem, name: string) => {
+      const c = cloneItem(it) as PathItem; c.name = name; c.clip = false;
+      c.sub = fromPaper(intoParent(g, P)); delete c.shape; delete c.wp; c.m = [1, 0, 0, 1, 0, 0];
+      return c;
+    };
+    const out = piece(outside, it.name), cut = piece(inside, it.name + ' cut-out');
+    cont.splice(i, 1 + run.length, out, ...run.map(r => cloneItem(r)), cut, ...run.map(r => cloneItem(r)));
+    newIds.push(cut.id);
+  }
+  if (newIds.length) { store.selection = newIds; store.commit('Cut out'); store.emit('selection'); }
+}
 
 /** Splits open (stroke-only) paths wherever the cut line crosses them. */
 function splitOpenAt(g: paper.PathItem, line: paper.Path): paper.PathItem[] {

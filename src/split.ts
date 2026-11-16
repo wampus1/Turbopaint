@@ -3,7 +3,7 @@
 // drawing stays painted as-is. Moving then costs only compositing; scaling/rotating only repaints the
 // dragged objects. Everything is put back exactly as it was when the drag ends.
 import { store } from './store';
-import { stage, commitView } from './canvas';
+import { commitView } from './canvas';
 
 const NS = 'http://www.w3.org/2000/svg';
 export interface Split { live: SVGSVGElement; above: SVGSVGElement; clones: Map<string, Element[]>; restore: () => void; /** re-mirror the isolated objects after they were re-rendered (false = can't, tear down) */ refresh: () => boolean; /** replace the isolated objects' drawing with this markup (grouped by layer opening tag) */ setLive: (parts: { open: string; html: string }[]) => void; }
@@ -23,11 +23,14 @@ export let splitSkipReason = '';
 const fail = (r: string): null => { splitSkipReason = r; return null; };
 (window as any).tpSplitReason = () => splitSkipReason;
 /** The top-level blocks (object + its shading group + outline overlay) for these objects, or why not. */
-function collectBlocks(ids: string[], content: Element): Set<Element> | string {
+function collectBlocks(ids: string[], content: Element | null): Set<Element> | string {
   const idSet = new Set(ids);
   const blocks = new Set<Element>();
   for (const id of ids) {
-    const el = document.getElementById('el-' + id); if (!el || !content.contains(el)) return 'r2';
+    const el = document.getElementById('el-' + id); if (!el) return 'r2';
+    const ch = el.closest('.chunk-content'); if (!ch) return 'r2';
+    if (content && ch !== content) return 'r13'; // spread over several chunks
+    content = ch;
     const b = blockOf(el); if (!b) return 'r3';
     if (b !== el) {
       // clipped shading lives inside its shape's clip group (which travels with the shape)
@@ -50,10 +53,12 @@ function collectBlocks(ids: string[], content: Element): Set<Element> | string {
   return blocks;
 }
 export function splitForDrag(ids: string[]): Split | null {
-  const art = stage.querySelector('#art') as SVGSVGElement, content = stage.querySelector('#content')!;
-  if (store.page.pattern || store.prefs.onion) return fail('r1'); // tile ghosts / onion skins reference the content
-  const blocks = collectBlocks(ids, content);
+  if (store.prefs.onion) return fail('r1');
+  const blocks = collectBlocks(ids, null);
   if (typeof blocks === 'string') return fail(blocks);
+  // everything happens inside the one chunk (its own layer) that holds these objects
+  const content = [...blocks][0].closest('.chunk-content') as Element;
+  const chunk = content.closest('svg') as SVGSVGElement;
   const layers = [...content.children] as Element[];
   if (layers.some(l => !l.hasAttribute('data-layer'))) return fail('r6'); // layer clipping in use
   // everything after the first dragged block (in paint order) that isn't dragged goes to the "above" layer
@@ -74,13 +79,15 @@ export function splitForDrag(ids: string[]): Split | null {
   const mk = (cls: string) => {
     const s = document.createElementNS(NS, 'svg') as SVGSVGElement;
     s.setAttribute('class', 'art ' + cls);
-    s.style.cssText = art.style.cssText; s.style.transform = ''; s.style.pointerEvents = 'none';
-    const vp = document.createElementNS(NS, 'g');
-    vp.setAttribute('transform', (art.querySelector('#viewport') as Element).getAttribute('transform') || '');
+    s.style.pointerEvents = 'none';
+    const vp = document.createElementNS(NS, 'g'); vp.setAttribute('class', 'vp');
+    // split layers are full size, like the page's base layer (dragged objects can go anywhere)
+    vp.setAttribute('transform', (document.querySelector('#art > .vp') as Element).getAttribute('transform') || '');
     s.appendChild(vp);
     return s;
   };
   const live = mk('art-live'), above = mk('art-above');
+  live.dataset.ownTransform = '1'; // drags set its transform; view previews leave it alone
   const clones = new Map<string, Element[]>();
   const hidden: Element[] = [];
   /** Shallow copy of a layer group (keeps its attributes, drops ids). */
@@ -118,24 +125,14 @@ export function splitForDrag(ids: string[]): Split | null {
     }
     return true;
   };
-  const decor = (sels: string[]) => sels.forEach(sel => {
-    const el = art.querySelector(sel); if (!el) return;
-    const c = el.cloneNode(true) as Element; c.removeAttribute('id');
-    // decorations are styled by id in CSS: carry their computed look over to the copy
-    const cs = getComputedStyle(el);
-    for (const k of ['fill', 'stroke', 'opacity', 'stroke-width', 'filter']) (c as HTMLElement).style.setProperty(k, cs.getPropertyValue(k));
-    side.firstChild!.appendChild(c);
-    (el as HTMLElement).style.visibility = 'hidden'; hidden.push(el);
-  });
+  // the page background sits in the base layer below every chunk and the page decorations in a layer
+  // above them all, so only this chunk's objects need splitting
   if (belowMode) {
-    decor(['#artboard-shadow', '#artboard-bg']);
     if (!moveSide(order.slice(0, first))) { undo(); return fail('r12'); }
-    art.before(side, live); // below layer, then the dragged objects, then the main layer on top
+    chunk.before(side, live); // below part, then the dragged objects, then the rest of the chunk on top
   } else {
     if (!moveSide(order.slice(lastDragged + 1))) { undo(); return fail('r9'); }
-    // page decorations drawn above the art (dim outside the page, grid, border) stay on top
-    decor(['#outside-dim', '#tile-ghosts', '#grid', '#artboard-border']);
-    art.after(live, side);
+    chunk.after(live, side);
   }
   return {
     live, above, clones,
@@ -158,10 +155,11 @@ export function splitForDrag(ids: string[]): Split | null {
     },
     refresh() {
       // the isolated objects were re-rendered in the main layer: hide the new nodes and mirror them here
-      const now = collectBlocks(ids, content);
+      const now = collectBlocks(ids, null);
       if (typeof now === 'string') return false;
       const list: { el: Element; layer: Element }[] = [];
-      for (const l of content.children) for (const c of l.children) if (now.has(c)) list.push({ el: c, layer: l });
+      const cc = [...now][0]?.closest('.chunk-content'); if (!cc) return false;
+      for (const l of cc.children) for (const c of l.children) if (now.has(c)) list.push({ el: c, layer: l });
       for (const k of [...clones.keys()]) if (ids.includes(k) || ids.includes(k.replace(/^ov:/, ''))) clones.delete(k);
       (live.firstChild as Element).textContent = '';
       buildLive(list);
