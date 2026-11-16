@@ -9,7 +9,15 @@ export type Paint =
   | { t: 'none' }
   | { t: 'solid'; c: string }
   | { t: 'linear'; stops: Stop[]; x1: number; y1: number; x2: number; y2: number }
-  | { t: 'radial'; stops: Stop[]; x1: number; y1: number; x2: number; y2: number };
+  | { t: 'radial'; stops: Stop[]; x1: number; y1: number; x2: number; y2: number }
+  | PatternPaint;
+/**
+ * A repeating pattern used as a fill or outline. `id` is a built-in name (e.g. "dots") or "custom:<patternId>".
+ * The tile is `s` units wide, rotated by `a` degrees and offset to (x, y) in the item's own coordinates.
+ * `c` colours single-colour patterns; `w` is the line weight of built-ins.
+ */
+export interface PatternPaint { t: 'pattern'; id: string; s: number; a: number; x: number; y: number; c: string; w: number; o?: number }
+export const defaultPatternPaint = (): PatternPaint => ({ t: 'pattern', id: 'dots', s: 16, a: 0, x: 0, y: 0, c: '#2b2d42ff', w: 0.3 });
 // Gradient coordinates are in objectBoundingBox units (0..1). For radial, (x1,y1) is the
 // centre and the distance to (x2,y2) is the radius.
 
@@ -72,10 +80,14 @@ export interface Layer {
   fx: Effect[];
   items: Item[];
 }
-export interface Page { id: string; name: string; w: number; h: number; bg: string | null; layers: Layer[] }
+export type PatternRepeat = 'grid' | 'brick' | 'halfdrop';
+/** `pattern` marks a page as a pattern tile: the editor shows repeats around it and wraps art across its edges. */
+export interface Page { id: string; name: string; w: number; h: number; bg: string | null; layers: Layer[]; pattern?: { repeat: PatternRepeat; preview?: boolean } }
 /** A user-made repeating tile. `body` is SVG markup drawn in the `vb` viewBox. */
 export interface CustomPattern {
   id: string; name: string; vb: [number, number, number, number]; body: string; colored: boolean;
+  /** When set, the tile is drawn live from this page (costume), so editing the page updates every use. */
+  page?: string;
   grid?: { n: number; cells: string; shape: 'square' | 'round'; repeat: 'grid' | 'brick' | 'halfdrop' };
 }
 export interface Doc { version: 1; name: string; pages: Page[]; assets: Record<string, string>; swatches: string[]; patterns?: CustomPattern[] }

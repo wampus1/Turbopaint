@@ -1,7 +1,7 @@
 import { h, numInput, select, slider, checkbox, iconBtn, popover, menu, segmented, closePopover } from './dom';
 import { store } from '../store';
 import { I } from './icons';
-import { Item, PathItem, TextItem, ImageItem, BLENDS, FONTS, Paint, Layer, Effect, NONE } from '../model';
+import { Item, PathItem, TextItem, ImageItem, BLENDS, FONTS, Paint, Layer, Effect, NONE, PatternPaint } from '../model';
 import { paintPicker, paintCss } from './colorpicker';
 import { EFFECTS, effectDef, newEffect, PATTERNS, patternTile } from '../effects';
 import * as ops from '../ops';
@@ -9,7 +9,7 @@ import { decompose, translate, scaleM, rotateM, mul } from '../geom';
 import { renderItems } from '../render';
 import { run, shortcutFor } from '../commands';
 import { promptDialog } from './dialogs';
-import { patternEditor } from './patterns';
+import { patternEditor, addPatternLayer, patternLayersOf } from './patterns';
 import { isPressed } from '../canvas';
 import { selectedPoint, setSelectedPoint, setNodeType } from '../tools/direct';
 
@@ -65,6 +65,7 @@ function buildProps() {
   else propsEl.append(layerLikeSection(sel));
   if (first.type === 'text' && sel.length === 1) propsEl.append(textSection(first));
   if (first.type === 'image' && sel.length === 1) propsEl.append(imageSection(first));
+  if (sel.length === 1 && !first.clip) propsEl.append(patternLayersSection(first));
   propsEl.append(effectsSection(sel));
   propsEl.append(actionsSection(sel));
   propsEl.scrollTop = scroll;
@@ -203,6 +204,35 @@ function imageSection(im: ImageItem) {
   ]);
 }
 
+// ---------- pattern layers ----------
+function patternLayersSection(base: Item) {
+  const layers = patternLayersOf(base.id) as PathItem[];
+  const add = h('button', { class: 'mini-btn add', 'data-tip': 'Add a pattern layer', html: I.plus, onclick: (e: MouseEvent) => { e.stopPropagation(); addPatternLayer(); store.select([base.id]); } });
+  const list = h('div', { class: 'pl-list' });
+  if (!layers.length) list.append(h('div', { class: 'fx-empty' }, 'Stack patterns on this object. Each layer is clipped to it and can be moved, rotated, erased or painted with the Pattern Brush.'));
+  [...layers].reverse().forEach(l => {
+    const pp = l.fill as PatternPaint;
+    const chip = h('button', { class: 'paint-btn pl-chip', 'data-tip': 'Change pattern, scale, angle, colour' }, h('span', { class: 'paint-sw' }));
+    (chip.firstChild as HTMLElement).style.background = paintCss(pp);
+    chip.addEventListener('click', () => popover(chip, paintPicker(l.fill, (np, fin) => { l.fill = np; (chip.firstChild as HTMLElement).style.background = paintCss(np); fin ? commit('Pattern layer') : live(); }, { title: 'Pattern layer', allowGradient: true }), { cls: 'picker-pop' }));
+    const f = store.find(l.id)!;
+    const move = (d: number) => { const i = f.parent.indexOf(l), j = i + d; if (j <= f.parent.indexOf(base) || j >= f.parent.length || !f.parent[j].clip) return; [f.parent[i], f.parent[j]] = [f.parent[j], f.parent[i]]; commit('Reorder pattern layers'); renderProps(); };
+    const op = slider(Math.round(l.opacity * 100), 0, 100, 1, (v, fin) => { l.opacity = v / 100; fin ? commit('Pattern layer opacity') : live(); }, 'pl-op');
+    list.append(h('div', { class: 'pl-row' + (l.visible ? '' : ' off') },
+      chip,
+      h('div', { class: 'pl-mid' },
+        h('span', { class: 'pl-name', ondblclick: () => promptDialog('Rename', l.name, v => { l.name = v || l.name; commit('Rename'); renderProps(); renderLayers(); }) }, l.name),
+        h('div', { class: 'row' }, op, select(l.blend, BLENDS.map(b => ({ v: b, l: b.replace('-', ' ').replace(/^\w/, c => c.toUpperCase()) })), v => { l.blend = v; commit('Pattern layer blend'); }))),
+      h('div', { class: 'pl-btns' },
+        h('button', { class: 'mini-btn', 'data-tip': 'Move up', onclick: () => move(1) }, '↑'),
+        h('button', { class: 'mini-btn', 'data-tip': 'Move down', onclick: () => move(-1) }, '↓'),
+        h('button', { class: 'mini-btn', 'data-tip': 'Select it (move, rotate, erase parts)', onclick: () => store.select([l.id]) }, '◎'),
+        h('button', { class: 'mini-btn', 'data-tip': l.visible ? 'Hide' : 'Show', html: l.visible ? I.eye : I.eyeOff, onclick: () => { l.visible = !l.visible; commit('Pattern layer visibility'); renderProps(); } }),
+        h('button', { class: 'mini-btn', 'data-tip': 'Remove', html: I.close, onclick: () => { store.remove(l.id); commit('Remove pattern layer'); renderProps(); } }))));
+  });
+  return section(`Pattern layers${layers.length ? ` (${layers.length})` : ''}`, [list], add);
+}
+
 // ---------- effects ----------
 const fxOpen = new Set<string>();
 function effectsSection(sel: Item[]) {
@@ -306,7 +336,7 @@ function thumb(it: Item): HTMLElement {
   const box = h('span', { class: 'lthumb' });
   const b = store.localBox(it.id);
   if (!b || (!b.w && !b.h)) return box;
-  const { defs, body } = renderItems(store.doc, [{ ...it, m: [1, 0, 0, 1, 0, 0], fx: [], opacity: 1, clip: false, visible: true } as Item]);
+  const { defs, body } = renderItems(store.doc, [{ ...it, m: [1, 0, 0, 1, 0, 0], fx: [], opacity: 1, clip: false, visible: true } as Item], { noSync: true });
   const pad = Math.max(b.w, b.h) * 0.08 + 1;
   box.innerHTML = `<svg viewBox="${b.x - pad} ${b.y - pad} ${b.w + pad * 2} ${b.h + pad * 2}" preserveAspectRatio="xMidYMid meet"><defs>${defs.replace(/id="/g, 'id="t' + it.id).replace(/url\(#/g, 'url(#t' + it.id)}</defs>${body.replace(/ id="el-[^"]+"/g, '').replace(/url\(#/g, 'url(#t' + it.id)}</svg>`;
   return box;

@@ -117,8 +117,13 @@ add('shade.inside', 'Toggle "draw inside selection"', 'Shading', ['alt+i'], () =
 
 // ---------- effects ----------
 for (const e of EFFECTS) add('fx.' + e.type, 'Add effect: ' + e.label, 'Effects', [], () => { store.selected().forEach(i => i.fx.push(newEffect(e.type))); store.commit('Add ' + e.label); store.emit('selection'); }, has);
-add('pattern.new', 'New custom pattern…', 'Effects', [], () => pat.patternEditor(undefined, p => { if (store.selection.length) pat.applyPattern(p); }));
-add('pattern.fromSelection', 'Make pattern from selection', 'Effects', ['mod+alt+p'], () => pat.patternFromSelection(), has);
+add('pattern.new', 'Quick tile painter…', 'Patterns', [], () => pat.patternEditor(undefined, p => { if (store.selection.length) pat.applyPattern(p); }));
+add('pattern.fromSelection', 'Make pattern from selection', 'Patterns', ['mod+alt+p'], () => pat.patternFromSelectionPage(), has);
+add('pattern.newPage', 'New pattern page (draw a tile with every tool)', 'Patterns', ['mod+shift+alt+p'], () => pat.newPatternPage());
+add('pattern.fromPage', 'Use this costume as a pattern', 'Patterns', [], () => pat.pageToPattern(), () => !store.page.pattern);
+add('pattern.stopPage', 'Stop using this costume as a pattern tile', 'Patterns', [], () => pat.stopPagePattern(), () => !!store.page.pattern);
+add('pattern.layer', 'Add pattern layer to selection', 'Patterns', ['mod+shift+b'], () => { const ids = pat.addPatternLayer(); if (ids?.length) (window as any).tpToast?.('Pattern layer added. Edit it in Properties → Pattern layers'); }, has);
+add('pattern.back', 'Back from pattern page', 'Patterns', [], () => pat.backFromPattern(), () => !!pat.patternReturnPage());
 add('fx.clear', 'Clear effects', 'Effects', [], () => { store.selected().forEach(i => (i.fx = [])); store.commit('Clear effects'); store.emit('selection'); }, has);
 add('fx.copy', 'Copy appearance', 'Effects', ['mod+alt+c'], () => { const s = store.selected()[0] as any; if (s) appearanceClip = JSON.stringify({ fill: s.fill, stroke: s.stroke, sw: s.sw, fx: s.fx, opacity: s.opacity, blend: s.blend }); }, has);
 add('fx.paste', 'Paste appearance', 'Effects', ['mod+alt+v'], () => {
@@ -140,7 +145,7 @@ add('page.duplicate', 'Duplicate page', 'Page', [], () => {
   p.layers.forEach((l: any) => { l.id = uid('L'); l.items = l.items.map((i: any) => cloneItem(i)); });
   store.doc.pages.splice(store.pageIdx + 1, 0, p); store.commit('Duplicate page'); store.setPage(store.pageIdx + 1);
 });
-add('page.delete', 'Delete page', 'Page', [], () => { if (store.doc.pages.length < 2) return; store.doc.pages.splice(store.pageIdx, 1); store.commit('Delete page'); store.setPage(Math.max(0, store.pageIdx - 1)); });
+add('page.delete', 'Delete page', 'Page', [], () => { if (store.doc.pages.length < 2) return; const gone = store.page.id; store.doc.patterns = (store.doc.patterns || []).filter(p => p.page !== gone); store.doc.pages.splice(store.pageIdx, 1); store.commit('Delete page'); store.setPage(Math.max(0, store.pageIdx - 1)); });
 add('page.next', 'Next page', 'Page', ['pagedown'], () => store.setPage(store.pageIdx + 1));
 add('page.prev', 'Previous page', 'Page', ['pageup'], () => store.setPage(store.pageIdx - 1));
 
@@ -201,13 +206,17 @@ add('edit.escape', 'Exit group / deselect', 'Edit', ['escape'], () => { if (stor
 
 // tool commands are added after tools are registered
 // Pressing a group's key again cycles through the related tools (like Photoshop's tool groups).
-const TOOL_CYCLES: Record<string, string[]> = { rect: ['rect', 'polygon', 'star'], brush: ['brush', 'pencil'], shade: ['shade', 'spray'] };
+const TOOL_CYCLES: Record<string, string[]> = { rect: ['rect', 'polygon', 'star'], brush: ['brush', 'pencil', 'patternBrush'], shade: ['shade', 'spray'] };
 const TOOL_ALIASES: Record<string, string[]> = { shade: ['u'] };
+let lastToolTap = { id: '', at: 0 };
 export function registerToolCommands() {
   for (const t of Object.values(tools)) {
     const cyc = TOOL_CYCLES[t.id];
-    add('tool.' + t.id, 'Tool: ' + t.label + (cyc ? ' (press again to cycle)' : ''), 'Tools', [t.key, ...(TOOL_ALIASES[t.id] || [])].filter(Boolean), () => {
-      if (cyc && cyc.includes(store.tool)) store.setTool(cyc[(cyc.indexOf(store.tool) + 1) % cyc.length]);
+    add('tool.' + t.id, 'Tool: ' + t.label + (cyc ? ' (double-tap to cycle)' : ''), 'Tools', [t.key, ...(TOOL_ALIASES[t.id] || [])].filter(Boolean), () => {
+      // a quick second tap cycles through related tools; a single tap always picks the main one
+      const quick = Date.now() - lastToolTap.at < 700 && lastToolTap.id === t.id;
+      lastToolTap = { id: t.id, at: Date.now() };
+      if (cyc && quick && cyc.includes(store.tool)) store.setTool(cyc[(cyc.indexOf(store.tool) + 1) % cyc.length]);
       else store.setTool(t.id);
     });
   }

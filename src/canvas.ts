@@ -18,6 +18,7 @@ stage.innerHTML = `
     <rect id="artboard-bg"/>
     <g id="content"></g>
     <path id="outside-dim" fill-rule="evenodd" pointer-events="none"/>
+    <g id="tile-ghosts" pointer-events="none" opacity="0.55"></g>
     <g id="grid" pointer-events="none"></g>
     <rect id="artboard-border" fill="none" pointer-events="none" vector-effect="non-scaling-stroke"/>
   </g>
@@ -51,7 +52,30 @@ export function renderDoc() {
   const dim = $<SVGPathElement>('#outside-dim');
   dim.setAttribute('d', store.prefs.dimOutside ? `M-100000 -100000H100000V100000H-100000Z M0 0V${p.h}H${p.w}V0Z` : '');
   renderGrid();
+  renderGhosts();
   requestOverlay();
+}
+/** On pattern pages, show the neighbouring repeats so seams are visible while drawing. */
+function renderGhosts() {
+  const g = $<SVGGElement>('#tile-ghosts');
+  const p = store.page;
+  if (!p.pattern || p.pattern.preview === false) { g.innerHTML = ''; return; }
+  const w = p.w, h = p.h, r = p.pattern.repeat;
+  const offs: [number, number][] = [];
+  for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) {
+    let x = i * w, y = j * h;
+    if (r === 'brick' && j % 2) x += w / 2;
+    if (r === 'halfdrop' && i % 2) y += h / 2;
+    if (i === 0 && j === 0) continue;
+    offs.push([x, y]);
+  }
+  const bg = p.bg ? `<rect width="${w}" height="${h}" fill="${p.bg}"/>` : '';
+  g.innerHTML = `<defs><clipPath id="ghost-clip"><rect width="${w}" height="${h}"/></clipPath></defs><g id="ghost-tile" clip-path="url(#ghost-clip)">${bg}<use href="#content"/>${
+    [[-w, 0], [w, 0], [0, -h], [0, h], [-w, -h], [w, -h], [-w, h], [w, h]].map(([x, y]) => `<use href="#content" x="${x}" y="${y}"/>`).join('')}</g>`
+    + offs.map(([x, y]) => `<use href="#ghost-tile" x="${x}" y="${y}"/>`).join('')
+    // art that crosses an edge also shows wrapping back in on the opposite side
+    + `<g clip-path="url(#ghost-clip)">${[[-w, 0], [w, 0], [0, -h], [0, h], [-w, -h], [w, -h], [-w, h], [w, h]].map(([x, y]) => `<use href="#content" x="${x}" y="${y}"/>`).join('')}</g>`
+    + `<rect width="${w}" height="${h}" fill="none" stroke="var(--accent)" stroke-width="1" vector-effect="non-scaling-stroke" stroke-dasharray="4 3"/>`;
 }
 export function renderAssets() {
   assetDefs.innerHTML = Object.entries(store.doc.assets).map(([id, url]) => `<image id="asset-${id}" href="${url}" width="100%" height="100%" preserveAspectRatio="none"/>`).join('');

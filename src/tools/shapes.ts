@@ -3,7 +3,7 @@ import { store } from '../store';
 import { I } from '../ui/icons';
 import { hitTest, lastPointer, requestOverlay, zoomAt, zoomToRect } from '../canvas';
 import { label, fmt, sp, setCursor, rectScreen, backToSelect } from './helpers';
-import { blendShapes } from '../ops';
+import { blendShapes, basePaintColor } from '../ops';
 import { Pt, P, snapAngle, ptsBounds, inv, ap, mul } from '../geom';
 import { newPath, PathItem, ShapeMeta, PNode, SubPath, NONE, Paint, solid, Item } from '../model';
 import { snapPoint, guidesSvg, clearGuides } from '../snap';
@@ -347,7 +347,7 @@ registerTool({
       const it = store.get(id)!;
       if (it.type === 'path' || it.type === 'text') {
         const p = e.shift ? it.stroke : it.fill;
-        c = p.t === 'solid' ? p.c : p.t === 'none' ? null : p.stops[0].c;
+        c = p.t === 'none' ? null : basePaintColor(p);
         if (!eyedropperCallback && !e.alt) {
           if (e.shift) { store.stroke = JSON.parse(JSON.stringify(it.stroke)); store.strokeWidth = it.sw; }
           else store.fill = JSON.parse(JSON.stringify(it.fill));

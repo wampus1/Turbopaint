@@ -27,7 +27,7 @@ export interface Prefs {
   outlineView: boolean; dimOutside: boolean; theme: 'dark' | 'light'; accent: 'red' | 'purple' | 'blue' | 'green';
   keys: Record<string, string[]>;
   pagesCollapsed: boolean; dockCollapsed: boolean;
-  returnToSelect: boolean; navigator: boolean; pixelGrid: boolean; springTools: boolean; keymap: string;
+  returnToSelect: boolean; navigator: boolean; pixelGrid: boolean; springTools: boolean; keymap: string; tilePreview: boolean;
 }
 
 const LS_PREFS = 'turbopaint.prefs.v1';
@@ -65,7 +65,7 @@ class Store {
   opts: ToolOpts = loadJSON(LS_OPTS, DEFAULT_OPTS);
   prefs: Prefs = loadJSON(LS_PREFS, {
     snapGrid: false, snapObjects: true, snapPixel: false, gridSize: 20, showGrid: false,
-    outlineView: false, dimOutside: true, theme: 'dark', accent: 'red', keys: {}, pagesCollapsed: false, dockCollapsed: false, returnToSelect: true, navigator: true, pixelGrid: true, springTools: true, keymap: 'default',
+    outlineView: false, dimOutside: true, theme: 'dark', accent: 'red', keys: {}, pagesCollapsed: false, dockCollapsed: false, returnToSelect: true, navigator: true, pixelGrid: true, springTools: true, keymap: 'default', tilePreview: true,
   } as Prefs);
   recentColors: string[] = [];
   clipboard: Item[] = [];

@@ -1,10 +1,12 @@
 import { h, segmented, select } from './dom';
 import { modal } from './dialogs';
 import { store } from '../store';
-import { CustomPattern, uid } from '../model';
+import { CustomPattern, uid, newPage, newPath, solid, NONE, cloneItem, PatternRepeat, defaultPatternPaint, PatternPaint, Item } from '../model';
 import { customTileSvg, svgUrl, newEffect, syncPatterns } from '../effects';
 import { pageToSVG } from '../render';
-import { toast } from '../ops';
+import { toast, withClipRuns, sortedItems, applyTransform } from '../ops';
+import { importSVG } from '../io';
+import { translate, inv as invM } from '../geom';
 
 type Sym = 'none' | 'x' | 'y' | 'xy' | 'rot';
 type Repeat = 'grid' | 'brick' | 'halfdrop';
@@ -34,7 +36,7 @@ export function gridBody(n: number, cells: Uint8Array, shape: 'square' | 'round'
     if (repeat === 'brick') { put(x, y); put(x + n, y); put(x + n / 2, y + n); put(x + n + n / 2, y + n); }
     else { put(x, y); put(x, y + n); put(x + n, y + n / 2); put(x + n, y + n + n / 2); }
   }
-  return { vb: [0, 0, W, W], body: `<path d="${d}" fill="#000" shape-rendering="${shape === 'square' ? 'crispEdges' : 'auto'}"/>` };
+  return { vb: [0, 0, W, W], body: `<path d="${d}" fill="currentColor" shape-rendering="${shape === 'square' ? 'crispEdges' : 'auto'}"/>` };
 }
 
 export function patternEditor(existing?: CustomPattern, onSave?: (p: CustomPattern) => void) {
@@ -119,7 +121,13 @@ export function patternEditor(existing?: CustomPattern, onSave?: (p: CustomPatte
       h('div', { class: 'form-label' }, 'Repeat'), segmented(repeat, [{ v: 'grid', l: 'Grid' }, { v: 'brick', l: 'Brick' }, { v: 'halfdrop', l: 'Half-drop' }], v => { repeat = v; refresh(); }),
       h('div', { class: 'form-label' }, 'Preview'), h('div', { class: 'pe-previews' }, preview, preview2)));
   buildGrid();
-  modal(existing ? 'Edit Pattern' : 'New Pattern', body, [
+  const toFull = () => {
+    const id = existing?.id || uid('pt');
+    gridToPage(id, name.trim() || 'Pattern', n, cells, shape, repeat);
+    dlg.close();
+  };
+  const dlg = modal(existing ? 'Edit Pattern' : 'New Pattern', body, [
+    { label: 'Open in full editor', run: () => { toFull(); return false; } },
     { label: 'Cancel' },
     { label: existing ? 'Save' : 'Create', primary: true, run: () => {
       const b = build();
@@ -162,4 +170,143 @@ export function applyPattern(p: CustomPattern) {
   const sel = store.selected(); if (!sel.length) return;
   sel.forEach(i => { const e = newEffect('pattern'); e.p = { ...e.p, pattern: 'custom:' + p.id, mode: p.colored ? 'tile colours' : 'multiply', opacity: p.colored ? 1 : 0.6, size: p.colored ? 48 : 16 }; i.fx.push(e); });
   store.commit('Apply pattern'); store.emit('selection');
+}
+
+
+// ======================= pattern pages (full-editor pattern making) =======================
+let returnPage: string | null = null;
+export const patternReturnPage = () => (returnPage ? store.doc.pages.find(p => p.id === returnPage) || null : null);
+export function backFromPattern() {
+  const i = store.doc.pages.findIndex(p => p.id === returnPage);
+  returnPage = null;
+  if (i >= 0) store.setPage(i);
+}
+function goToPage(id: string) {
+  const i = store.doc.pages.findIndex(p => p.id === id);
+  if (i < 0 || i === store.pageIdx) return;
+  returnPage = store.page.id;
+  store.setPage(i);
+}
+/** Makes the given page (costume) a live pattern tile and returns its pattern. */
+export function pageToPattern(pageId = store.page.id, quiet = false): CustomPattern | null {
+  const page = store.doc.pages.find(p => p.id === pageId); if (!page) return null;
+  page.pattern = page.pattern || { repeat: 'grid', preview: false };
+  const list = store.doc.patterns || (store.doc.patterns = []);
+  let pat = list.find(p => p.page === page.id);
+  if (!pat) { pat = { id: uid('pt'), name: page.name, vb: [0, 0, page.w, page.h], body: '', colored: true, page: page.id }; list.push(pat); }
+  syncPatterns(list);
+  store.commit('Use page as pattern');
+  store.emit('pages');
+  if (!quiet) toast(`“${page.name}” is now a pattern. Pick it under Fill → Pattern, or add it as a pattern layer`);
+  return pat;
+}
+export function stopPagePattern(pageId = store.page.id) {
+  const page = store.doc.pages.find(p => p.id === pageId); if (!page) return;
+  delete page.pattern;
+  store.commit('Stop using page as pattern'); store.emit('pages');
+}
+/** Creates an empty pattern page, opens it, and links it as a pattern. */
+export function newPatternPage(size = 64, repeat: PatternRepeat = 'grid', items: Item[] = [], open = true): CustomPattern {
+  const count = (store.doc.patterns || []).length + 1;
+  const page = newPage(`Pattern ${count}`, size, size);
+  page.pattern = { repeat, preview: true };
+  page.layers[0].items.push(...items);
+  store.doc.pages.push(page);
+  const pat = pageToPattern(page.id, true)!;
+  if (open) { goToPage(page.id); toast('Draw your tile with any tool. Art crossing an edge wraps around'); }
+  return pat;
+}
+/** Opens a pattern for editing: page-linked ones open in the main editor. */
+export function editPattern(id: string) {
+  const cp = (store.doc.patterns || []).find(p => p.id === id); if (!cp) return;
+  if (cp.page) { goToPage(cp.page); return; }
+  if (cp.grid) { patternEditor(cp); return; }
+  // older art patterns: move their artwork onto a pattern page so it can be edited with every tool
+  const page = newPage(cp.name, Math.round(cp.vb[2]) || 64, Math.round(cp.vb[3]) || 64);
+  page.pattern = { repeat: 'grid', preview: true };
+  store.doc.pages.push(page);
+  goToPage(page.id);
+  importSVG(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="${cp.vb.join(' ')}" width="${cp.vb[2]}" height="${cp.vb[3]}"><g transform="translate(${-cp.vb[0]} ${-cp.vb[1]})">${cp.body}</g></svg>`, cp.name);
+  cp.page = page.id; cp.body = ''; delete cp.grid;
+  syncPatterns(store.doc.patterns);
+  store.commit('Edit pattern');
+}
+/** Turns a painted cell tile into an editable pattern page. */
+function gridToPage(id: string, name: string, n: number, cells: Uint8Array, shape: 'square' | 'round', repeat: PatternRepeat) {
+  const k = 8;
+  const sub = [] as { closed: boolean; pts: any[] }[];
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    if (!cells[y * n + x]) continue;
+    const X = x * k, Y = y * k;
+    if (shape === 'square') sub.push({ closed: true, pts: [[X, Y], [X + k, Y], [X + k, Y + k], [X, Y + k]].map(([a, b]) => ({ x: a, y: b, ix: 0, iy: 0, ox: 0, oy: 0 })) });
+    else { const r = k * 0.48, cx = X + k / 2, cy = Y + k / 2, q = r * 0.5523; sub.push({ closed: true, pts: [
+      { x: cx, y: cy - r, ix: -q, iy: 0, ox: q, oy: 0 }, { x: cx + r, y: cy, ix: 0, iy: -q, ox: 0, oy: q },
+      { x: cx, y: cy + r, ix: q, iy: 0, ox: -q, oy: 0 }, { x: cx - r, y: cy, ix: 0, iy: q, ox: 0, oy: -q }] }); }
+  }
+  const art = newPath(sub as any, solid('#2b2d42ff'), NONE, 0, 'Tile art');
+  const page = newPage(name, n * k, n * k);
+  page.pattern = { repeat, preview: true };
+  if (sub.length) page.layers[0].items.push(art);
+  store.doc.pages.push(page);
+  const list = store.doc.patterns || (store.doc.patterns = []);
+  const existing = list.find(p => p.id === id);
+  if (existing) { existing.page = page.id; existing.body = ''; existing.colored = true; delete existing.grid; existing.name = name; }
+  else list.push({ id, name, vb: [0, 0, n * k, n * k], body: '', colored: true, page: page.id });
+  syncPatterns(list);
+  store.commit('Pattern to full editor');
+  goToPage(page.id);
+}
+/** Copies the selected artwork onto a new pattern page (editable later with every tool). */
+export function patternFromSelectionPage() {
+  if (!store.selection.length) { toast('Select the artwork to turn into a pattern'); return; }
+  const b = store.selectionBounds(); if (!b) return;
+  const side = Math.ceil(Math.max(b.w, b.h) + 8);
+  const ox = b.x + b.w / 2 - side / 2, oy = b.y + b.h / 2 - side / 2;
+  const items = sortedItems(withClipRuns(store.selection)).map(f => {
+    const c = cloneItem(f.item);
+    applyTransform(c, store.parentMatrix(f.item.id), false);
+    applyTransform(c, translate(-ox, -oy), false);
+    return c;
+  });
+  const pat = newPatternPage(side, 'grid', items, false);
+  toast(`Saved pattern “${store.doc.pages.find(p => p.id === pat.page)?.name}”. Pick it under Fill → Pattern or as a pattern layer`);
+  return pat;
+}
+
+// ======================= pattern layers on objects =======================
+/** The pattern paint used by the Pattern Brush and for new pattern layers. */
+export function currentPattern(): PatternPaint {
+  if (store.fill.t === 'pattern') return JSON.parse(JSON.stringify(store.fill));
+  const o = store.opts as any;
+  return o.patternPaint ? JSON.parse(JSON.stringify(o.patternPaint)) : defaultPatternPaint();
+}
+/** Adds a pattern layer (a clipped, pattern-filled object) on top of each selected object. */
+export function addPatternLayer(paint: PatternPaint = currentPattern()) {
+  const bases = store.selected().filter(i => !i.clip);
+  if (!bases.length) { toast('Select an object to put a pattern layer on'); return []; }
+  const made: string[] = [];
+  for (const base of bases) {
+    const f = store.find(base.id); if (!f) continue;
+    const b = store.bounds(base.id); if (!b) continue;
+    const P = store.parentMatrix(base.id);
+    const pad = 4;
+    const corners = [[b.x - pad, b.y - pad], [b.x + b.w + pad, b.y - pad], [b.x + b.w + pad, b.y + b.h + pad], [b.x - pad, b.y + b.h + pad]];
+    const Pi = invM(P);
+    const pts = corners.map(([x, y]) => ({ x: Pi[0] * x + Pi[2] * y + Pi[4], y: Pi[1] * x + Pi[3] * y + Pi[5], ix: 0, iy: 0, ox: 0, oy: 0 }));
+    const layer = newPath([{ closed: true, pts }], JSON.parse(JSON.stringify(paint)), NONE, 0, 'Pattern layer');
+    layer.clip = true;
+    const run = (() => { let i = f.index + 1; while (i < f.parent.length && f.parent[i].clip) i++; return i; })();
+    f.parent.splice(run, 0, layer);
+    made.push(layer.id);
+  }
+  store.commit('Add pattern layer');
+  store.emit('selection');
+  return made;
+}
+/** Pattern layers stacked on an object (its clipped items that are filled with a pattern). */
+export function patternLayersOf(id: string) {
+  const f = store.find(id); if (!f || f.item.clip) return [];
+  const out = [] as Item[];
+  for (let i = f.index + 1; i < f.parent.length && f.parent[i].clip; i++) { const c = f.parent[i]; if (c.type === 'path' && c.fill.t === 'pattern') out.push(c); }
+  return out;
 }

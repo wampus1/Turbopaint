@@ -139,9 +139,10 @@ export function buildFilter(id: string, fx: Effect[], origin = { x: 0, y: 0 }): 
       }
       case 'pattern': {
         const size = Math.max(1, n(p.size)), url = patternTile(String(p.pattern), size, n(p.thickness));
+        const sh = size * patternAspect(String(p.pattern));
         // the tile must sit inside the filter region, so anchor it to the element's own bounds
-        const tx = Math.floor(origin.x / size) * size, ty = Math.floor(origin.y / size) * size;
-        s += `<feImage href="${url}" x="${tx}" y="${ty}" width="${size}" height="${size}" preserveAspectRatio="none" result="${t('i')}"/><feTile in="${t('i')}" result="${t('t')}"/>`;
+        const tx = Math.floor(origin.x / size) * size, ty = Math.floor(origin.y / sh) * sh;
+        s += `<feImage href="${url}" x="${tx}" y="${ty}" width="${size}" height="${sh}" preserveAspectRatio="none" result="${t('i')}"/><feTile in="${t('i')}" result="${t('t')}"/>`;
         const mode = String(p.mode);
         if (mode === 'tile colours') {
           s += `<feComponentTransfer in="${t('t')}" result="${t('o')}"><feFuncA type="linear" slope="${n(p.opacity)}"/></feComponentTransfer>`
@@ -212,53 +213,71 @@ const SURFACE: Record<string, { t: 'turbulence' | 'fractalNoise'; f: number[]; o
   sand: { t: 'fractalNoise', f: [1.6, 1.6], o: 1 },
 };
 const tileCache = new Map<string, string>();
-/** Seamless pattern tile as a data URL (black shapes on transparent). */
-export function patternTile(kind: string, s: number, t: number): string {
-  if (kind.startsWith('custom:')) return customTile(kind.slice(7), s);
-  const key = `${kind}|${s}|${t}`;
-  const hit = tileCache.get(key); if (hit) return hit;
-  const w = Math.max(0.2, s * t), h = s / 2;
+/** Markup for a built-in tile drawn in a 0..s box, painted in currentColor. */
+export function builtinBody(kind: string, s: number, t: number): string {
+  const w = Math.max(0.2, s * t), h = s / 2, C = 'currentColor';
   let b = '';
   switch (kind) {
     case 'dots': b = `<circle cx="${h}" cy="${h}" r="${(s * t) / 1.6}"/>`; break;
     case 'lines': b = `<rect width="${s}" height="${w}"/>`; break;
-    case 'diagonal': b = `<path d="M${-h} ${h}L${h} ${-h}M0 ${s}L${s} 0M${h} ${s + h}L${s + h} ${h}" stroke="#000" stroke-width="${w * 0.75}"/>`; break;
-    case 'crosshatch': b = `<path d="M${-h} ${h}L${h} ${-h}M0 ${s}L${s} 0M${h} ${s + h}L${s + h} ${h}M${-h} ${h}L${h} ${s + h}M0 0L${s} ${s}M${h} ${-h}L${s + h} ${h}" stroke="#000" stroke-width="${w * 0.6}"/>`; break;
+    case 'diagonal': b = `<path d="M${-h} ${h}L${h} ${-h}M0 ${s}L${s} 0M${h} ${s + h}L${s + h} ${h}" stroke="${C}" stroke-width="${w * 0.75}"/>`; break;
+    case 'crosshatch': b = `<path d="M${-h} ${h}L${h} ${-h}M0 ${s}L${s} 0M${h} ${s + h}L${s + h} ${h}M${-h} ${h}L${h} ${s + h}M0 0L${s} ${s}M${h} ${-h}L${s + h} ${h}" stroke="${C}" stroke-width="${w * 0.6}"/>`; break;
     case 'grid': b = `<rect width="${s}" height="${w / 2}"/><rect width="${w / 2}" height="${s}"/>`; break;
     case 'checker': b = `<rect width="${h}" height="${h}"/><rect x="${h}" y="${h}" width="${h}" height="${h}"/>`; break;
-    case 'waves': b = `<path d="M0 ${h}C${s / 4} ${h - s / 4} ${s / 4} ${h - s / 4} ${h} ${h}S${(s * 3) / 4} ${h + s / 4} ${s} ${h}" fill="none" stroke="#000" stroke-width="${w * 0.6}"/>`; break;
-    case 'scales': b = `<path d="M0 ${s}A${h} ${h} 0 0 1 ${s} ${s}M${-h} ${h}A${h} ${h} 0 0 1 ${h} ${h}A${h} ${h} 0 0 1 ${s + h} ${h}" fill="none" stroke="#000" stroke-width="${w * 0.5}"/>`; break;
+    case 'waves': b = `<path d="M0 ${h}C${s / 4} ${h - s / 4} ${s / 4} ${h - s / 4} ${h} ${h}S${(s * 3) / 4} ${h + s / 4} ${s} ${h}" fill="none" stroke="${C}" stroke-width="${w * 0.6}"/>`; break;
+    case 'scales': b = `<path d="M0 ${s}A${h} ${h} 0 0 1 ${s} ${s}M${-h} ${h}A${h} ${h} 0 0 1 ${h} ${h}A${h} ${h} 0 0 1 ${s + h} ${h}" fill="none" stroke="${C}" stroke-width="${w * 0.5}"/>`; break;
     case 'bricks': b = `<rect width="${s}" height="${w / 3}"/><rect y="${h}" width="${s}" height="${w / 3}"/><rect width="${w / 3}" height="${h}"/><rect x="${h}" y="${h}" width="${w / 3}" height="${h}"/>`; break;
     case 'triangles': b = `<path d="M0 ${s}L${h} ${s - s * t}L${s} ${s}Z"/>`; break;
     default: b = `<circle cx="${h}" cy="${h}" r="${w / 2}"/>`;
   }
+  return `<g fill="${C}">${b}</g>`;
+}
+/** Seamless pattern tile as a data URL (used by the Pattern effect; only its alpha matters unless "tile colours"). */
+export function patternTile(kind: string, s: number, t: number): string {
+  if (kind.startsWith('custom:')) return customTile(kind.slice(7), s);
+  const key = `${kind}|${s}|${t}`;
+  const hit = tileCache.get(key); if (hit) return hit;
   const px = s * tileRes(s);
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${px}" height="${px}" viewBox="0 0 ${s} ${s}" overflow="hidden">${b}</svg>`;
-  const url = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${px}" height="${px}" viewBox="0 0 ${s} ${s}" overflow="hidden" color="#000">${builtinBody(kind, s, t)}</svg>`;
+  const url = svgUrl(svg);
   tileCache.set(key, url);
   return url;
 }
 
 // ---------- custom patterns ----------
+/** Patterns resolved for this render (page-linked ones already have their body filled in by the renderer). */
 export const customPatterns = new Map<string, CustomPattern>();
-/** Called by the renderer so filters can resolve the document's custom patterns. */
 export function syncPatterns(list: CustomPattern[] | undefined) {
   customPatterns.clear();
   (list || []).forEach(p => customPatterns.set(p.id, p));
 }
-export function customTileSvg(p: CustomPattern, w: number, h = w) {
-  return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${w}" height="${h}" viewBox="${p.vb.join(' ')}" preserveAspectRatio="none" overflow="hidden">${p.body}</svg>`;
+export function customTileSvg(p: CustomPattern, w: number, h = w * (p.vb[3] / (p.vb[2] || 1)), color = '#000') {
+  return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${w}" height="${h}" viewBox="${p.vb.join(' ')}" preserveAspectRatio="none" overflow="hidden" color="${color}">${p.body}</svg>`;
 }
 export const svgUrl = (svg: string) => 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
 function customTile(id: string, s: number): string {
   const p = customPatterns.get(id);
-  if (!p) return patternTile('dots', s, 0.3);
-  const px = s * tileRes(s);
-  return svgUrl(customTileSvg(p, px));
+  if (!p || !p.body) return patternTile('dots', s, 0.3);
+  return svgUrl(customTileSvg(p, s * tileRes(s)));
+}
+/** Height/width ratio of a pattern tile. */
+export function patternAspect(kind: string) {
+  if (!kind.startsWith('custom:')) return 1;
+  const p = customPatterns.get(kind.slice(7));
+  return p ? p.vb[3] / (p.vb[2] || 1) : 1;
 }
 /** Tiles are rasterised at their intrinsic size, so make them larger than drawn to stay sharp when zoomed in. */
 function tileRes(s: number) { return Math.max(1, Math.min(12, Math.floor(768 / Math.max(1, s)))); }
 export function patternLabel(v: string) {
   if (v.startsWith('custom:')) return customPatterns.get(v.slice(7))?.name || 'Missing pattern';
   return v[0].toUpperCase() + v.slice(1);
+}
+/** Small preview image for pattern pickers. */
+export function patternThumb(v: string, color = '#000') {
+  if (v.startsWith('custom:')) {
+    const p = customPatterns.get(v.slice(7));
+    if (!p || !p.body) return patternTile('dots', 16, 0.3);
+    return svgUrl(customTileSvg(p, 48, undefined, color));
+  }
+  return svgUrl(`<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 16 16" color="${color}">${builtinBody(v, 16, 0.25)}</svg>`);
 }

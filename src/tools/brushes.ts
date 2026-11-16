@@ -10,6 +10,7 @@ import { PathItem, Item, newPath, solid, NONE, uid, newGroup } from '../model';
 import { shade, normHex } from '../color';
 import { basePaintColor, addShadePiece, styleEffects, unifiedLight, unifiedShadow, ShadeStyle } from '../ops';
 import { newEffect } from '../effects';
+import { currentPattern } from '../ui/patterns';
 import { PaperOffset } from 'paperjs-offset';
 
 type SP = [number, number, number];
@@ -174,7 +175,7 @@ function previewColor(stroke = false) {
   const f = stroke && store.stroke.t !== 'none' ? store.stroke : store.fill;
   if (f.t === 'solid') return f.c.slice(0, 7);
   if (f.t === 'none') return '#000';
-  return f.stops[0]?.c.slice(0, 7) || '#000';
+  return basePaintColor(f).slice(0, 7);
 }
 
 // ---------- pencil (thin stroked lines for line art & fine detail) ----------
@@ -378,6 +379,56 @@ export const shadeTool: Tool = {
   },
 };
 
+// ---------- pattern brush ----------
+let patTarget: { id: string | null } | null = null;
+export const patternBrushTool: Tool = {
+  id: 'patternBrush', label: 'Pattern Brush', key: '', icon: I.patternBrush, cursor: 'crosshair',
+  hint: 'Paint the current pattern onto shapes. It stays inside the shape you start on (or every shape with "Across shapes"). Off any shape it paints a free pattern stroke',
+  down(e) {
+    const id = hitTest(e.sx, e.sy, { deep: true });
+    const it = id ? store.get(id) : null;
+    const base = it ? (it.clip ? baseOf(it) : it.type === 'path' && it.fill.t !== 'none' ? it : null) : null;
+    patTarget = { id: base?.id || null };
+    drawing = true; stabStart(e); pts = [[e.x, e.y, e.pressure]];
+  },
+  move(e) { if (!drawing) return; const q = stab(e); if (q) pts.push([q.x, q.y, e.pressure]); },
+  up() {
+    drawing = false;
+    const t = patTarget; patTarget = null;
+    if (!t || !pts.length) { pts = []; return; }
+    const o = store.opts;
+    if (pts.length === 1) pts.push([pts[0][0] + 0.1, pts[0][1], pts[0][2]]);
+    const g = strokeGeom(pts, sz(o.brushSize), { pressure: o.brushPressure, smoothing: o.brushSmoothing, taper: o.brushTaper });
+    pts = [];
+    if (!g) return;
+    const paint = currentPattern();
+    const targets: PathItem[] = [];
+    if (o.shadeAcross) {
+      const gb = g.bounds, gr = { x: gb.x, y: gb.y, w: gb.width, h: gb.height };
+      for (const it of container()) if (it.type === 'path' && !it.clip && !it.locked && it.visible && it.fill.t !== 'none') { const b = store.bounds(it.id); if (b && rectsIntersect(b, gr)) targets.push(it); }
+    } else if (t.id) { const b = store.get(t.id); if (b && b.type === 'path') targets.push(b); }
+    if (!targets.length) {
+      const P = store.scope ? store.worldMatrix(store.scope) : [1, 0, 0, 1, 0, 0] as Mat;
+      const it = newPath(fromPaper(intoParent(g, P)), paint, NONE, 0, 'Pattern stroke');
+      container().push(it);
+      store.commit('Pattern brush');
+      return;
+    }
+    let any = false;
+    for (const base of targets) {
+      const piece = g.intersect(worldGeom(base));
+      if (area(piece) < 0.5) continue;
+      if (addShadePiece(base, piece, paint, { blend: 'normal', fx: [], name: 'Pattern paint' })) any = true;
+    }
+    if (any) store.commit('Pattern brush');
+  },
+  overlay() {
+    let s = '';
+    if (drawing && pts.length) s += `<path d="${polyD(outline(pts, sz(store.opts.brushSize), { pressure: store.opts.brushPressure, smoothing: store.opts.brushSmoothing, taper: store.opts.brushTaper }))}" class="ov-stroke" style="fill:${currentPattern().c.slice(0, 7)};opacity:.5"/>`;
+    return s + stabOverlay() + brushCursor(sz(store.opts.brushSize), lastPointer, 'ov-brush shade');
+  },
+};
+
 // ---------- spray / stipple ----------
 let dots: [number, number, number][] = [];
 let sprayTarget: PathItem | null = null;
@@ -512,6 +563,7 @@ void mul;
 
 registerTool(brushTool);
 registerTool(pencilTool);
+registerTool(patternBrushTool);
 registerTool(shadeTool);
 registerTool(sprayTool);
 registerTool(eraserTool);

@@ -57,7 +57,15 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 
 **Shape manipulation**: Union, Subtract, Intersect, Exclude and Divide. Also compound paths, break apart, outline stroke, offset path, simplify, smooth, roughen, zig-zag, flatten, reverse and close/open. You can also flip, rotate, align and distribute, use step & repeat or radial repeat, and convert a selection to a bitmap.
 
-**Textures**: make your own patterns in the **pattern editor**. It has a cell painter with mirror painting, square or round cells, wrap-around shifting, grid/brick/half-drop repeats and starter shapes. **Make pattern from selection** (Ctrl+Alt+P) turns any artwork into a full-colour tile. Pattern / Hatching also offers dots, lines, diagonal, crosshatch, grid, checker, waves, scales, bricks and triangles. It can be an overlay, multiply, screen, cut-out or knock-out. **Surface Texture** offers paper, canvas, wood, marble, stone, brushed metal, clouds, leather and sand. There are also Edge Wear / Chalk, Stipple / Dissolve and Grain.
+**Patterns**
+- **Any costume can become a pattern.** Use Patterns → Use this costume as a pattern, or right-click a page. The pattern stays live, so editing that costume updates every place it's used.
+- **Pattern pages** let you make patterns in the full editor (Patterns → New pattern page). Every tool, layer, effect and shading feature works there. Art that crosses an edge wraps around to the opposite side, and faint repeats are drawn around the tile so you can see the seams. The bar at the top switches between Grid, Brick and Half-drop repeats, sets the tile size, and returns you to the costume you came from.
+- **Paint with patterns.** The colour picker has a **Pattern** tab with built-in and custom patterns, plus scale, angle, line weight, opacity and colour. That paint works for fills, outlines, shapes, the brush and the Fill tool. Patterns are real vector `<pattern>`s, so they stay sharp at any zoom and in exports, and they move, rotate and scale with their object.
+- **Pattern Brush** (double-tap B twice from the Brush, or Patterns menu): paints a pattern that stays inside the shape you start on. Turn on "Across shapes" to paint over several shapes at once.
+- **Pattern layers** (Ctrl+Shift+B, or Properties → Pattern layers): stack any number of patterns on an object. Each layer is clipped to the object and has its own pattern, opacity, blend mode, visibility and order. You can select a layer to move it, rotate it or erase parts of it. Clicking an object selects the object; click again to reach its pattern layers or shading.
+- **Other ways to make patterns:** the quick tile painter (a cell grid with mirror painting) can send its tile to the full editor, and Make pattern from selection (Ctrl+Alt+P) copies artwork onto a new pattern page.
+
+**Textures**: Pattern / Hatching offers dots, lines, diagonal, crosshatch, grid, checker, waves, scales, bricks, triangles and your own patterns. It can be an overlay, multiply, screen, cut-out, knock-out or use the tile's own colours. **Surface Texture** offers paper, canvas, wood, marble, stone, brushed metal, clouds, leather and sand. There are also Edge Wear / Chalk, Stipple / Dissolve and Grain.
 
 **Effects** are non-destructive, stackable and can be reordered, on any object or layer: Drop Shadow, Inner Shadow, Bevel & Emboss, Long Shadow, Outer and Inner Glow, Outline, Grain, Posterize, Colour Overlay, Adjust Colour, Gaussian and Motion Blur, Roughen/Wave. Every object has 16 blend modes and an opacity setting.
 
@@ -71,7 +79,7 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 
 Tools use one key each: V select, A reshape, B brush, N pencil, E eraser, F fill, T text, L line, P pen, I eyedropper, R rectangle, O ellipse, Y polygon, S shade brush, J spray, G gradient, W blend, K knife, H hand, Z zoom.
 
-- **Cycling:** pressing **R**, **B** or **S** again switches to the related tool. R goes rectangle → polygon → star, B goes brush → pencil, and S goes shade brush → spray.
+- **Cycling:** double-tap **R**, **B** or **S** to switch to related tools. R goes rectangle → polygon → star, B goes brush → pencil → pattern brush, and S goes shade brush → spray.
 - **Spring-loaded tools:** hold a tool key, use the tool, then let go to return to the previous tool.
 - **Presets:** the Shortcuts dialog (**?**) has Illustrator-style and Figma-style presets, and every key can be rebound.
 

@@ -1,18 +1,19 @@
-import { Doc, Item, Layer, Page, Paint, fontCss, Effect } from './model';
+import { Doc, Item, Layer, Page, Paint, fontCss, Effect, PatternPaint, CustomPattern } from './model';
 import { itemSub, matStr, subToD, isIdentity, subBounds } from './geom';
-import { buildFilter, syncPatterns } from './effects';
+import { buildFilter, syncPatterns, customPatterns, builtinBody } from './effects';
 import { parseColor } from './color';
 
-export interface RenderOpts { exportMode?: boolean; outline?: boolean; only?: Set<string> | null; hidden?: Set<string> }
+export interface RenderOpts { exportMode?: boolean; outline?: boolean; only?: Set<string> | null; hidden?: Set<string>; noSync?: boolean }
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 class Ctx {
   defs: string[] = [];
-  constructor(public doc: Doc, public o: RenderOpts) { syncPatterns(doc.patterns); }
+  constructor(public doc: Doc, public o: RenderOpts) { if (!o.noSync) syncDocPatterns(doc); }
   paint(p: Paint, id: string): { v: string; op?: number } {
     if (p.t === 'none') return { v: 'none' };
     if (p.t === 'solid') { const c = parseColor(p.c); return { v: `rgb(${c.r | 0},${c.g | 0},${c.b | 0})`, op: c.a }; }
+    if (p.t === 'pattern') return { v: `url(#${this.patternDef(p, id)})`, op: p.o ?? 1 };
     const stops = [...p.stops].sort((a, b) => a.o - b.o).map(s => {
       const c = parseColor(s.c);
       return `<stop offset="${s.o}" stop-color="rgb(${c.r | 0},${c.g | 0},${c.b | 0})" stop-opacity="${c.a.toFixed(3)}"/>`;
@@ -20,6 +21,14 @@ class Ctx {
     if (p.t === 'linear') this.defs.push(`<linearGradient id="${id}" x1="${p.x1}" y1="${p.y1}" x2="${p.x2}" y2="${p.y2}">${stops}</linearGradient>`);
     else this.defs.push(`<radialGradient id="${id}" cx="${p.x1}" cy="${p.y1}" r="${Math.hypot(p.x2 - p.x1, p.y2 - p.y1) || 0.5}" fx="${p.x1}" fy="${p.y1}">${stops}</radialGradient>`);
     return { v: `url(#${id})` };
+  }
+  patternDef(p: PatternPaint, id: string): string {
+    const r = resolveTile(p.id, p.w);
+    const s = Math.max(0.5, p.s), sh = s * (r.vb[3] / (r.vb[2] || 1));
+    const c = parseColor(p.c || '#000000ff');
+    const tr = `translate(${+p.x.toFixed(3)} ${+p.y.toFixed(3)})${p.a ? ` rotate(${+p.a.toFixed(3)})` : ''}`;
+    this.defs.push(`<pattern id="${id}" patternUnits="userSpaceOnUse" width="${s}" height="${sh}" patternTransform="${tr}"><svg width="${s}" height="${sh}" viewBox="${r.vb.join(' ')}" preserveAspectRatio="none" overflow="hidden" color="rgba(${c.r | 0},${c.g | 0},${c.b | 0},${c.a.toFixed(3)})">${r.body}</svg></pattern>`);
+    return id;
   }
   common(it: { id: string; opacity: number; blend: string; fx: Effect[]; visible: boolean }, extra = ''): string {
     let a = '';
@@ -167,4 +176,57 @@ export function pageToSVG(doc: Doc, page: Page, opts: { bg?: boolean; only?: Set
   const b = opts.box || { x: 0, y: 0, w: page.w, h: page.h };
   const bg = opts.bg !== false && page.bg ? `<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" fill="${page.bg}"/>` : '';
   return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" width="${b.w}" height="${b.h}" viewBox="${b.x} ${b.y} ${b.w} ${b.h}"><defs>${defs}</defs>${bg}${body}</svg>`;
+}
+
+
+// ---------- pattern tiles ----------
+/** Tile markup for a pattern id (built-in name or "custom:<id>"). */
+export function resolveTile(id: string, weight = 0.3): { vb: [number, number, number, number]; body: string; colored: boolean } {
+  if (id.startsWith('custom:')) {
+    const p = customPatterns.get(id.slice(7));
+    if (p && p.body) return { vb: p.vb, body: p.colored ? p.body : p.body.replace(/fill="#000"/g, 'fill="currentColor"'), colored: p.colored };
+    return { vb: [0, 0, 16, 16], body: builtinBody('dots', 16, 0.3), colored: false };
+  }
+  return { vb: [0, 0, 16, 16], body: builtinBody(id, 16, weight), colored: false };
+}
+const pageTileCache = new Map<string, { key: string; vb: [number, number, number, number]; body: string }>();
+/** Renders a page as a seamless tile: art that crosses an edge wraps to the opposite side. */
+export function pageTile(doc: Doc, page: Page): { vb: [number, number, number, number]; body: string } {
+  const repeat = page.pattern?.repeat || 'grid';
+  const key = JSON.stringify(page.layers) + `|${page.w}x${page.h}|${page.bg}|${repeat}|${Object.keys(doc.assets).length}`;
+  const hit = pageTileCache.get(page.id);
+  if (hit && hit.key === key) return hit;
+  const { defs, body } = renderPage(doc, page, { exportMode: true, noSync: true });
+  const pre = 'T' + page.id.replace(/\W/g, '') + '_';
+  const fix = (m: string) => m.replace(/ id="/g, ` id="${pre}`).replace(/url\(#/g, `url(#${pre}`).replace(/href="#/g, `href="#${pre}`);
+  const w = page.w, h = page.h;
+  const bg = page.bg ? `<rect width="${w}" height="${h}" fill="${page.bg}"/>` : '';
+  let wrap = '';
+  for (const dx of [-w, 0, w]) for (const dy of [-h, 0, h]) wrap += `<use href="#${pre}t" x="${dx}" y="${dy}"/>`;
+  let out = `<defs>${fix(defs)}<g id="${pre}t">${fix(body)}</g><clipPath id="${pre}c"><rect width="${w}" height="${h}"/></clipPath><g id="${pre}w" clip-path="url(#${pre}c)">${bg}${wrap}</g></defs>`;
+  let vb: [number, number, number, number] = [0, 0, w, h];
+  const put = (x: number, y: number) => `<use href="#${pre}w" x="${x}" y="${y}"/>`;
+  if (repeat === 'grid') out += put(0, 0);
+  else {
+    vb = [0, 0, w * 2, h * 2];
+    out += repeat === 'brick'
+      ? put(0, 0) + put(w, 0) + put(-w / 2, h) + put(w / 2, h) + put(w * 1.5, h)
+      : put(0, 0) + put(0, h) + put(w, -h / 2) + put(w, h / 2) + put(w, h * 1.5);
+  }
+  const r = { key, vb, body: out };
+  pageTileCache.set(page.id, r);
+  return r;
+}
+/** Resolves every custom pattern for this render, drawing page-linked ones from their page. */
+export function syncDocPatterns(doc: Doc) {
+  const list = doc.patterns || [];
+  syncPatterns(list);
+  for (const p of list) {
+    if (!p.page) continue;
+    const page = doc.pages.find(pg => pg.id === p.page);
+    if (!page) continue;
+    const t = pageTile(doc, page);
+    const resolved: CustomPattern = { ...p, name: page.name, vb: t.vb, body: t.body, colored: true };
+    customPatterns.set(p.id, resolved);
+  }
 }

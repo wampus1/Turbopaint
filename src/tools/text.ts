@@ -3,6 +3,7 @@ import { store } from '../store';
 import { I } from '../ui/icons';
 import { hitTest, textEditor, setHidden, requestOverlay } from '../canvas';
 import { backToSelect } from './helpers';
+import { basePaintColor } from '../ops';
 import { newText, TextItem, fontCss, solid } from '../model';
 import { ap, inv, decompose } from '../geom';
 import { parseColor } from '../color';
@@ -26,7 +27,7 @@ function position(it: TextItem) {
   const d = decompose(W);
   const o = store.worldToScreen(ap(W, 0, 0));
   const z = store.view.zoom * d.sx;
-  const fill = it.fill.t === 'solid' ? it.fill.c : it.fill.t === 'none' ? '#000' : it.fill.stops[0].c;
+  const fill = it.fill.t === 'none' ? '#000' : basePaintColor(it.fill);
   const c = parseColor(fill);
   Object.assign(textEditor.style, {
     left: o.x + 'px', top: o.y + 'px',

@@ -4,6 +4,8 @@ import { I } from './icons';
 import { tools } from '../tools/tool';
 import { stage, fit, zoomAt, zoomTo, posListeners, overlayExtras, hitTest, isPressed, cursorUpdate, requestOverlay, renderDoc } from '../canvas';
 import { commands, run, shortcutFor, keysFor, keyLabel, eventKey, cmdMap, rebuildKeyIndex, applyPaintsToSelection, registerToolCommands, KEYMAP_PRESETS, applyKeymapPreset } from '../commands';
+import { paintCss, paintPicker } from './colorpicker';
+import { toast } from '../ops';
 import { paintButton, propsEl, layersEl, historyEl, renderProps, renderLayers, renderHistory } from './panels';
 import { modal } from './dialogs';
 import { pageToSVG } from '../render';
@@ -12,12 +14,13 @@ import { FONTS } from '../model';
 import * as ops from '../ops';
 import * as io from '../io';
 import { finishText } from '../tools/text';
+import { editPattern as editPat, patternReturnPage, backFromPattern, currentPattern } from './patterns';
 import { setNodeType, deleteSelectedNodes } from '../tools/direct';
 
 // Tool palette order mirrors the Scratch / TurboWarp paint editor, followed by the extra tools.
 // Even-sized groups so the two-column grid never leaves a lone tool in a row.
-const TOOL_ORDER = ['select', 'direct', 'brush', 'pencil', 'eraser', 'fill', 'text', 'line', 'pen', 'eyedropper', 'rect', 'ellipse', 'polygon', 'star', 'shade', 'spray', 'gradient', 'blend', 'smooth', 'knife', 'hand', 'zoom'];
-const TOOL_SEP_BEFORE = new Set(['rect', 'shade', 'hand']);
+const TOOL_ORDER = ['select', 'direct', 'brush', 'pencil', 'eraser', 'fill', 'text', 'line', 'pen', 'eyedropper', 'rect', 'ellipse', 'polygon', 'star', 'shade', 'spray', 'patternBrush', 'gradient', 'blend', 'smooth', 'knife', 'zoom'];
+const TOOL_SEP_BEFORE = new Set(['rect', 'shade']);
 
 export function buildApp(root: HTMLElement) {
   registerToolCommands();
@@ -39,7 +42,10 @@ export function buildApp(root: HTMLElement) {
     Path: () => [c('path.unite'), c('path.subtract'), c('path.intersect'), c('path.exclude'), c('path.divide'), sep(), c('path.compound'), c('path.break'), sep(), c('path.outline'), c('path.offset'), c('path.convert'), sep(), c('path.simplify'), c('path.smooth'), c('path.flatten'), c('path.roughen'), c('path.zigzag'), sep(), c('path.reverse'), c('path.close'), c('path.corner'), c('path.smoothPts')],
     Shading: () => [c('shade.auto'), c('shade.gradient'), c('shade.cast'), c('shade.blend'), sep(), { label: 'Spray / Stipple tool', key: 'J', run: () => store.setTool('spray') }, { label: 'Blend tool', key: 'W', run: () => store.setTool('blend') }, sep(), c('shade.darker'), c('shade.lighter'), sep(), { label: 'Shade Brush tool', key: 'U', run: () => store.setTool('shade') }, { label: 'Draw inside selection', checked: store.opts.brushInside, run: () => run('shade.inside') }, sep(),
       ...(['innerShadow', 'bevel', 'dropShadow', 'longShadow', 'innerGlow'] as const).map(t => c('fx.' + t))],
-    Effects: () => [...['Shading', 'Light', 'Texture', 'Stylize', 'Color', 'Blur & Distort'].map(g => ({ label: g, sub: EFFECTS.filter(e => e.group === g).map(e => c('fx.' + e.type, e.label)) })), sep(), c('pattern.new'), c('pattern.fromSelection'), sep(), c('fx.clear'), c('fx.copy'), c('fx.paste')],
+    Patterns: () => [c('pattern.newPage'), c('pattern.new'), sep(), store.page.pattern ? c('pattern.stopPage') : c('pattern.fromPage'), c('pattern.fromSelection'), sep(), c('pattern.layer'), { label: 'Pattern Brush tool', key: 'B ×3', run: () => store.setTool('patternBrush') }, sep(),
+      { label: 'Edit pattern', sub: (store.doc.patterns || []).length ? (store.doc.patterns || []).map(p => ({ label: (p.page && store.doc.pages.find(pg => pg.id === p.page)?.name) || p.name, run: () => editPat(p.id) })) : [{ label: 'No custom patterns yet', disabled: true }] },
+      ...(patternReturnPage() ? [sep(), { label: `Back to “${patternReturnPage()!.name}”`, run: () => backFromPattern() }] : [])],
+    Effects: () => [...['Shading', 'Light', 'Texture', 'Stylize', 'Color', 'Blur & Distort'].map(g => ({ label: g, sub: EFFECTS.filter(e => e.group === g).map(e => c('fx.' + e.type, e.label)) })), sep(), c('fx.clear'), c('fx.copy'), c('fx.paste')],
     View: () => [c('view.zoomIn'), c('view.zoomOut'), c('view.fit'), c('view.actual'), c('view.selection'), sep(),
       { ...c('view.grid'), checked: store.prefs.showGrid }, { ...c('view.snapGrid'), checked: store.prefs.snapGrid }, { ...c('view.snapObj'), checked: store.prefs.snapObjects }, { ...c('view.snapPixel'), checked: store.prefs.snapPixel }, sep(),
       { ...c('view.outline'), checked: store.prefs.outlineView }, { ...c('view.dim'), checked: store.prefs.dimOutside }, { ...c('view.panels'), checked: !store.prefs.dockCollapsed }, { ...c('pref.returnToSelect'), checked: store.prefs.returnToSelect }, { label: 'Navigator when zoomed in', checked: store.prefs.navigator, run: () => { store.prefs.navigator = !store.prefs.navigator; store.savePrefs(); store.emit('prefs'); } }, { label: 'Pixel grid at high zoom', checked: store.prefs.pixelGrid, run: () => { store.prefs.pixelGrid = !store.prefs.pixelGrid; store.savePrefs(); requestOverlay(); } }, sep(),
@@ -150,6 +156,25 @@ export function buildApp(root: HTMLElement) {
     toggle(I.outline, 'Outline view', 'outlineView', 'view.outline'),
     zoomLbl);
   const canvasWrap = h('div', { class: 'canvas-wrap' }, stage, zoomCtl);
+  // ---------- pattern page bar ----------
+  const patBar = h('div', { class: 'pattern-bar' });
+  canvasWrap.append(patBar);
+  const renderPatBar = () => {
+    const p = store.page;
+    patBar.classList.toggle('on', !!p.pattern);
+    if (!p.pattern) { patBar.innerHTML = ''; return; }
+    const back = patternReturnPage();
+    patBar.innerHTML = '';
+    patBar.append(
+      h('span', { class: 'pb-title', html: I.patterns + '<span>Pattern tile</span>' }),
+      segmented(p.pattern.repeat, [{ v: 'grid', l: 'Grid' }, { v: 'brick', l: 'Brick' }, { v: 'halfdrop', l: 'Half-drop' }], v => { p.pattern!.repeat = v; store.commit('Pattern repeat'); }),
+      select(String(p.w === p.h ? p.w : 'custom'), [16, 32, 48, 64, 96, 128, 256].map(v => ({ v: String(v), l: `${v} × ${v}` })).concat(p.w === p.h && [16, 32, 48, 64, 96, 128, 256].includes(p.w) ? [] : [{ v: 'custom', l: `${p.w} × ${p.h}` }]), v => { if (v === 'custom') return; p.w = p.h = +v; store.commit('Tile size'); store.emit('fit'); }),
+      checkbox(p.pattern.preview !== false, 'Show repeats', v => { p.pattern!.preview = v; store.commit(v ? 'Show repeats' : 'Hide repeats'); }),
+      h('span', { class: 'grow' }),
+      h('button', { class: 'mini-btn', 'data-tip': 'Put this pattern on the selected objects (on the page you came from)', onclick: () => { const pat = (store.doc.patterns || []).find(x => x.page === p.id); if (!pat) return; store.fill = { ...currentPattern(), id: 'custom:' + pat.id, s: Math.max(32, Math.min(p.w, 128)) }; store.emit('paint'); toast('Fill set to this pattern'); } }, 'Use as fill'),
+      back ? h('button', { class: 'mini-btn add', onclick: () => backFromPattern() }, `← Back to ${back.name}`) : '');
+  };
+  store.on(w => { if (w === 'pages' || w === 'doc' || w === 'prefs') renderPatBar(); });
   // ---------- navigator (mini-map) for working zoomed in on details ----------
   const navImg = h('img', { alt: '' }) as HTMLImageElement;
   const navView = h('div', { class: 'nav-view' });
@@ -233,8 +258,9 @@ export function buildApp(root: HTMLElement) {
         h('div', { class: 'page-img' }, h('img', { src: cached.url, alt: '' })),
         h('div', { class: 'page-name' }, p.name),
         h('div', { class: 'page-size' }, `${p.w}×${p.h}`),
+        p.pattern ? h('span', { class: 'page-pat', 'data-tip': 'Pattern tile: used live wherever this pattern appears', html: I.patterns }) : null,
         store.doc.pages.length > 1 && i === store.pageIdx ? h('button', { class: 'page-del', 'data-tip': 'Delete page', html: I.close, onclick: (e: MouseEvent) => { e.stopPropagation(); run('page.delete'); } }) : null);
-      tile.addEventListener('contextmenu', e => { e.preventDefault(); store.setPage(i); menu({ x: e.clientX, y: e.clientY }, [c('page.duplicate'), c('page.size'), c('page.delete')]); });
+      tile.addEventListener('contextmenu', e => { e.preventDefault(); store.setPage(i); menu({ x: e.clientX, y: e.clientY }, [c('page.duplicate'), c('page.size'), sep(), p.pattern ? c('pattern.stopPage') : c('pattern.fromPage'), c('pattern.newPage'), sep(), c('page.delete')]); });
       tile.addEventListener('dragstart', e => { e.dataTransfer!.setData('text/tp-page', String(i)); });
       tile.addEventListener('dragover', e => { if (e.dataTransfer!.types.includes('text/tp-page')) e.preventDefault(); });
       tile.addEventListener('drop', e => { const from = +e.dataTransfer!.getData('text/tp-page'); if (isNaN(from) || from === i) return; const [pg] = store.doc.pages.splice(from, 1); store.doc.pages.splice(i, 0, pg); store.commit('Reorder pages'); store.setPage(i); });
@@ -326,6 +352,15 @@ export function buildApp(root: HTMLElement) {
           checkbox(o.brushMerge, 'Merge with touching shapes of the same colour', v => set('brushMerge', v)),
           checkbox(o.brushInside, 'Draw inside the selected shape only', v => set('brushInside', v))]),
         symm()]; break;
+      case 'patternBrush': kids = [sizeCtl('brushSize', I.patternBrush),
+        h('div', { class: 'mgroup' }, (() => {
+          const btn = h('button', { class: 'paint-btn', 'data-tip': 'Pattern to paint with' }, h('span', { class: 'paint-sw' }), h('span', { class: 'paint-caret', html: I.chevronDown }));
+          (btn.firstChild as HTMLElement).style.background = paintCss(currentPattern());
+          btn.addEventListener('click', () => popover(btn, paintPicker(currentPattern(), (pp, fin) => { if (pp.t !== 'pattern') return; (store.opts as any).patternPaint = pp; if (store.fill.t === 'pattern') store.fill = pp; if (fin) { store.savePrefs(); renderModeBar(); } }, { title: 'Pattern brush', allowNone: false, allowGradient: false }), { cls: 'picker-pop' }));
+          return btn;
+        })(), lbl('Pattern')),
+        h('div', { class: 'mgroup' }, checkbox(o.shadeAcross, 'Across shapes', v => set('shadeAcross', v)), checkbox(o.brushPressure, 'Pressure', v => set('brushPressure', v))),
+        precision(), hintEl('Stays inside the shape you start on')]; break;
       case 'smooth': kids = [sizeCtl('smoothSize' as any, I.smoothTool), h('div', { class: 'mgroup' }, lbl('Strength'), slider(o.smoothStrength, 0.05, 1, 0.05, v => set('smoothStrength', v), 'short')), hintEl('Drag along a jagged path')]; break;
       case 'pencil': kids = [sizeCtl('pencilWidth', I.pencil),
         h('div', { class: 'mgroup' }, lbl('Smoothing'), slider(o.pencilSmoothing, 0, 1, 0.05, v => set('pencilSmoothing', v), 'short')),
@@ -532,7 +567,7 @@ function shortcutsDialog() {
     h('div', { class: 'row sc-top' }, h('span', { class: 'form-label' }, 'Preset'), presetSel, filter, h('button', { class: 'btn small', onclick: () => { applyKeymapPreset('default'); (presetSel as HTMLSelectElement).value = 'default'; render(); } }, 'Reset all')),
     h('div', { class: 'sc-tips' },
       h('span', null, h('kbd', null, 'Hold'), ' a tool key to use it briefly, release to return'),
-      h('span', null, h('kbd', null, 'R'), ' / ', h('kbd', null, 'B'), ' / ', h('kbd', null, 'S'), ' again cycles related tools'),
+      h('span', null, 'Double-tap ', h('kbd', null, 'R'), ' / ', h('kbd', null, 'B'), ' / ', h('kbd', null, 'S'), ' to cycle related tools'),
       h('span', null, h('kbd', null, '1'), '…', h('kbd', null, '0'), ' set opacity'),
       h('span', null, h('kbd', null, 'Enter'), ' edit inside · ', h('kbd', null, 'Shift+Enter'), ' go up'),
       h('span', null, h('kbd', null, 'Space'), ' pan · ', h('kbd', null, 'Alt'), '+drag duplicate · ', h('kbd', null, 'Ctrl'), ' while dragging: no snapping')),

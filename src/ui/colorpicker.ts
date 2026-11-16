@@ -1,23 +1,26 @@
-import { h, segmented } from './dom';
-import { Paint, Stop } from '../model';
+import { h, segmented, numInput, slider } from './dom';
+import { Paint, Stop, PatternPaint, defaultPatternPaint } from '../model';
+import { PATTERNS, patternThumb, customPatterns } from '../effects';
+import { patternEditor, newPatternPage, editPattern } from './patterns';
 import { parseColor, rgbToHsv, hsvHex, toHex, normHex, ramp, harmonies, HSV } from '../color';
 import { store } from '../store';
 import { I } from './icons';
 import { pickColorOnce } from '../tools/shapes';
 
-export interface PickerOpts { allowNone?: boolean; allowGradient?: boolean; title?: string }
+export interface PickerOpts { allowNone?: boolean; allowGradient?: boolean; allowPattern?: boolean; title?: string }
+let lastPattern: PatternPaint | null = null;
 
 /** The colour/paint editor used in the fill & outline popovers. */
 export function paintPicker(initial: Paint, onChange: (p: Paint, final: boolean) => void, o: PickerOpts = {}): HTMLElement {
   let paint: Paint = JSON.parse(JSON.stringify(initial));
   let stopIdx = 0;
-  let lastSolid = paint.t === 'solid' ? paint.c : paint.t === 'none' ? '#9966ffff' : paint.stops[0].c;
+  let lastSolid = paint.t === 'solid' || paint.t === 'pattern' ? paint.c : paint.t === 'none' ? '#9966ffff' : paint.stops[0].c;
   const root = h('div', { class: 'picker' });
 
-  const curColor = (): string => paint.t === 'solid' ? paint.c : paint.t === 'none' ? lastSolid : paint.stops[Math.min(stopIdx, paint.stops.length - 1)].c;
+  const curColor = (): string => paint.t === 'solid' || paint.t === 'pattern' ? paint.c : paint.t === 'none' ? lastSolid : paint.stops[Math.min(stopIdx, paint.stops.length - 1)].c;
   const setColor = (c: string, final: boolean) => {
     if (paint.t === 'none') paint = { t: 'solid', c };
-    else if (paint.t === 'solid') paint.c = c;
+    else if (paint.t === 'solid' || paint.t === 'pattern') paint.c = c;
     else paint.stops[Math.min(stopIdx, paint.stops.length - 1)].c = c;
     lastSolid = c;
     emit(final);
@@ -31,11 +34,14 @@ export function paintPicker(initial: Paint, onChange: (p: Paint, final: boolean)
       { v: 'linear' as const, tip: 'Linear gradient', icon: `<svg class="ic" viewBox="0 0 20 20"><defs><linearGradient id="pl"><stop offset="0" stop-color="currentColor"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs><rect x="3" y="3" width="14" height="14" rx="3" fill="url(#pl)" stroke="currentColor"/></svg>` },
       { v: 'radial' as const, tip: 'Radial gradient', icon: `<svg class="ic" viewBox="0 0 20 20"><defs><radialGradient id="pr"><stop offset="0" stop-color="currentColor"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></radialGradient></defs><rect x="3" y="3" width="14" height="14" rx="3" fill="url(#pr)" stroke="currentColor"/></svg>` },
     ] : []),
+    ...(o.allowPattern !== false ? [{ v: 'pattern' as const, tip: 'Pattern', icon: `<svg class="ic" viewBox="0 0 20 20"><rect x="3" y="3" width="14" height="14" rx="3" fill="none" stroke="currentColor"/><g fill="currentColor"><circle cx="7" cy="7" r="1.6"/><circle cx="13" cy="7" r="1.6"/><circle cx="7" cy="13" r="1.6"/><circle cx="13" cy="13" r="1.6"/><circle cx="10" cy="10" r="1.6"/></g></svg>` }] : []),
     ...(o.allowNone !== false ? [{ v: 'none' as const, tip: 'None', icon: `<svg class="ic" viewBox="0 0 20 20"><rect x="3" y="3" width="14" height="14" rx="3" fill="#fff" stroke="#999"/><path d="M4 16 16 4" stroke="#ff4c4c" stroke-width="2"/></svg>` }] : []),
   ] as any, (t: Paint['t']) => {
     const c = curColor();
+    if (paint.t === 'pattern') lastPattern = { ...paint };
     if (t === 'none') paint = { t: 'none' };
     else if (t === 'solid') paint = { t: 'solid', c };
+    else if (t === 'pattern') paint = lastPattern ? { ...lastPattern, c } : { ...defaultPatternPaint(), c };
     else {
       const stops: Stop[] = paint.t === 'linear' || paint.t === 'radial' ? paint.stops : [{ o: 0, c }, { o: 1, c: toHex({ ...parseColor(c), a: 0 }) }];
       paint = t === 'linear' ? { t, stops, x1: 0, y1: 0.5, x2: 1, y2: 0.5 } : { t, stops, x1: 0.5, y1: 0.5, x2: 1, y2: 0.5 };
@@ -119,10 +125,52 @@ export function paintPicker(initial: Paint, onChange: (p: Paint, final: boolean)
     return b;
   };
 
+  // ---- pattern library & controls ----
+  const patBody = h('div', { class: 'picker-pat' });
+  const setPat = (fn: (p: PatternPaint) => void, final: boolean) => { if (paint.t !== 'pattern') return; fn(paint); onChange(JSON.parse(JSON.stringify(paint)), final); if (final) refresh(); else drawLib(); };
+  const lib = h('div', { class: 'pat-lib' });
+  const drawLib = () => {
+    if (paint.t !== 'pattern') return;
+    const cur = paint.id, col = paint.c.slice(0, 7);
+    lib.innerHTML = '';
+    const tile = (id: string, label: string) => {
+      const b = h('button', { class: 'pat-tile' + (id === cur ? ' on' : ''), 'data-tip': label });
+      b.style.backgroundImage = `url("${patternThumb(id, col)}")`;
+      b.addEventListener('click', () => setPat(p => { p.id = id; const cp = id.startsWith('custom:') && customPatterns.get(id.slice(7)); if (cp && cp.colored && p.s < 24) p.s = 48; }, true));
+      b.addEventListener('dblclick', () => { if (id.startsWith('custom:')) editPattern(id.slice(7)); });
+      return b;
+    };
+    PATTERNS.forEach(k => lib.appendChild(tile(k, k[0].toUpperCase() + k.slice(1))));
+    (store.doc.patterns || []).forEach(cp => lib.appendChild(tile('custom:' + cp.id, (customPatterns.get(cp.id)?.name || cp.name) + ' (double-click to edit)')));
+  };
+  const patCtl = h('div', { class: 'pat-ctl' });
+  const drawCtl = () => {
+    if (paint.t !== 'pattern') return;
+    const p = paint;
+    const custom = p.id.startsWith('custom:') ? customPatterns.get(p.id.slice(7)) : null;
+    const rowS = (label: string, v: number, min: number, max: number, step: number, fn: (p: PatternPaint, v: number) => void, unit = '') => {
+      const n = numInput(v, (x, f) => { setPat(q => fn(q, x), f); sl.value = String(x); }, { label, min, max, step, unit, precision: step < 1 ? 2 : 0 });
+      const sl = slider(v, min, max, step, (x, f) => { setPat(q => fn(q, x), f); (n as any).set(x); });
+      return h('div', { class: 'pat-row' }, n, sl);
+    };
+    patCtl.innerHTML = '';
+    patCtl.append(
+      rowS('Scale', p.s, 2, 400, 1, (q, v) => (q.s = v), 'px'),
+      rowS('Angle', p.a, 0, 360, 1, (q, v) => (q.a = v), '°'),
+      custom ? '' as any : rowS('Weight', p.w, 0.05, 0.95, 0.01, (q, v) => (q.w = v)),
+      rowS('Opacity', Math.round((p.o ?? 1) * 100), 0, 100, 1, (q, v) => (q.o = v / 100), '%'),
+      h('div', { class: 'pat-btns' },
+        h('button', { class: 'mini-btn', 'data-tip': 'Paint a tile in the quick pattern painter', onclick: () => patternEditor(undefined, cp => setPat(q => (q.id = 'custom:' + cp.id), true)) }, '+ Quick tile'),
+        h('button', { class: 'mini-btn', 'data-tip': 'Create a pattern page and draw it with every tool', onclick: () => newPatternPage() }, '+ Pattern page'),
+        custom ? h('button', { class: 'mini-btn', onclick: () => editPattern(p.id.slice(7)) }, 'Edit') : null));
+    solidBody.style.display = custom?.colored ? 'none' : '';
+  };
+  patBody.append(h('div', { class: 'picker-sub' }, 'Patterns', h('span', { class: 'hint' }, 'colours apply to one-colour patterns')), lib, patCtl);
+
   const solidBody = h('div', { class: 'picker-body' });
   root.append(
     o.title ? h('div', { class: 'picker-title' }, o.title) : '',
-    typeRow, gradRow, solidBody);
+    typeRow, gradRow, patBody, solidBody);
   solidBody.append(...sliders.map(s => s.row), hexRow,
     h('div', { class: 'picker-sub' }, 'Shading ramp', h('span', { class: 'hint' }, 'cool shadows → warm lights')), rampRow,
     h('div', { class: 'picker-sub' }, 'Harmony'), harmRow,
@@ -133,6 +181,9 @@ export function paintPicker(initial: Paint, onChange: (p: Paint, final: boolean)
     typeRow.innerHTML = ''; typeRow.appendChild(typeSeg());
     const isGrad = paint.t === 'linear' || paint.t === 'radial';
     gradRow.style.display = isGrad ? '' : 'none';
+    patBody.style.display = paint.t === 'pattern' ? '' : 'none';
+    solidBody.style.display = '';
+    if (paint.t === 'pattern') { drawLib(); drawCtl(); }
     solidBody.style.opacity = paint.t === 'none' ? '0.45' : '';
     const c = curColor();
     const p = parseColor(c);
@@ -177,6 +228,7 @@ const rgba = (c: string) => { const p = parseColor(c); return `rgba(${p.r | 0},$
 export function paintCss(p: Paint): string {
   if (p.t === 'none') return 'linear-gradient(135deg, transparent 45%, #ff4c4c 45%, #ff4c4c 55%, transparent 55%), #fff';
   if (p.t === 'solid') return `linear-gradient(${rgba(p.c)}, ${rgba(p.c)}), var(--checker)`;
+  if (p.t === 'pattern') return `url("${patternThumb(p.id, p.c.slice(0, 7))}") center / 14px 14px, #fff`;
   const st = [...p.stops].sort((a, b) => a.o - b.o).map(s => `${rgba(s.c)} ${(s.o * 100).toFixed(0)}%`).join(',');
   return p.t === 'linear' ? `linear-gradient(${Math.round((Math.atan2(p.y2 - p.y1, p.x2 - p.x1) * 180) / Math.PI + 90)}deg, ${st}), var(--checker)` : `radial-gradient(circle, ${st}), var(--checker)`;
 }

@@ -8,10 +8,19 @@ import { pageToSVG } from './render';
 
 // ---------- transforms ----------
 /** Applies matrix M (expressed in the item's parent space) to an item, baking it into geometry where possible. */
+/** Moves a pattern paint along with geometry that is being re-expressed by matrix M. */
+export function transformPaint(p: Paint, M: Mat) {
+  if (p.t !== 'pattern') return;
+  const q = { x: M[0] * p.x + M[2] * p.y + M[4], y: M[1] * p.x + M[3] * p.y + M[5] };
+  p.x = q.x; p.y = q.y;
+  p.a = (((p.a + (Math.atan2(M[1], M[0]) * 180) / Math.PI) % 360) + 360) % 360;
+  p.s *= Math.sqrt(Math.abs(M[0] * M[3] - M[1] * M[2])) || 1;
+}
 export function applyTransform(it: Item, M: Mat, scaleStrokes = store.opts.scaleStrokes) {
   const det = Math.sqrt(Math.abs(M[0] * M[3] - M[1] * M[2]));
   if (it.type === 'path') {
     const full = mul(M, it.m);
+    const movePaints = (T: Mat) => { transformPaint(it.fill, T); transformPaint(it.stroke, T); };
     if (scaleStrokes) it.sw *= det;
     if (it.shape) {
       const d = decompose(full);
@@ -19,6 +28,7 @@ export function applyTransform(it: Item, M: Mat, scaleStrokes = store.opts.scale
       const s = it.shape;
       if (orth && (s.k === 'rect' || s.k === 'ellipse')) {
         s.w *= d.sx; s.h *= d.sy;
+        movePaints([d.sx, 0, 0, d.sy, 0, 0]);
         const c = Math.cos(d.rot), sn = Math.sin(d.rot);
         it.m = [c, sn, -sn, c, full[4], full[5]];
         return;
@@ -26,6 +36,7 @@ export function applyTransform(it: Item, M: Mat, scaleStrokes = store.opts.scale
       if (orth && Math.abs(d.sx - Math.abs(d.sy)) < 1e-6 && (s.k === 'polygon' || s.k === 'star')) {
         s.r *= d.sx; if (s.k === 'star') s.ir *= d.sx;
         s.cr *= d.sx;
+        movePaints([d.sx, 0, 0, Math.abs(d.sy), 0, 0]);
         const c = Math.cos(d.rot), sn = Math.sin(d.rot), fl = d.sy < 0 ? -1 : 1;
         it.m = [c, sn, -sn * fl, c * fl, full[4], full[5]];
         return;
@@ -33,6 +44,7 @@ export function applyTransform(it: Item, M: Mat, scaleStrokes = store.opts.scale
       it.sub = shapeToSub(s); delete it.shape;
     }
     it.sub = transformSub(it.sub, full);
+    movePaints(full);
     it.m = [...IDENTITY] as Mat;
     return;
   }
@@ -59,6 +71,13 @@ export function clipRun(parent: Item[], idx: number): Item[] {
   if (!parent[idx] || parent[idx].clip) return out;
   for (let i = idx + 1; i < parent.length && parent[i].clip; i++) out.push(parent[i]);
   return out;
+}
+/** The base shape a clipped item is attached to (or the item itself). */
+export function clipBaseId(id: string): string | null {
+  const f = store.find(id); if (!f) return null;
+  if (!f.item.clip) return id;
+  for (let i = f.index - 1; i >= 0; i--) if (!f.parent[i].clip) return f.parent[i].id;
+  return id;
 }
 /** Expands ids so every clip base brings its clipped shading along (document order, no duplicates). */
 export function withClipRuns(ids: string[]): string[] {
@@ -453,6 +472,7 @@ export function makeCompound() {
 export function basePaintColor(p: Paint): string {
   if (p.t === 'solid') return p.c;
   if (p.t === 'linear' || p.t === 'radial') return p.stops[0]?.c || '#888888ff';
+  if (p.t === 'pattern') return p.c || '#888888ff';
   return '#888888ff';
 }
 export type ShadeStyle = 'solid' | 'hatch' | 'crosshatch' | 'dots' | 'stipple';
@@ -475,21 +495,23 @@ export function styleEffects(style: ShadeStyle, soft: number): Effect[] {
   return fx;
 }
 /** Inserts a shading piece (given in page space) into the clip run above `base`, merging with a matching piece. */
-export function addShadePiece(base: Item, gWorld: paper.PathItem, color: string, o: { blend: string; fx: Effect[]; name: string }): string | null {
+export function addShadePiece(base: Item, gWorld: paper.PathItem, color: string | Paint, o: { blend: string; fx: Effect[]; name: string }): string | null {
   if (Math.abs((gWorld as any).area || 0) < 0.5) return null;
   const f = store.find(base.id); if (!f) return null;
   const g = gWorld.clone({ insert: false } as any) as paper.PathItem;
   g.transform(new paper.Matrix(inv(store.parentMatrix(base.id)) as any));
   const fxKey = JSON.stringify(o.fx.map(e => [e.type, e.p]));
+  const paint: Paint = typeof color === 'string' ? solid(color) : JSON.parse(JSON.stringify(color));
+  const same = (p: Paint) => p.t === 'solid' && paint.t === 'solid' ? normHex(p.c) === normHex(paint.c) : JSON.stringify(p) === JSON.stringify(paint);
   let idx = f.index + 1;
   for (; idx < f.parent.length && f.parent[idx].clip; idx++) {
     const c = f.parent[idx];
-    if (c.type === 'path' && c.name === o.name && c.fill.t === 'solid' && normHex(c.fill.c) === normHex(color) && c.blend === o.blend && JSON.stringify(c.fx.map(e => [e.type, e.p])) === fxKey) {
+    if (c.type === 'path' && c.name === o.name && same(c.fill) && c.blend === o.blend && JSON.stringify(c.fx.map(e => [e.type, e.p])) === fxKey) {
       c.sub = fromPaper(toPaper(itemSub(c), c.m, c.rule).unite(g)); delete c.shape; c.m = [...IDENTITY] as Mat;
       return c.id;
     }
   }
-  const s = newPath(fromPaper(g), solid(color), NONE, 0, o.name);
+  const s = newPath(fromPaper(g), paint, NONE, 0, o.name);
   s.clip = true; s.blend = o.blend as any; s.fx = o.fx.map(e => ({ ...e, id: uid('fx'), p: { ...e.p } }));
   f.parent.splice(idx, 0, s);
   return s.id;

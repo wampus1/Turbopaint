@@ -4,7 +4,7 @@ import { I } from '../ui/icons';
 import { hitTest, requestOverlay, lastPointer } from '../canvas';
 import { LiveEdit, rectScreen, setCursor, label, fmt, duplicateInPlace, sp } from './helpers';
 import { Rect, Pt, translate, scaleM, rotateM, ptsBounds, rectsIntersect, rectCorners, mul } from '../geom';
-import { transformSelection, withClipRuns } from '../ops';
+import { transformSelection, withClipRuns, clipBaseId } from '../ops';
 import { snapRect, snapPoint, guidesSvg, clearGuides } from '../snap';
 import { editText } from './text';
 
@@ -52,6 +52,16 @@ function hitHandle(e: PEvt): { k: 'scale'; h: string } | { k: 'rotate' } | null 
   return null;
 }
 
+/**
+ * Clipped items (shading, pattern layers) sit on top of their shape. A first click selects the shape itself;
+ * clicking again on the already-selected shape drills into the clipped item under the cursor.
+ */
+function pickTarget(id: string | null): string | null {
+  if (!id) return id;
+  const base = clipBaseId(id);
+  if (!base || base === id) return id;
+  return store.selection.includes(base) || store.selection.includes(id) ? id : base;
+}
 export const selectTool: Tool = {
   id: 'select', label: 'Select', key: 'v', icon: I.select,
   hint: 'Click to select · Shift adds · Alt+drag duplicates · Drag corners to scale (Shift: keep ratio, Alt: from center) · Double-click to enter groups',
@@ -65,7 +75,7 @@ export const selectTool: Tool = {
       else { const c = { x: b0.x + b0.w / 2, y: b0.y + b0.h / 2 }; mode = { k: 'rotate', start: e, live, b0, c, ang: 0 }; }
       return;
     }
-    const id = hitTest(e.sx, e.sy);
+    const id = pickTarget(hitTest(e.sx, e.sy));
     if (id) {
       if (e.shift) { store.toggle(id); if (!store.selection.includes(id)) { mode = null; return; } }
       else if (!store.selection.includes(id)) store.select([id]);
