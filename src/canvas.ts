@@ -5,7 +5,7 @@ import { splitForDrag, Split } from './split';
 import { whenIdle, settleAfter, cancelSettle } from './idle';
 import { patchBlocks, Slot } from './patch';
 import { tools, PEvt } from './tools/tool';
-import { Pt, clamp } from './geom';
+import { Pt, clamp, inv } from './geom';
 import { Item } from './model';
 
 export const stage = document.createElement('div');
@@ -13,6 +13,7 @@ stage.className = 'stage';
 stage.innerHTML = `
 <svg class="assets-svg" width="0" height="0" aria-hidden="true"><defs id="asset-defs"></defs></svg>
 <div class="art-stack" id="art-stack">
+<div class="page-shadow" id="page-shadow"></div>
 <svg class="art" id="art">
   <defs>
     <pattern id="checker" width="16" height="16" patternUnits="userSpaceOnUse"><rect width="16" height="16" fill="#fff"/><rect width="8" height="8" fill="#e6e6e6"/><rect x="8" y="8" width="8" height="8" fill="#e6e6e6"/></pattern>
@@ -180,10 +181,11 @@ function layoutChunk(c: Chunk, force: boolean) {
   const grow = force ? 0 : pad; // leave some slack so small edits don't resize it again
   c.box = { x: want.x - grow, y: want.y - grow, w: want.w + 2 * grow, h: want.h + 2 * grow };
   const W = artStack.clientWidth, H = artStack.clientHeight;
-  // layer rect in stack coordinates, clipped to the stack (anything outside is never visible)
+  // layer rect in stack coordinates, clipped to the stack, or to just the stage while zooming (tight)
+  const lo = tight ? { x: mx, y: my } : { x: 0, y: 0 }, hi = tight ? { x: W - mx, y: H - my } : { x: W, y: H };
   let L = mx + v.x + v.zoom * c.box.x, T = my + v.y + v.zoom * c.box.y;
   let R = L + v.zoom * c.box.w, B = T + v.zoom * c.box.h;
-  L = Math.max(0, Math.floor(L)); T = Math.max(0, Math.floor(T)); R = Math.min(W, Math.ceil(R)); B = Math.min(H, Math.ceil(B));
+  L = Math.max(lo.x, Math.floor(L)); T = Math.max(lo.y, Math.floor(T)); R = Math.min(hi.x, Math.ceil(R)); B = Math.min(hi.y, Math.ceil(B));
   if (R <= L || B <= T) { L = 0; T = 0; R = 1; B = 1; }
   Object.assign(c.svg.style, { left: L + 'px', top: T + 'px', width: R - L + 'px', height: B - T + 'px', transformOrigin: `${mx - L}px ${my - T}px` });
   (c.svg.firstChild as Element).setAttribute('transform', `translate(${v.x + mx - L} ${v.y + my - T}) scale(${v.zoom})`);
@@ -199,6 +201,14 @@ function sameStructure(units: Unit[], prev: Unit[], ids: string[]): boolean {
   }
   return true;
 }
+/** An object to re-check: itself, the groups holding it, and everything inside it (a recoloured group changes its children). */
+function addCheck(check: Set<string>, id: string) {
+  check.add(id);
+  const f = store.find(id); if (!f) return;
+  f.path.forEach(g => check.add(g.id));
+  const walk = (it: Item) => { check.add(it.id); if (it.type === 'group') it.children.forEach(walk); };
+  walk(f.item);
+}
 /*
  * Unhinted live updates (a tool changed "something"): check the selection, its shading and groups every
  * frame, plus a rotating slice of everything else, instead of re-checking every object each frame.
@@ -207,7 +217,7 @@ function sameStructure(units: Unit[], prev: Unit[], ids: string[]): boolean {
  */
 function unhintedCheck(): Set<string> {
   const check = new Set<string>();
-  for (const id of withClipRuns(store.selection)) { check.add(id); store.find(id)?.path.forEach(g => check.add(g.id)); }
+  for (const id of withClipRuns(store.selection)) addCheck(check, id);
   const top: string[] = [];
   for (const l of store.page.layers) for (const it of l.items) top.push(it.id);
   const n = Math.min(top.length, 120);
@@ -263,11 +273,12 @@ export function renderDoc() {
   let check: Set<string> | null = null;
   if (store.liveHint) {
     check = new Set<string>();
-    for (const id of withClipRuns(store.liveHint)) { check.add(id); const f = store.find(id); f?.path.forEach(g => check!.add(g.id)); }
+    for (const id of withClipRuns(store.liveHint)) addCheck(check, id);
   } else if (store.liveUnhinted) check = unhintedCheck();
   const { defs, blocks } = renderPageBlocks(store.doc, p, { outline: store.prefs.outlineView, hidden, cache: renderContextKey(store.doc, store.prefs.outlineView), check });
   // only the objects (and defs) whose markup changed are re-parsed; everything else keeps its DOM nodes
   defSlots = patchBlocks(artDefs, defSlots, defs);
+  clipFilterRegions();
   const units = toUnits(blocks);
   const hintIds = store.liveHint && store.liveHint.length ? withClipRuns(store.liveHint) : null;
   if (hintIds && iso && iso.key === hintIds.join() && sameStructure(units, lastUnits, hintIds)) {
@@ -291,6 +302,7 @@ export function renderDoc() {
     const ck = $<SVGPatternElement>('#checker'), c = 16 * res;
     ck.setAttribute('width', String(c)); ck.setAttribute('height', String(c));
     ck.innerHTML = `<rect width="${c}" height="${c}" fill="#fff"/><rect width="${c / 2}" height="${c / 2}" fill="#e6e6e6"/><rect x="${c / 2}" y="${c / 2}" width="${c / 2}" height="${c / 2}" fill="#e6e6e6"/>`;
+    placePageShadow();
     const bg = $<SVGRectElement>('#artboard-bg');
     bg.setAttribute('width', String(p.w)); bg.setAttribute('height', String(p.h));
     bg.setAttribute('fill', p.bg || 'url(#checker)');
@@ -354,6 +366,65 @@ function renderGrid() {
  */
 let committed: { x: number; y: number; zoom: number } | null = null;
 let mx = 0, my = 0;
+/** While zooming in unoptimized mode every frame is repainted anyway: layers skip the off-screen margin. */
+let tight = false;
+/*
+ * The page's drop shadow is a plain box-shadow in screen space. It used to be a CSS blur filter on the page
+ * rectangle, which re-blurred the whole (zoom-scaled) page on every pan/zoom frame and was the single
+ * biggest cost when zoomed in.
+ */
+const pageShadow = $<HTMLDivElement>('#page-shadow');
+/*
+ * Effects are only computed where they can be seen. A browser runs an SVG filter over its whole region even
+ * when most of it is off screen (zoomed in, that can be many times the screen). Each filter's region is
+ * clipped to the visible area, grown by how far its effects reach, so the pixels on screen are exactly the
+ * same while the work shrinks to the visible part. Re-clipped whenever the view or the drawing changes;
+ * objects being dragged get their full region back for the drag.
+ */
+const fullRegion = new Set<string>();
+const clipSafe = new WeakMap<Element, boolean>();
+export function setFullFilterRegions(ids: string[] | null) {
+  fullRegion.clear(); (ids || []).forEach(id => fullRegion.add(id));
+  clipFilterRegions();
+}
+export function clipFilterRegions() {
+  const v = committed || store.view;
+  const st = stage.getBoundingClientRect();
+  // the visible area in page units, with the overscan around the stage
+  const ox = tight ? 0 : mx, oy = tight ? 0 : my;
+  const vx0 = (-ox - v.x) / v.zoom, vy0 = (-oy - v.y) / v.zoom, vx1 = (st.width + ox - v.x) / v.zoom, vy1 = (st.height + oy - v.y) / v.zoom;
+  for (const f of artDefs.querySelectorAll<SVGFilterElement>('filter[data-r]')) {
+    const full = f.dataset.r!.split(' ').map(Number), m = +f.dataset.m! || 0;
+    const id = f.id.slice(3); // fx-<id>
+    let x = full[0], y = full[1], w = full[2], h = full[3];
+    // only filters whose result doesn't depend on the region size (tiled images and "stitched" noise do)
+    let safe = clipSafe.get(f);
+    if (safe === undefined) { safe = !f.querySelector('feImage, feTile, [stitchTiles="stitch"]'); clipSafe.set(f, safe); }
+    if (!fullRegion.has(id) && store.optimizedFilters !== false && safe) {
+      const it = store.get(id);
+      if (it) {
+        // view corners in the object's own coordinates
+        const W = store.worldMatrix(id), Wi = inv(W);
+        const xs: number[] = [], ys: number[] = [];
+        for (const [px, py] of [[vx0, vy0], [vx1, vy0], [vx0, vy1], [vx1, vy1]]) { xs.push(Wi[0] * px + Wi[2] * py + Wi[4]); ys.push(Wi[1] * px + Wi[3] * py + Wi[5]); }
+        const lx0 = Math.min(...xs) - m, ly0 = Math.min(...ys) - m, lx1 = Math.max(...xs) + m, ly1 = Math.max(...ys) + m;
+        const cx0 = Math.max(x, lx0), cy0 = Math.max(y, ly0), cx1 = Math.min(x + w, lx1), cy1 = Math.min(y + h, ly1);
+        if (cx1 > cx0 && cy1 > cy0) { x = cx0; y = cy0; w = cx1 - cx0; h = cy1 - cy0; }
+        else { w = 0.01; h = 0.01; } // entirely off screen
+      }
+    }
+    const r = (n: number) => String(+n.toFixed(2));
+    if (f.getAttribute('x') !== r(x)) f.setAttribute('x', r(x));
+    if (f.getAttribute('y') !== r(y)) f.setAttribute('y', r(y));
+    if (f.getAttribute('width') !== r(w)) f.setAttribute('width', r(w));
+    if (f.getAttribute('height') !== r(h)) f.setAttribute('height', r(h));
+  }
+}
+function placePageShadow() {
+  const v = committed || store.view, p = store.page;
+  const L = mx + v.x, T = my + v.y;
+  Object.assign(pageShadow.style, { left: L + 'px', top: T + 'px', width: p.w * v.zoom + 'px', height: p.h * v.zoom + 'px', transformOrigin: `${mx - L}px ${my - T}px` });
+}
 function sizeArt() {
   const r = stage.getBoundingClientRect();
   mx = Math.round(r.width * 0.25); my = Math.round(r.height * 0.25);
@@ -377,13 +448,36 @@ export function commitView() {
   const t = `translate(${v.x + mx} ${v.y + my}) scale(${v.zoom})`;
   // full-size layers (base, top, split layers) get the plain view; chunks are fitted to their contents
   artStack.querySelectorAll(':scope > svg:not(.chunk) > .vp').forEach(g => g.setAttribute('transform', t));
+  placePageShadow();
+  clipFilterRegions();
   chunks.forEach(c => layoutChunk(c, true));
 }
 function applyView() {
   endIsolation();
   const v = store.view, c = committed;
-  if (!c || !store.optimized) commitView(); // unoptimized mode: always draw the real view
-  else {
+  if (!c) commitView();
+  else if (!store.optimized) {
+    // Unoptimized mode still never shows a scaled or resampled picture. A pan by a whole number of device
+    // pixels just moves the already painted layers (pixel-for-pixel what a repaint would draw); zooming,
+    // or panning past the painted margin, repaints.
+    if (Math.abs(v.zoom - c.zoom) > 1e-12) {
+      tight = true; commitView();
+      // when zooming stops, repaint once with the off-screen margin back (needed for smooth panning)
+      settleAfter('untight', () => { if (tight) { tight = false; commitView(); } }, 200);
+    }
+    else {
+      if (tight) { tight = false; commitView(); }
+      const dpr = window.devicePixelRatio || 1;
+      const dx = Math.round((v.x - c.x) * dpr) / dpr, dy = Math.round((v.y - c.y) * dpr) / dpr;
+      v.x = c.x + dx; v.y = c.y + dy; // keep the view on the device-pixel grid of the painted layers
+      if (Math.abs(dx) > mx * 0.75 || Math.abs(dy) > my * 0.75) commitView();
+      else {
+        setStackTransform(dx || dy ? `translate(${dx}px, ${dy}px)` : '');
+        const settle = () => { if (pressed?.pan) { settleAfter('view', settle); return; } commitView(); };
+        settleAfter('view', settle, 250);
+      }
+    }
+  } else {
     const k = v.zoom / c.zoom;
     // keep the GPU-scaled picture from getting too blurry or too far off before repainting
     if (k > 4 || k < 0.25) commitView();
@@ -600,5 +694,8 @@ export { art, overlay };
     roots.forEach(walk);
     return out.join('\n');
   };
-  return { body: canon([g]) === canon(chunks.map(c => c.g)), defs: d.innerHTML === artDefs.innerHTML, chunks: chunks.map(c => c.g.childElementCount) };
+  // effect regions are clipped to the view on screen: compare with their full regions
+  const live = artDefs.cloneNode(true) as Element;
+  live.querySelectorAll<SVGFilterElement>('filter[data-r]').forEach(f => { const [x, y, w, h] = f.dataset.r!.split(' '); f.setAttribute('x', x); f.setAttribute('y', y); f.setAttribute('width', w); f.setAttribute('height', h); });
+  return { body: canon([g]) === canon(chunks.map(c => c.g)), defs: d.innerHTML === live.innerHTML, chunks: chunks.map(c => c.g.childElementCount) };
 };

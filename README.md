@@ -66,7 +66,7 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 - **Pattern pages** let you make patterns in the full editor (Patterns → New pattern page). Every tool, layer, effect and shading feature works there. Art that crosses an edge wraps around to the opposite side, and faint repeats are drawn around the tile so you can see the seams. The bar at the top switches between Grid, Brick and Half-drop repeats, sets the tile size, and returns you to the costume you came from.
 - **Paint with patterns.** The colour picker has a **Pattern** tab with built-in and custom patterns, plus scale, angle, line weight, opacity and colour. That paint works for fills, outlines, shapes, the brush and the Fill tool. Patterns are real vector `<pattern>`s, so they stay sharp at any zoom and in exports, and they move, rotate and scale with their object.
 - **Pattern Brush** (tap B three times quickly, or use the Patterns menu): paints a pattern that stays inside the shape you start on. Turn on "Across shapes" to paint over several shapes at once.
-- **Pattern layers** (Ctrl+Shift+B, or Properties → Pattern layers): stack any number of patterns on an object. Each layer is clipped to the object and has its own pattern, opacity, blend mode, visibility and order. You can select a layer to move it, rotate it or erase parts of it. Clicking an object selects the object; click again to reach its pattern layers or shading.
+- **Pattern layers** (Ctrl+Shift+B, or Properties → Pattern layers): stack any number of patterns on an object. Each layer is clipped to the object and has its own pattern, opacity, blend mode, visibility and order. You can select a layer to move it, rotate it or erase parts of it. Clicking an object always selects the object itself; Ctrl+click (or the Layers panel) reaches its pattern layers or shading.
 - **Other ways to make patterns:** the quick tile painter (a cell grid with mirror painting) can send its tile to the full editor, and Make pattern from selection (Ctrl+Alt+P) copies artwork onto a new pattern page.
 
 **Pro tools (borrowed from Illustrator, Inkscape, Affinity, Figma, Procreate and Aseprite)**
@@ -103,6 +103,12 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 - *Interactive layer split*: when you drag, scale, rotate or reshape, or make a live edit (colour picker, Properties), the objects involved move into their own layer. Only their chunk is divided, so starting a drag is cheap. Moving is pure compositing, scaling and rotating are GPU-transformed and redrawn sharp when you pause, and live edits redraw only the edited objects.
 - *Incremental canvas*: each object's markup is cached. Hinted live edits re-check only the objects they touch. Unhinted live edits check the selection every frame plus a rotating slice of everything else, and run a full check as soon as the edit pauses or is committed. Added or removed objects always show at once.
 - *Pan & zoom on the GPU*, settling sharp after several quiet frames.
+- *Cheap page shadow*: the page's drop shadow is a screen-space box-shadow. It used to be a CSS blur on the page rectangle, which re-blurred the whole zoom-scaled page every frame and was the biggest cost when zoomed in. That took panning at 4× zoom from 5 to 48 fps.
+- *Effects only where visible*: each effect's filter region is clipped to the visible area, plus how far the effect reaches. Filters whose output depends on the region size (tiled images, stitched noise) are left whole. Dragged objects get their full region back while they move. Drop Shadow uses the browser's native `feDropShadow`, which gives the same result as the old five-step chain in one optimised step.
+- *Unoptimized mode*:
+  - Pans move the already-painted layers by whole device pixels, with no scaling or blur. Edge antialiasing can differ by at most a few values out of 255 until the pan settles and repaints.
+  - Plain moves are shifted the same way, and the exact position is drawn on release.
+  - While zooming, layers skip the off-screen margin, which is restored when zooming stops.
 - *Tight paint regions*: effect filters and shading masks are sized to the area they can touch.
 - *Panels*: a virtualised Layers list, idle-time thumbnails, a bitmap navigator and an overlay on its own layer.
 - *Undo history* is stored per object, and undo reuses unchanged objects.
@@ -127,6 +133,20 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 - Pieces that touch, share an edge or sit a hairline apart are fused into one shape, with one continuous outline and no seams or slivers along the joins. The geometry is only reshaped where pieces actually meet.
 - The merged object keeps the main shape's look. It also takes an outline from the others if the main shape had none, and any effects the others had (no duplicates), so the shadow, glow and so on apply once to the whole shape.
 - Shading and pattern layers of absorbed shapes move onto the merged shape. The Brush now also merges into same-coloured shapes that have outlines or effects, and joins every touching shape at once.
+
+**Fixes in this round**:
+- **Brush**: strokes now match the preview (97–99% pixel overlap, against 2–94% before).
+  - Outlines are thinned to within a fraction of a screen pixel instead of being curve-fitted with a fixed tolerance in page units. paper.js treats its simplify tolerance as a *squared* distance, so the old values were far looser than intended.
+  - Plain strokes are kept exactly as drawn, using the nonzero rule.
+  - Self-crossing clean-up for merges and erasing is checked against the original stroke and discarded if it went wrong.
+- **Selecting**: clicking a shape always selects the shape, even when it has a pattern layer or shading on top. **Ctrl+click** reaches the pattern layer or shading under the cursor.
+- **Groups**:
+  - Recolouring a group updates live, without needing to move it first.
+  - **Union (Ctrl+Alt+U) on a selected group merges every shape inside it**. There's also a *Merge into one shape* button in the group's Properties.
+- **Knife**: cuts shapes inside groups too.
+- **Eyedropper**: picks the colour you actually see (effects, overlays, gradients, patterns and blending included). The mode bar can switch back to the object's own paint.
+- **Painting tools** (Brush, Pencil, Spray, Shade, Pattern Brush, Color Spot, Lasso Fill, Fill): changing the toolbar colour only changes the tool's colour, not the selected shape.
+- **Perspective guides**: click a vanishing point to select it, then press Delete, double-click it, or use its × chip in the mode bar.
 
 **Tool upgrades**:
 - **Select**:

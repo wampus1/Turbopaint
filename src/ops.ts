@@ -1,6 +1,6 @@
 import { store } from './store';
 import { Item, PathItem, Mat, Effect, IDENTITY, SubPath, GroupItem, newGroup, cloneItem, newPath, solid, NONE, Paint, newLayer, Layer, uid, newImage } from './model';
-import { mul, inv, translate, scaleM, rotateM, decompose, transformSub, itemSub, toPaper, fromPaper, paper, apv, Rect, shapeToSub, subBounds } from './geom';
+import { mul, inv, translate, scaleM, rotateM, decompose, transformSub, itemSub, toPaper, fromPaper, paper, apv, Rect, shapeToSub, subBounds, simplifyTo } from './geom';
 import { PaperOffset } from 'paperjs-offset';
 import { shade, parseColor, normHex, mix } from './color';
 import { newEffect } from './effects';
@@ -805,7 +805,7 @@ function morphSub(a: SubPath, b: SubPath, t: number, N: number): SubPath {
   const closed = a.closed && b.closed;
   const pts = pa.map((p, i) => ({ x: lerpN(p.x, pb[i].x, t), y: lerpN(p.y, pb[i].y, t), ix: 0, iy: 0, ox: 0, oy: 0, k: 'corner' as const }));
   const path = toPaper([{ closed, pts }]) as paper.Path;
-  path.simplify(0.15);
+  simplifyTo(path, 0.15);
   return fromPaper(path)[0] || { closed, pts };
 }
 function lerpEffects(a: Effect[], b: Effect[], t: number): Effect[] {
@@ -970,3 +970,39 @@ export function mergedStyle(items: PathItem[], prefer?: PathItem): PathItem {
   delete base.shape; delete base.wp; base.clip = false; base.m = [...IDENTITY] as Mat;
   return base;
 }
+
+// ---------- merge whole groups ----------
+/** Selected groups are dissolved (keeping how their contents look) so all their shapes can be combined. */
+function flattenSelectedGroups(): boolean {
+  let changed = false;
+  for (let guard = 0; guard < 32; guard++) {
+    let again = false; const out: string[] = [];
+    for (const id of store.selection) {
+      const f = store.find(id); if (!f) continue;
+      if (f.item.type !== 'group') { out.push(id); continue; }
+      const g = f.item as GroupItem;
+      g.children.forEach(c => { applyTransform(c, g.m, false); c.opacity *= g.opacity; if (g.fx.length && !c.fx.length) c.fx = g.fx.map(e => ({ ...e, id: uid('fx'), p: { ...e.p } })); });
+      f.parent.splice(f.index, 1, ...g.children);
+      out.push(...g.children.filter(c => !c.clip).map(c => c.id));
+      if (store.scope === g.id) store.scope = null;
+      again = changed = true;
+    }
+    store.selection = out;
+    if (!again) break;
+  }
+  return changed;
+}
+/**
+ * Union, also for groups: selecting a group (or several, or groups plus shapes) merges every shape inside
+ * into one, with one continuous outline and the combined effects and shading.
+ */
+export function mergeShapes() {
+  const hasGroup = store.selected().some(i => i.type === 'group');
+  if (hasGroup) {
+    const snapshotSel = store.selection.slice();
+    flattenSelectedGroups();
+    if (selectedPathsOrdered().length < 2) { store.revert(); store.selection = snapshotSel; store.emit('selection'); toast('Nothing to merge: the group needs at least two shapes'); return; }
+  }
+  booleanOp('unite');
+}
+export const canMerge = () => store.selection.length > 1 || store.selected().some(i => i.type === 'group');

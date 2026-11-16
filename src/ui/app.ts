@@ -10,6 +10,7 @@ import { paintButton, propsEl, layersEl, historyEl, renderProps, renderLayers, r
 import { modal } from './dialogs';
 import { pageToSVG } from '../render';
 import { whenIdle } from '../idle';
+import { vpSel, setVpSel, removeVanishingPoint } from '../tools/detail';
 import { EFFECTS } from '../effects';
 import { fontSelect } from './fonts';
 import * as ops from '../ops';
@@ -121,9 +122,13 @@ export function buildApp(root: HTMLElement) {
   };
 
   // fill / outline swatches (global paint + selection)
-  const fillBtn = paintButton(() => store.fill, (p, final) => { store.fill = p; if (store.selection.length) { store.selected().forEach(applyFill(p)); final ? store.commit('Fill') : store.liveSel(); } }, 'Fill');
-  const strokeBtn = paintButton(() => store.stroke, (p, final) => { store.stroke = p; if (store.selection.length) { store.selected().forEach(applyStroke(p)); final ? store.commit('Outline') : store.liveSel(); } }, 'Outline');
-  const swIn = numInput(store.strokeWidth, (v, final) => { store.strokeWidth = v; const s = store.selected(); if (s.length) { s.forEach(setSw(v)); final ? store.commit('Outline width') : store.liveSel(); } }, { min: 0, max: 400, step: 1, width: '3.2rem' });
+  // with a painting tool active, the toolbar colours are the tool's colours: the selected shape (kept
+  // selected for "inside shape" painting) isn't recoloured
+  const PAINT_TOOLS = new Set(['brush', 'pencil', 'spray', 'shade', 'patternBrush', 'colorSpot', 'lassoFill', 'fill']);
+  const editsSelection = () => store.selection.length > 0 && !PAINT_TOOLS.has(store.tool);
+  const fillBtn = paintButton(() => store.fill, (p, final) => { store.fill = p; if (editsSelection()) { store.selected().forEach(applyFill(p)); final ? store.commit('Fill') : store.liveSel(); } }, 'Fill');
+  const strokeBtn = paintButton(() => store.stroke, (p, final) => { store.stroke = p; if (editsSelection()) { store.selected().forEach(applyStroke(p)); final ? store.commit('Outline') : store.liveSel(); } }, 'Outline');
+  const swIn = numInput(store.strokeWidth, (v, final) => { store.strokeWidth = v; const s = editsSelection() ? store.selected() : []; if (s.length) { s.forEach(setSw(v)); final ? store.commit('Outline width') : store.liveSel(); } }, { min: 0, max: 400, step: 1, width: '3.2rem' });
   const modeBar = h('div', { class: 'modebar' });
   const row2 = h('div', { class: 'erow erow2' },
     h('div', { class: 'egroup' }, h('span', { class: 'elabel' }, 'Fill'), fillBtn),
@@ -132,7 +137,7 @@ export function buildApp(root: HTMLElement) {
     modeBar);
   const syncPaint = () => {
     const s = store.selected()[0] as any;
-    if (s && (s.type === 'path' || s.type === 'text')) { store.fill = JSON.parse(JSON.stringify(s.fill)); store.stroke = JSON.parse(JSON.stringify(s.stroke)); store.strokeWidth = s.sw; }
+    if (s && (s.type === 'path' || s.type === 'text') && !PAINT_TOOLS.has(store.tool)) { store.fill = JSON.parse(JSON.stringify(s.fill)); store.stroke = JSON.parse(JSON.stringify(s.stroke)); store.strokeWidth = s.sw; }
     (fillBtn as any).refresh(); (strokeBtn as any).refresh(); (swIn as any).set(store.strokeWidth);
   };
   store.on(w => { if (w === 'paint') { (fillBtn as any).refresh(); (strokeBtn as any).refresh(); (swIn as any).set(store.strokeWidth); } if (w === 'selection') syncPaint(); });
@@ -559,6 +564,7 @@ export function buildApp(root: HTMLElement) {
       case 'fill': kids = [h('div', { class: 'mgroup' }, segmented(o.fillMode, [{ v: 'fill', l: 'Fill' }, { v: 'stroke', l: 'Outline' }], v => set('fillMode', v))), h('div', { class: 'mgroup' }, checkbox(o.fillRegion, 'Fill overlap regions', v => set('fillRegion', v))),
         h('div', { class: 'mgroup', 'data-tip': 'Clicking inside an area enclosed by lines fills it, even if the lines have small gaps' }, lbl('Close gaps'), slider(o.fillGap, 0, 20, 1, v => set('fillGap', v), 'short'), h('span', { class: 'mlabel' }, 'px')),
         hintEl('Click between lines to fill the enclosed area · Alt+click: overlap region · Ctrl+click empty page: background')]; break;
+      case 'eyedropper': kids = [h('div', { class: 'mgroup' }, lbl('Sample'), segmented(o.eyedropVisible === false ? 'paint' : 'visible', [{ v: 'visible', l: 'What you see' }, { v: 'paint', l: 'Object paint' }], v => set('eyedropVisible', v === 'visible'))), hintEl('What you see includes effects, overlays, gradients and blending')]; break;
       case 'lassoFill': kids = [h('div', { class: 'mgroup' }, checkbox(o.lassoClip, 'Starting on a shape shades inside it', v => set('lassoClip', v))), hintEl('Uses the Fill colour · Alt+loop erases shading')]; break;
       case 'colorSpot': kids = [h('div', { class: 'mgroup' }, lbl('Softness'), slider(o.spotSoft, 0.1, 1.5, 0.05, v => set('spotSoft', v), 'short')),
         h('div', { class: 'mgroup' }, lbl('Blend'), select(o.spotBlend, ['normal', 'multiply', 'screen', 'overlay', 'soft-light', 'color'].map(v => ({ v, l: v[0].toUpperCase() + v.slice(1) })), v => set('spotBlend', v))),
@@ -567,8 +573,12 @@ export function buildApp(root: HTMLElement) {
         const pp = store.page.persp;
         kids = [h('div', { class: 'mgroup' }, checkbox(!!pp?.on, 'Show guides', v => { if (store.page.persp) { store.page.persp.on = v; store.commit(v ? 'Show perspective' : 'Hide perspective'); } })),
           h('div', { class: 'mgroup' }, checkbox(o.perspSnap, 'Lines snap to vanishing points', v => set('perspSnap', v))),
-          pp ? h('button', { class: 'mini-btn', onclick: () => { delete store.page.persp; store.commit('Clear perspective'); renderModeBar(); } }, 'Clear') : null,
-          hintEl(pp ? `${pp.vps.length} vanishing point(s)` : 'Click to place a vanishing point')];
+          // one chip per vanishing point: click selects it, × removes it
+          pp ? h('div', { class: 'mgroup vp-chips' }, ...pp.vps.map((_, i) => h('span', { class: 'vp-chip' + (i === vpSel ? ' on' : ''), style: { '--c': ['#ff4c4c', '#4c97ff', '#40bf4a'][i] } as any },
+            h('button', { class: 'vp-pick', 'data-tip': 'Select this point', onclick: () => { setVpSel(i); renderModeBar(); requestOverlay(); } }, `Point ${i + 1}`),
+            h('button', { class: 'vp-x', 'data-tip': 'Remove this point', html: I.close, onclick: () => { removeVanishingPoint(i); renderModeBar(); } })))) : null,
+          pp ? h('button', { class: 'mini-btn', onclick: () => { delete store.page.persp; store.commit('Clear perspective'); renderModeBar(); } }, 'Clear all') : null,
+          hintEl(pp ? 'Select a point and press Delete, or double-click it, to remove it' : 'Click to place a vanishing point')];
         break;
       }
       case 'gradient': kids = [h('div', { class: 'mgroup' }, segmented(o.gradientType, [{ v: 'linear', l: 'Linear' }, { v: 'radial', l: 'Radial' }], v => set('gradientType', v))), hintEl('Edit stops in the Fill colour picker')]; break;

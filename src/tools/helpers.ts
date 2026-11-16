@@ -2,7 +2,7 @@ import { store } from '../store';
 import { Item, cloneItem } from '../model';
 import { Pt, Rect, mul, inv, matStr, ptsBounds, rectCorners } from '../geom';
 import type { Mat } from '../model';
-import { cursorUpdate } from '../canvas';
+import { cursorUpdate, setFullFilterRegions } from '../canvas';
 import { settleAfter, cancelSettle } from '../idle';
 import { clipRun, withClipRuns, transformSelection } from '../ops';
 import { splitForDrag, Split } from '../split';
@@ -71,6 +71,8 @@ export class TransformPreview {
   private start() {
     this.started = true;
     const all = withClipRuns(this.ids);
+    // moving objects can bring effect areas into view that were clipped off: give them their full region
+    setFullFilterRegions(all);
     // dragged objects get their own layer: the rest of the drawing isn't repainted during the drag
     this.split = splitForDrag(all);
     for (const id of all) {
@@ -87,6 +89,14 @@ export class TransformPreview {
     if (!this.started) this.start();
     this.W = W;
     const pure = Math.abs(W[0] - 1) + Math.abs(W[1]) + Math.abs(W[2]) + Math.abs(W[3] - 1) < 1e-9;
+    if (this.split && !store.optimized && pure) {
+      // unoptimized: a plain move shifts the dragged layer by whole device pixels (no resampling, no blur);
+      // the exact position is drawn on release
+      const z = store.view.zoom, dpr = window.devicePixelRatio || 1;
+      const tx = Math.round(W[4] * z * dpr) / dpr, ty = Math.round(W[5] * z * dpr) / dpr;
+      this.split.live.style.transform = `translate(${tx}px, ${ty}px)`;
+      return;
+    }
     if (this.split && store.optimized) {
       // the GPU transforms the dragged layer relative to what it currently shows (nothing is repainted);
       // when scaling/rotating pauses, the objects are redrawn sharp at their real transform
@@ -119,7 +129,7 @@ export class TransformPreview {
   /** Bounds of a world rect after the current preview transform. */
   box(r: Rect): Rect { return ptsBounds(rectCorners(r, this.W)); }
   private restoreMasks() { this.masks.forEach(m => MASK_A.forEach((a, i) => m.el.setAttribute(a, m.orig[i]))); }
-  private unsplit() { this.split?.restore(); this.split = null; }
+  private unsplit() { this.split?.restore(); this.split = null; if (this.started) setFullFilterRegions(null); }
   reset() { cancelSettle('drag-preview'); this.shown = [1, 0, 0, 1, 0, 0]; this.restoreMasks(); this.parts.forEach(p => p.els.forEach((el, i) => { const o = p.orig[i]; if (o === null) el.removeAttribute('transform'); else el.setAttribute('transform', o); })); this.unsplit(); this.W = [1, 0, 0, 1, 0, 0]; }
   moved() { const w = this.W; return Math.abs(w[0] - 1) + Math.abs(w[1]) + Math.abs(w[2]) + Math.abs(w[3] - 1) > 1e-6 || Math.abs(w[4]) + Math.abs(w[5]) > 1e-6; }
   /** Applies the previewed transform to the document. */

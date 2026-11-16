@@ -93,9 +93,11 @@ export function buildFilter(id: string, fx: Effect[], origin = { x: 0, y: 0 }, b
         s += `<feGaussianBlur in="${cur}" stdDeviation="${(Math.abs(Math.cos(a)) * am).toFixed(2)} ${(Math.abs(Math.sin(a)) * am).toFixed(2)}" result="${r}"/>`; break;
       }
       case 'dropShadow':
-        s += flood(p.color as string, n(p.opacity), t('f')) + `<feComposite in="${t('f')}" in2="${cur}" operator="in" result="${t('c')}"/>`
-          + `<feGaussianBlur in="${t('c')}" stdDeviation="${n(p.blur)}" result="${t('b')}"/><feOffset in="${t('b')}" dx="${n(p.x)}" dy="${n(p.y)}" result="${t('o')}"/>`
-          + `<feMerge result="${r}"><feMergeNode in="${t('o')}"/><feMergeNode in="${cur}"/></feMerge>`; break;
+        // the browser's native drop shadow: by definition the same as flood → composite → blur → offset → merge,
+        // but done in one optimised step
+        { const c = parseColor(p.color as string);
+          s += `<feDropShadow in="${cur}" dx="${n(p.x)}" dy="${n(p.y)}" stdDeviation="${n(p.blur)}" flood-color="rgb(${c.r | 0},${c.g | 0},${c.b | 0})" flood-opacity="${(n(p.opacity) * c.a).toFixed(3)}" result="${r}"/>`; }
+        break;
       case 'longShadow': {
         const a = (n(p.angle) * Math.PI) / 180, L = n(p.length), steps = Math.min(48, Math.max(4, Math.round(L / 2)));
         s += flood(p.color as string, 1, t('f')) + `<feComposite in="${t('f')}" in2="${cur}" operator="in" result="${t('c')}"/>`;
@@ -224,7 +226,9 @@ export function buildFilter(id: string, fx: Effect[], origin = { x: 0, y: 0 }, b
   if (box && isFinite(box.x) && isFinite(box.w)) {
     const m = fxMargin(act);
     const r = (v: number) => +v.toFixed(2);
-    return `<filter id="${id}" filterUnits="userSpaceOnUse" x="${r(box.x - m)}" y="${r(box.y - m)}" width="${r(box.w + 2 * m)}" height="${r(box.h + 2 * m)}" color-interpolation-filters="sRGB">${s}</filter>`;
+    // data-r: the full region, data-m: how far the effects reach (the canvas clips the region to the view)
+    const R = [r(box.x - m), r(box.y - m), r(box.w + 2 * m), r(box.h + 2 * m)];
+    return `<filter id="${id}" filterUnits="userSpaceOnUse" x="${R[0]}" y="${R[1]}" width="${R[2]}" height="${R[3]}" data-r="${R.join(' ')}" data-m="${r(m)}" color-interpolation-filters="sRGB">${s}</filter>`;
   }
   return `<filter id="${id}" x="-100%" y="-100%" width="300%" height="300%" color-interpolation-filters="sRGB">${s}</filter>`;
 }

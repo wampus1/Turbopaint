@@ -4,7 +4,7 @@ import { modal } from './dialogs';
 import { store } from '../store';
 import { Item, Paint, ImageItem, IDENTITY, Mat } from '../model';
 import { parseColor, rgbToHsv, hsvHex, normHex } from '../color';
-import { paper, toPaper, fromPaper, itemSub, inv, mul } from '../geom';
+import { paper, toPaper, fromPaper, itemSub, inv, mul, simplifyTo } from '../geom';
 import { toast } from '../ops';
 import { paintButton } from './panels';
 import { traceImage, traceDefaults, TraceOpts } from '../trace';
@@ -95,7 +95,7 @@ function warpPaths(style: WarpStyle, bend: number, vertical: boolean) {
     const W = mul(parentW, it.m);
     const g = toPaper(itemSub(it), W, it.rule);
     const list: paper.Path[] = g instanceof paper.CompoundPath ? (g.children as paper.Path[]) : [g as paper.Path];
-    list.forEach(p => { p.flatten(0.6); p.segments.forEach(sg => { const [x, y] = f(sg.point.x, sg.point.y); sg.point = new paper.Point(x, y); }); p.simplify(0.25); });
+    list.forEach(p => { p.flatten(0.6); p.segments.forEach(sg => { const [x, y] = f(sg.point.x, sg.point.y); sg.point = new paper.Point(x, y); }); simplifyTo(p, 0.25); });
     g.transform(new paper.Matrix(inv(W) as any));
     it.sub = fromPaper(g); delete it.shape;
     // keep the local frame: geometry was mapped back through the inverse of its own world matrix

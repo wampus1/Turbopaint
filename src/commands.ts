@@ -92,7 +92,7 @@ add('align.distV', 'Distribute vertically', 'Align', ['alt+shift+v'], () => ops.
 add('align.center', 'Centre on page', 'Align', ['alt+c'], () => { ops.align('hcenter', true); ops.align('vcenter', true); }, has);
 
 // ---------- path ----------
-add('path.unite', 'Union', 'Path', ['mod+alt+u'], () => ops.booleanOp('unite'), two);
+add('path.unite', 'Union (merge shapes or a whole group)', 'Path', ['mod+alt+u'], () => ops.mergeShapes(), ops.canMerge);
 add('path.subtract', 'Subtract front', 'Path', ['mod+alt+s'], () => ops.booleanOp('subtract'), two);
 add('path.intersect', 'Intersect', 'Path', ['mod+alt+i'], () => ops.booleanOp('intersect'), two);
 add('path.exclude', 'Exclude overlap', 'Path', ['mod+alt+x'], () => ops.booleanOp('exclude'), two);

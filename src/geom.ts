@@ -228,3 +228,9 @@ export function itemLocalBoundsNoDom(it: Item): Rect | null {
   if (it.type === 'image') return { x: 0, y: 0, w: it.w, h: it.h };
   return null;
 }
+
+/**
+ * Simplifies a path so it stays within `dist` (in its own units) of the original. paper.js compares its
+ * tolerance against the *squared* distance, so the value has to be squared first.
+ */
+export function simplifyTo(p: paper.Path, dist: number) { p.simplify(dist * dist); }

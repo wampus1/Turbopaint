@@ -1,6 +1,6 @@
 // Variable-width strokes (like Illustrator's Width tool / Inkscape's Power Stroke).
 import { SubPath } from './model';
-import { paper, toPaper } from './geom';
+import { paper, toPaper, simplifyTo } from './geom';
 
 export interface WidthPt { t: number; w: number }
 
@@ -49,7 +49,7 @@ export function widthOutlineD(sub: SubPath[], sw: number, wp: WidthPt[], cap: st
     }
     const ring = (ps: paper.Point[], closed: boolean) => {
       const p = new paper.Path({ segments: ps, closed, insert: false } as any);
-      p.simplify(0.15);
+      simplifyTo(p, 0.15);
       return p.pathData;
     };
     if (s.closed) { d += ring(left, true) + ring(right, true); continue; }

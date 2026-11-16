@@ -3,7 +3,8 @@ import { store } from '../store';
 import { I } from '../ui/icons';
 import { hitTest, lastPointer, requestOverlay, zoomAt, zoomToRect } from '../canvas';
 import { label, fmt, sp, setCursor, rectScreen, backToSelect } from './helpers';
-import { blendShapes, blendPreview, basePaintColor, clipBaseId } from '../ops';
+import { blendShapes, blendPreview, basePaintColor, clipBaseId, svgToCanvas } from '../ops';
+import { pageToSVG } from '../render';
 import { fillLineArt, perspectiveSnap } from './detail';
 import { Pt, P, snapAngle, ptsBounds, inv, ap, mul } from '../geom';
 import { newPath, PathItem, ShapeMeta, PNode, SubPath, NONE, Paint, solid, Item, uid } from '../model';
@@ -519,9 +520,23 @@ export function pickColorOnce(cb: (c: string) => void) {
   eyedropperCallback = c => { cb(c); eyedropperCallback = null; store.setTool(prev); };
   store.setTool('eyedropper');
 }
+/**
+ * The colour actually shown at a point (effects, overlays, gradients, patterns, opacity and blending all
+ * included), sampled from a full-quality render of a few pixels around it. null where nothing is drawn.
+ */
+export async function sampleVisible(pt: Pt): Promise<string | null> {
+  const z = store.view.zoom, n = 9, r = n / 2 / z;
+  const box = { x: pt.x - r, y: pt.y - r, w: 2 * r, h: 2 * r };
+  const svg = pageToSVG(store.doc, store.page, { bg: true, box, outScale: z });
+  const c = await svgToCanvas(svg, n, n, null);
+  const d = c.getContext('2d')!.getImageData(Math.floor(n / 2), Math.floor(n / 2), 1, 1).data;
+  if (d[3] === 0) return null;
+  // canvas pixels are premultiplied-free RGBA here; keep the alpha (e.g. a 50% shape over a transparent page)
+  return toHex({ r: d[0], g: d[1], b: d[2], a: d[3] / 255 });
+}
 registerTool({
   id: 'eyedropper', label: 'Eyedropper', key: 'i', icon: I.eyedropper, cursor: 'crosshair',
-  hint: 'Click to pick the fill colour of a shape · Shift+click picks its outline · Alt+click applies to the selection · Ctrl+click copies its whole look (fill, outline, effects, opacity, blend) onto the selection',
+  hint: 'Click to pick the colour you see (effects included; switch to the object\'s own paint in the mode bar) · Shift+click picks its outline · Alt+click applies to the selection · Ctrl+click copies its whole look (fill, outline, effects, opacity, blend) onto the selection',
   down(e) {
     const id = hitTest(e.sx, e.sy, { deep: true, includeLocked: true });
     let c: string | null = null;
@@ -546,6 +561,17 @@ registerTool({
           store.fill = clone(it.fill); store.stroke = clone(it.stroke); store.strokeWidth = it.sw; store.emit('paint');
           (window as any).tpToast?.('Picked fill, outline and width. Select objects first to copy effects too');
         }
+        return;
+      }
+      if (!e.shift && store.opts.eyedropVisible !== false) {
+        // pick exactly what you see (effects and all)
+        void sampleVisible({ x: e.x, y: e.y }).then(vis => {
+          const col = vis || (it.type === 'path' || it.type === 'text' ? (it.fill.t === 'none' ? null : basePaintColor(it.fill)) : null);
+          if (!col) return;
+          if (eyedropperCallback) { eyedropperCallback(col, e); return; }
+          if (e.alt) { store.selected().forEach(t => applyPaint(t, 'fill', solid(col))); store.commit('Apply colour'); return; }
+          store.fill = solid(col); store.emit('paint');
+        });
         return;
       }
       if (it.type === 'path' || it.type === 'text') {

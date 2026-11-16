@@ -192,6 +192,9 @@ function layerLikeSection(sel: Item[]) {
     sel[0].type === 'group' ? h('div', { class: 'row' },
       paintButton(() => ({ t: 'solid', c: '#9966ffff' }), (p, fin) => { if (fin) { const visit = (i: Item) => { if (i.type === 'group') i.children.forEach(visit); else if (i.type !== 'image' && i.type !== 'symbol') { if (i.fill.t !== 'none') i.fill = p; } }; sel.forEach(visit); commit('Recolor group'); } }, 'Recolour all fills'),
       h('span', { class: 'hint' }, 'Recolour every fill in the group')) : null,
+    sel[0].type === 'group' ? h('div', { class: 'row' },
+      h('button', { class: 'mini-btn', 'data-tip': 'Union every shape in the group into one shape (Ctrl+Alt+U)', onclick: () => ops.mergeShapes() }, 'Merge into one shape'),
+      h('span', { class: 'hint' }, 'One outline, combined effects')) : null,
     sel.length === 1 && sel[0].type === 'group' && sel[0].morph ? h('div', { class: 'row' },
       numInput(sel[0].morph.steps, (v, fin) => { if (fin) ops.reblend(sel[0].id, v); }, { label: 'Blend steps', min: 1, max: 100 })) : null,
   ]);

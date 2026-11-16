@@ -19,6 +19,7 @@ export interface ToolOpts {
   fillMode: 'fill' | 'stroke'; fillRegion: boolean;
   /** line-art fill: close gaps up to this many screen pixels */ fillGap: number;
   lassoClip: boolean; spotSoft: number; spotBlend: string; perspSnap: boolean;
+  /** eyedropper picks the rendered colour (effects included) instead of the object's paint */ eyedropVisible: boolean;
   gradientType: 'linear' | 'radial';
   textSize: number; textFont: string;
   penSmooth: boolean;
@@ -56,7 +57,7 @@ export const DEFAULT_OPTS: ToolOpts = {
   spraySize: 40, sprayDensity: 6, sprayDot: 3, sprayVar: 0.6, sprayClip: true, sprayShade: true,
   rectRadius: 0, polySides: 6, starPoints: 5, starInner: 0.5,
   lineArrowEnd: false, lineArrowStart: false, lineConnect: true,
-  fillMode: 'fill', fillRegion: false, fillGap: 3, lassoClip: true, spotSoft: 0.6, spotBlend: 'normal', perspSnap: true, gradientType: 'linear',
+  fillMode: 'fill', fillRegion: false, fillGap: 3, lassoClip: true, spotSoft: 0.6, spotBlend: 'normal', perspSnap: true, eyedropVisible: true, gradientType: 'linear',
   textSize: 36, textFont: 'Sans Serif', penSmooth: true, scaleStrokes: false,
 };
 
@@ -240,6 +241,8 @@ class Store {
   liveUnhinted = false;
   /** Optimizations that change what you see (GPU-scaled previews, simplified/deferred previews) are on. */
   get optimized() { return this.prefs.perfMode === 'optimized'; }
+  /** effect regions clipped to the view (identical pixels; can be turned off for debugging) */
+  optimizedFilters = true;
   /** During a live update: the only objects that changed (lets the canvas skip checking the rest), or null = anything. */
   liveHint: string[] | null = null;
   /** Live update where only the selected objects changed. */

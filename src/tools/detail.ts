@@ -5,7 +5,7 @@ import { store } from '../store';
 import { I } from '../ui/icons';
 import { hitTest, requestOverlay, lastPointer, overlayExtras } from '../canvas';
 import { sp, setCursor, label, backToSelect } from './helpers';
-import { paper, toPaper, fromPaper, itemSub, inv, Pt, lassoD, transformSub, subToD } from '../geom';
+import { paper, toPaper, fromPaper, itemSub, inv, Pt, lassoD, transformSub, subToD, simplifyTo } from '../geom';
 import { PathItem, Item, newPath, NONE, Paint, Mat, IDENTITY } from '../model';
 import { addShadePiece, clipBaseId, clipRun, toast } from '../ops';
 import { newEffect } from '../effects';
@@ -54,7 +54,7 @@ registerTool({
     const pts = lasso; lasso = [];
     if (pts.length < 3) { if (!lassoBase) backToSelect(); return; }
     const path = new paper.Path({ segments: pts.map(p => [p.x, p.y]), closed: true, insert: false } as any);
-    path.simplify(0.35 / store.view.zoom);
+    simplifyTo(path, 0.35 / store.view.zoom);
     let g: paper.PathItem = path;
     // a self-crossing loop still fills everything it encloses
     try { g = path.unite(path.clone({ insert: false } as any) as paper.Path); } catch { /* keep as is */ }
@@ -141,29 +141,53 @@ registerTool({
 // ======================= Perspective guides =======================
 const persp = () => store.page.persp;
 let vpDrag: number | null = null;
+/** The selected vanishing point (highlighted; Delete/Backspace removes it). */
+export let vpSel = -1;
 function vpAt(sx: number, sy: number): number {
   const p = persp(); if (!p) return -1;
-  return p.vps.findIndex(v => { const s = sp(v); return Math.hypot(s.x - sx, s.y - sy) < 9; });
+  return p.vps.findIndex(v => { const s = sp(v); return Math.hypot(s.x - sx, s.y - sy) < 13; });
+}
+export function setVpSel(i: number) { vpSel = i; }
+/** Removes a vanishing point (and the guides when it was the last one). */
+export function removeVanishingPoint(i: number) {
+  const pg = store.page; if (!pg.persp || !pg.persp.vps[i]) return;
+  pg.persp.vps.splice(i, 1);
+  if (!pg.persp.vps.length) delete pg.persp;
+  vpSel = -1;
+  store.commit('Remove vanishing point'); store.emit('opts'); requestOverlay();
 }
 registerTool({
   id: 'perspective', label: 'Perspective Guides', key: '', icon: I.perspective, cursor: 'crosshair',
-  hint: 'Click to place up to 3 vanishing points · Drag a point to move it · Alt+click a point removes it · Lines snap toward the vanishing points (toggle in the mode bar)',
+  hint: 'Click empty space to add a vanishing point (up to 3) · Click a point to select it, drag to move it · Delete, double-click or Alt+click removes it · Lines snap toward the points',
+  activate() { vpSel = -1; },
   down(e) {
     const pg = store.page;
     const i = vpAt(e.sx, e.sy);
     if (i >= 0) {
-      if (e.alt) { pg.persp!.vps.splice(i, 1); if (!pg.persp!.vps.length) delete pg.persp; store.commit('Remove vanishing point'); store.emit('opts'); return; }
-      vpDrag = i; return;
+      if (e.alt) { removeVanishingPoint(i); return; }
+      vpSel = i; vpDrag = i; store.emit('opts'); requestOverlay(); return;
     }
     if (!pg.persp) pg.persp = { vps: [], on: true };
-    if (pg.persp.vps.length >= 3) { toast('Up to 3 vanishing points. Drag one to move it, Alt+click to remove'); return; }
+    if (pg.persp.vps.length >= 3) { toast('Up to 3 vanishing points. Select one and press Delete to remove it'); return; }
     pg.persp.vps.push({ x: e.x, y: e.y }); pg.persp.on = true;
-    vpDrag = pg.persp.vps.length - 1;
+    vpDrag = vpSel = pg.persp.vps.length - 1;
     store.live();
   },
   move(e) { const p = persp(); if (vpDrag !== null && p) { p.vps[vpDrag] = { x: e.x, y: e.y }; requestOverlay(); } },
   up() { if (vpDrag !== null) { vpDrag = null; store.commit('Vanishing point'); store.emit('opts'); } },
+  dblclick(e) { const i = vpAt(e.sx, e.sy); if (i >= 0) removeVanishingPoint(i); },
+  keydown(e) {
+    if ((e.key === 'Delete' || e.key === 'Backspace') && vpSel >= 0 && persp()?.vps[vpSel]) { removeVanishingPoint(vpSel); return true; }
+    if (e.key === 'Escape' && vpSel >= 0) { vpSel = -1; requestOverlay(); store.emit('opts'); return true; }
+    return false;
+  },
   hover(e) { setCursor(this as any, vpAt(e.sx, e.sy) >= 0 ? (e.alt ? 'not-allowed' : 'move') : 'crosshair'); },
+  overlay() {
+    // selection ring around the chosen point
+    const p = persp(); if (!p || vpSel < 0 || !p.vps[vpSel]) return '';
+    const q = sp(p.vps[vpSel]);
+    return `<circle cx="${q.x}" cy="${q.y}" r="11" class="ov-vpsel"/>`;
+  },
 } as Tool);
 /** Perspective rays drawn over the canvas (for every tool) while guides are on. */
 overlayExtras.push(() => {

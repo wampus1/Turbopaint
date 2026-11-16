@@ -3,8 +3,8 @@ import { store } from '../store';
 import { I } from '../ui/icons';
 import { hitTest, requestOverlay, lastPointer } from '../canvas';
 import { TransformPreview, rectScreen, setCursor, label, fmt, duplicateInPlace, sp } from './helpers';
-import { Rect, Pt, translate, scaleM, rotateM, ptsBounds, rectsIntersect, rectCorners, mul, inv, inPoly, lassoD } from '../geom';
-import { clipBaseId } from '../ops';
+import { Rect, Pt, translate, scaleM, rotateM, ptsBounds, rectsIntersect, rectCorners, mul, inv, inPoly, lassoD, paper, toPaper, itemSub } from '../geom';
+import { clipBaseId, clipRun } from '../ops';
 import type { Mat, PathItem } from '../model';
 import { snapRect, snapPoint, guidesSvg, clearGuides } from '../snap';
 import { editText } from './text';
@@ -61,12 +61,27 @@ function hitHandle(e: PEvt): { k: 'scale'; h: string } | { k: 'rotate' } | null 
  * Clipped items (shading, pattern layers) sit on top of their shape. A first click selects the shape itself;
  * clicking again on the already-selected shape drills into the clipped item under the cursor.
  */
-function pickTarget(id: string | null): string | null {
+function pickTarget(id: string | null, deep = false): string | null {
   if (!id) return id;
   const base = clipBaseId(id);
   if (!base || base === id) return id;
-  return store.selection.includes(base) || store.selection.includes(id) ? id : base;
+  // a plain click always picks the shape; Ctrl+click reaches its pattern layer / shading
+  return deep || store.selection.includes(id) ? id : base;
 }
+/** Ctrl+click: the topmost pattern layer / shading piece of this shape under the pointer (by geometry). */
+function clipLayerAt(id: string, e: PEvt): string | null {
+  const base = clipBaseId(id) || id;
+  const f = store.find(base); if (!f) return null;
+  const run = clipRun(f.parent, f.index);
+  const pt = new paper.Point(e.x, e.y);
+  for (let i = run.length - 1; i >= 0; i--) {
+    const c = run[i];
+    if (c.type !== 'path' || !c.visible || c.locked) continue;
+    if (toPaper(itemSub(c), store.worldMatrix(c.id), c.rule).contains(pt)) return c.id;
+  }
+  return null;
+}
+
 // ---------- rotation pivot (drag the small crosshair; resets when the selection changes) ----------
 let pivot: Pt | null = null, pivotKey = '';
 function currentPivot(b: Rect): Pt {
@@ -123,7 +138,8 @@ export const selectTool: Tool = {
       else { const c = currentPivot(b0); mode = { k: 'rotate', start: e, live, b0, c, ang: 0 }; }
       return;
     }
-    const id = pickTarget(hitTest(e.sx, e.sy));
+    let id = pickTarget(hitTest(e.sx, e.sy), e.ctrl);
+    if (e.ctrl && id) id = clipLayerAt(id, e) || id;
     if (id) {
       if (e.shift) { store.toggle(id); if (!store.selection.includes(id)) { mode = null; return; } }
       else if (!store.selection.includes(id)) store.select([id]);

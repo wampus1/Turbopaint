@@ -4,7 +4,7 @@ import { store } from '../store';
 import { I } from '../ui/icons';
 import { hitTest, requestOverlay, lastPointer } from '../canvas';
 import { brushCursor, sp } from './helpers';
-import { paper, fromPaper, toPaper, itemSub, mul, inv, Pt, subBounds, rectsIntersect, transformSub, subToD } from '../geom';
+import { paper, fromPaper, toPaper, itemSub, mul, inv, Pt, subBounds, rectsIntersect, transformSub, subToD, simplifyTo } from '../geom';
 import type { Mat } from '../model';
 import { PathItem, Item, newPath, solid, NONE, uid, newGroup, SubPath, cloneItem } from '../model';
 import { shade, normHex } from '../color';
@@ -46,18 +46,74 @@ function outline(points: SP[], size: number, o: { taper?: number; pressure?: boo
   });
   return out.map(([x, y]) => ({ x, y }));
 }
-/** Smooth, compact path from a freehand outline polygon. */
-function polyToPaper(poly: Pt[]): paper.Path | null {
+/**
+ * Smooth, compact path from a freehand outline polygon. The simplification tolerance follows the zoom and
+ * the brush size (a fixed tolerance used to wreck small or zoomed-in strokes).
+ */
+function polyToPaper(poly: Pt[], size: number): paper.Path | null {
   if (poly.length < 3) return null;
-  const p = new paper.Path({ segments: poly.map(q => [q.x, q.y]), closed: true, insert: false } as any);
-  p.simplify(0.35);
-  return p;
+  // the preview is a polygon, so the stroke stays one: points are thinned (Ramer–Douglas–Peucker) to within
+  // a fraction of a screen pixel, which keeps it identical to what you saw (curve fitting drifted visibly)
+  const tol = Math.min(0.15 / store.view.zoom, size * 0.02);
+  const pts = rdp(poly, tol);
+  return new paper.Path({ segments: pts.map(q => [q.x, q.y]), closed: true, insert: false } as any);
+}
+/** Ramer–Douglas–Peucker polyline simplification (closed polygon), iterative. */
+function rdp(pts: Pt[], eps: number): Pt[] {
+  const n = pts.length; if (n < 4 || eps <= 0) return pts;
+  const keep = new Uint8Array(n); keep[0] = keep[n - 1] = 1;
+  // split the closed loop at the point farthest from the first so both halves are open polylines
+  let far = 0, fd = -1; for (let i = 1; i < n; i++) { const d = (pts[i].x - pts[0].x) ** 2 + (pts[i].y - pts[0].y) ** 2; if (d > fd) { fd = d; far = i; } }
+  keep[far] = 1;
+  const stack: [number, number][] = [[0, far], [far, n - 1]];
+  const e2 = eps * eps;
+  while (stack.length) {
+    const [a, b] = stack.pop()!;
+    if (b - a < 2) continue;
+    const ax = pts[a].x, ay = pts[a].y, dx = pts[b].x - ax, dy = pts[b].y - ay, L2 = dx * dx + dy * dy || 1e-12;
+    let mi = -1, md = e2;
+    for (let i = a + 1; i < b; i++) {
+      const t = Math.max(0, Math.min(1, ((pts[i].x - ax) * dx + (pts[i].y - ay) * dy) / L2));
+      const ex = ax + t * dx - pts[i].x, ey = ay + t * dy - pts[i].y, d = ex * ex + ey * ey;
+      if (d > md) { md = d; mi = i; }
+    }
+    if (mi >= 0) { keep[mi] = 1; stack.push([a, mi], [mi, b]); }
+  }
+  const out: Pt[] = []; for (let i = 0; i < n; i++) if (keep[i]) out.push(pts[i]);
+  return out;
+}
+/** The stroke exactly as previewed (may cross itself; it is drawn with the nonzero rule, like the preview). */
+function strokePath(points: SP[], size: number, o: Parameters<typeof outline>[2]): paper.Path | null {
+  return polyToPaper(outline(points, size, o), size);
+}
+/** Do two shapes cover the same area? (sampled; nonzero rule) */
+function sameCoverage(a: paper.PathItem, b: paper.PathItem, n = 220): boolean {
+  const bb = a.bounds; if (!bb.width || !bb.height) return false;
+  if (!b.bounds.expand(Math.max(bb.width, bb.height) * 0.02 + 0.5).contains(bb)) return false;
+  let bad = 0, inside = 0;
+  for (let i = 0; i < n; i++) {
+    // low-discrepancy sample grid over the bounds
+    const u = ((i * 0.618034) % 1), v = ((i * 0.7548777) % 1);
+    const pt = new paper.Point(bb.x + u * bb.width, bb.y + v * bb.height);
+    const ia = a.contains(pt), ib = b.contains(pt);
+    if (ia) inside++;
+    if (ia !== ib) bad++;
+  }
+  return inside === 0 ? bad === 0 : bad / Math.max(inside, 8) < 0.06;
+}
+/**
+ * Clean geometry for booleans (merge, erase, clip): self-crossings resolved. Paper's resolver occasionally
+ * produces garbage on scribbles, so the result is checked against the original and the original is kept
+ * if they disagree (booleans still accept it).
+ */
+function resolveStroke(g: paper.Path): paper.PathItem {
+  let r: paper.PathItem | null = null;
+  try { r = g.unite(g.clone({ insert: false } as any) as paper.PathItem); } catch { r = null; }
+  return r && sameCoverage(g, r) ? r : g;
 }
 function strokeGeom(points: SP[], size: number, o: Parameters<typeof outline>[2]): paper.PathItem | null {
-  const g = polyToPaper(outline(points, size, o));
-  if (!g) return null;
-  // resolve self-intersections so booleans behave
-  return g.unite(g.clone({ insert: false } as any) as paper.PathItem) || g;
+  const g = strokePath(points, size, o);
+  return g ? resolveStroke(g) : null;
 }
 function polyD(poly: Pt[]) {
   if (!poly.length) return '';
@@ -247,17 +303,23 @@ export const brushTool: Tool = {
     lastEnd = { x: pts[pts.length - 1][0], y: pts[pts.length - 1][1] };
     if (isStampTip()) { commitStamps(mirrored(pts)); pts = []; return; }
     let g: paper.PathItem | null = null;
+    const raw: paper.Path[] = [];
     for (const m of mirrored(pts)) {
-      const sg = strokeGeom(nibPts(m), sz(o.brushSize), brushOpts());
-      if (sg) g = g ? g.unite(sg) : sg;
+      const sp_ = strokePath(nibPts(m), sz(o.brushSize), brushOpts());
+      // same winding for every stroke, so overlapping mirrored strokes add up instead of cancelling out
+      if (sp_) { if (sp_.area < 0) sp_.reverse(); raw.push(sp_); }
     }
     pts = [];
-    if (!g) return;
+    if (!raw.length) return;
+    // geometry that has to go through booleans is cleaned (and checked); a plain stroke is kept exactly
+    const clean = () => raw.map(resolveStroke).reduce<paper.PathItem | null>((acc, x) => (acc ? acc.unite(x) : x), null)!;
+    const exact = (): paper.PathItem => raw.length === 1 ? raw[0] : new paper.CompoundPath({ children: raw.map(r => r.clone({ insert: false } as any)), insert: false } as any);
+    g = exact();
     const fillPaint = store.fill.t === 'none' ? solid('#000000ff') : JSON.parse(JSON.stringify(store.fill));
     // "draw inside": clip the stroke to the selected shape
     if (o.brushInside) {
       const target = store.selectedPaths()[0];
-      if (target) { g = g.intersect(worldGeom(target)); if (area(g) < 0.5) return; }
+      if (target) { g = clean().intersect(worldGeom(target)); if (area(g) < 0.5) return; }
     }
     const cont = container();
     const P = store.scope ? store.worldMatrix(store.scope) : [1, 0, 0, 1, 0, 0] as Mat;
@@ -274,9 +336,12 @@ export const brushTool: Tool = {
         const b = subBounds(itemSub(it), store.worldMatrix(it.id)); if (!b || !rectsIntersect(b, gr)) continue;
         const wg = worldGeom(it);
         if (!wg.intersects(g) && !wg.contains(g.interiorPoint) && !g.contains(wg.interiorPoint)) continue;
+        // plain shapes merge seamlessly; shapes with an outline or effects only when the stroke starts on them
+        if ((it.stroke.t !== 'none' && it.sw > 0) || it.fx.length) { const s0 = raw[0].firstSegment.point; if (!wg.contains(s0)) continue; }
         hits.push({ it, wg });
       }
       if (hits.length) {
+        if (!o.brushInside) g = clean();
         const keep = hits[0].it; // the topmost one carries the result
         const style = mergedStyle(hits.map(h => h.it), keep);
         setFromWorld(keep, fuseGeoms([...hits.map(h => h.wg), g]));
@@ -298,6 +363,7 @@ export const brushTool: Tool = {
       }
     }
     const it = newPath(fromPaper(intoParent(g, P)), fillPaint, NONE, 0, 'Brush stroke');
+    it.rule = 'nonzero'; // overlapping parts of the stroke stay filled, exactly like the preview
     cont.push(it);
     store.selection = [];
     store.commit('Brush');
@@ -341,7 +407,7 @@ export const pencilTool: Tool = {
       const a = path.firstSegment.point, b = path.lastSegment.point;
       const close = m.length > 6 && a.getDistance(b) * store.view.zoom < 8;
       if (close) { path.removeSegment(path.segments.length - 1); path.closed = true; }
-      if (m.length > 2) path.simplify(tol);
+      if (m.length > 2) simplifyTo(path, tol);
       return path;
     });
     pts = [];
@@ -712,7 +778,7 @@ export const knifeTool: Tool = {
     const p0 = pts[0], pn = pts[pts.length - 1];
     if (pts.length > 8 && Math.hypot(pn[0] - p0[0], pn[1] - p0[1]) * store.view.zoom < 14) {
       const loop = new paper.Path({ segments: pts.map(p => [p[0], p[1]]), closed: true, insert: false } as any);
-      loop.simplify(0.5 / store.view.zoom);
+      simplifyTo(loop, 0.5 / store.view.zoom);
       pts = [];
       cookieCut(loop);
       return;
@@ -722,11 +788,13 @@ export const knifeTool: Tool = {
     pts = [];
     let blade: paper.PathItem;
     try { blade = PaperOffset.offsetStroke(line as any, 0.3 / Math.max(0.5, store.view.zoom), { cap: 'butt', insert: false } as any) as any; } catch { return; }
-    const cont = container();
     const lb = line.bounds; const lr = { x: lb.x, y: lb.y, w: lb.width, h: lb.height };
     let changed = false; const newIds: string[] = [];
+    // shapes inside groups are cut too (the pieces stay in their group)
+    const cutIn = (cont: Item[]) => {
     for (let i = cont.length - 1; i >= 0; i--) {
       const it = cont[i];
+      if (it.type === 'group' && it.visible && !it.locked) { cutIn(it.children); continue; }
       if (it.type !== 'path' || it.locked || !it.visible || it.clip) continue;
       const b = store.bounds(it.id); if (!b || !rectsIntersect(b, lr)) continue;
       const wg = worldGeom(it);
@@ -760,6 +828,8 @@ export const knifeTool: Tool = {
       cont.splice(i, 1 + run.length, ...out);
       changed = true;
     }
+    };
+    cutIn(container());
     if (changed) { store.selection = newIds; store.commit('Knife'); store.emit('selection'); }
   },
   overlay() {
@@ -770,11 +840,12 @@ export const knifeTool: Tool = {
 let knifeShift = false;
 /** Splits every shape under a closed loop into the part inside it and the part outside it. */
 function cookieCut(loop: paper.Path) {
-  const cont = container();
   const lb = loop.bounds; const lr = { x: lb.x, y: lb.y, w: lb.width, h: lb.height };
   const newIds: string[] = [];
+  const cutIn = (cont: Item[]) => {
   for (let i = cont.length - 1; i >= 0; i--) {
     const it = cont[i];
+    if (it.type === 'group' && it.visible && !it.locked) { cutIn(it.children); continue; }
     if (it.type !== 'path' || it.locked || !it.visible || it.clip) continue;
     if (!itemSub(it).some(sb => sb.closed)) continue;
     const b = store.bounds(it.id); if (!b || !rectsIntersect(b, lr)) continue;
@@ -792,6 +863,8 @@ function cookieCut(loop: paper.Path) {
     cont.splice(i, 1 + run.length, out, ...run.map(r => cloneItem(r)), cut, ...run.map(r => cloneItem(r)));
     newIds.push(cut.id);
   }
+  };
+  cutIn(container());
   if (newIds.length) { store.selection = newIds; store.commit('Cut out'); store.emit('selection'); }
 }
 
