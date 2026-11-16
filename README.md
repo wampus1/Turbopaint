@@ -140,8 +140,10 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
     4. Then a ring of tiles around the screen is prepared, so short pans find them ready.
 
     How it works:
-    - *Pacing*: the work per frame is steered by measured frame times to stay at 45–60 fps. The status bar shows "drawing N%" while tiles are coming in.
-    - *Tile size*: tiles are 64–256 px, chosen from how long tiles take to draw, so each piece stays well inside a frame.
+    - *Pacing*: smoothness comes first. A frame that misses its vsync is felt as a stutter even when the average frame rate is high, so the controller aims for no missed frames at all. Any frame over ~19 ms halves the drawing rate and pauses drawing for a couple of frames, and long frames the browser reports itself count too. The status bar shows "drawing N%" while tiles are coming in.
+    - *Real costs*: each tile is drawn on the CPU into a scratch canvas, and the browser is made to finish it inside the measured step. Canvases otherwise put drawing off until the frame is painted, which hid the real cost and landed it all in one frame. Only that tile-sized bitmap then goes to the display. With a GPU, the display canvases are GPU canvases, so nothing big is re-uploaded. A costly tile waits until enough per-frame credit has built up, and is then drawn on its own. One tile image decodes at a time.
+    - *Measured* (1,000 effect-heavy objects, CPU drawing): after a zoom or pan, the fill-in runs at 60 fps with 0 missed frames. The build before this change missed 3–7 frames and had 50–100 ms frames.
+    - *Tile size*: tiles are 64–256 px, chosen from how long full-detail tiles take to draw on this machine, keeping each one under about 4 ms.
     - *What each tile contains*: each tile is drawn from a small SVG holding only the objects that touch it, using the canvas's cached markup.
     - *Fewer layers*: tiles are regions of a few 512 px canvases, not hundreds of separate ones, so the browser has few layers to update.
     - *While zooming*: the previous zoom level stays on screen, scaled, until the new tiles cover it.

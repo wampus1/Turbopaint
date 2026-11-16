@@ -15,9 +15,15 @@ import { tileSVG, renderContextKey } from './render';
 import { perfOn, currentAction, revealBudget } from './perfmodel';
 import { unitsOf, measure, revealAll } from './reveal';
 import type { Item } from './model';
+import { gpu } from './gpu';
 import type { Rect } from './geom';
 
-const TARGET = 1000 / 45, SMOOTH = 18.5;
+/*
+ * Smoothness comes first: a frame that misses its vsync (over ~19 ms on a 60 Hz screen) is felt as a stutter
+ * even if the average frame rate is high, so the controller aims for no missed frames at all and backs off
+ * hard as soon as one happens. Drawing then takes longer, but the screen stays smooth.
+ */
+const TARGET = 19, SMOOTH = 17.6;
 /*
  * Tiles are regions of a few bigger canvases ("blocks", about 512 css px square): each canvas is a layer the
  * browser has to update and composite every frame, so hundreds of small canvases would cost more than they
@@ -146,8 +152,8 @@ function endBackdrop() {
 function newLevel() {
   // smaller tiles when full-detail tiles are slow (each piece stays well inside a frame), bigger when cheap
   const per = (T: number) => ewma[2] * (T * T) / (128 * 128);
-  if (per(tileT) > 8 && tileT > 64) tileT /= 2;
-  else if (per(tileT * 2) < 4 && tileT < 256) tileT *= 2;
+  if (per(tileT) > 4 && tileT > 64) tileT /= 2;
+  else if (per(tileT * 2) < 2 && tileT < 256) tileT *= 2;
   const v = store.view, { mx, my } = host!.margins(), d = dpr();
   const el = document.createElement('div');
   el.className = 'tile-level';
@@ -168,7 +174,9 @@ function makeTile(L: Level, i: number, j: number): Tile {
     const cv = document.createElement('canvas');
     cv.width = px * L.B; cv.height = px * L.B;
     Object.assign(cv.style, { left: bi * L.B * L.T + 'px', top: bj * L.B * L.T + 'px', width: L.B * L.T + 'px', height: L.B * L.T + 'px' });
-    const ctx = cv.getContext('2d', { willReadFrequently: true })!; // drawn on the CPU: its cost is measurable
+    // with a GPU, tiles are drawn straight into GPU canvases (a CPU canvas would be re-uploaded whole, several
+    // MB, every time a tile in it changes); without one, CPU canvases are what the browser composites anyway
+    const ctx = cv.getContext('2d', gpu.software ? { willReadFrequently: true } : { alpha: true })!;
     blk = { cv, ctx, n: 0 };
     L.blocks.set(bk, blk);
     L.el.appendChild(cv);
@@ -212,6 +220,23 @@ function drawBackground(L: Level, t: Tile) {
 /** Shows the background straight away, or leaves the tile see-through until it has content. */
 function show(t: Tile, on: boolean) { if (!on && t.shown) clearRegion(t); }
 
+/*
+ * Draws a tile image on the CPU into a scratch canvas and makes the browser finish it right here: canvases
+ * otherwise put drawing off until the frame is painted, which hides the real cost from the frame budget
+ * (and lands it all in one frame later). Only this tile-sized bitmap then goes to the display canvas.
+ */
+let scratch: HTMLCanvasElement | null = null, sctx: CanvasRenderingContext2D | null = null;
+function rasterize(img: HTMLImageElement, px: number): HTMLCanvasElement {
+  if (!scratch || scratch.width !== px) {
+    scratch = document.createElement('canvas'); scratch.width = scratch.height = px;
+    sctx = scratch.getContext('2d', { willReadFrequently: true })!;
+  }
+  sctx!.clearRect(0, 0, px, px);
+  sctx!.drawImage(img, 0, 0, px, px);
+  sctx!.getImageData(0, 0, 1, 1); // forces the drawing to happen now
+  return scratch;
+}
+
 // ---------- item bounds (to send each tile only what touches it) ----------
 let boundsVer = -1;
 const ibox = new Map<string, Rect>();
@@ -230,7 +255,16 @@ function itemBoxes() {
 
 // ---------- scheduling ----------
 let running = false, lastStep = 0, gain = 1, credit = 0, cool = 0;
-let inflight = 0;
+let inflight = 0, smoothRun = 0, startedThisFrame = 0, lastWork = 0, decodedSince = 0;
+/*
+ * Long frames anywhere (the browser reports them) also count: decoding a tile image happens outside our
+ * per-frame accounting, and this catches it.
+ */
+try {
+  new PerformanceObserver(list => {
+    for (const e of list.getEntries()) if (running && e.duration > 30 && (inflight > 0 || lastWork > 0.5)) { gain = Math.max(0.05, gain * 0.5); cool = Math.max(cool, 3); credit = 0; smoothRun = 0; }
+  }).observe({ type: 'long-animation-frame', buffered: false } as any);
+} catch { /* not supported: frame intervals alone steer the drawing */ }
 /** Re-evaluates which tiles the view needs and starts the drawing loop. */
 export function update() {
   if (!active || !host) return;
@@ -286,15 +320,22 @@ function step() {
   const dt = lastStep ? now - lastStep : 16.7;
   lastStep = now;
   if (dt < 500) {
-    if (dt > TARGET) { gain = Math.max(0.05, gain * 0.55); cool = dt > 45 ? 2 : 1; credit = 0; }
-    else if (dt < SMOOTH) gain = Math.min(4, gain * 1.12 + 0.02);
+    // a late frame only counts against us if we did something that could have caused it (drew tiles, or an
+    // image finished decoding); otherwise it's the rest of the app or the machine, and backing off won't help
+    const ours = lastWork > 0.5 || decodedSince > 0;
+    if (dt > TARGET && ours) { gain = Math.max(0.05, gain * 0.5); cool = dt > 40 ? 3 : 2; credit = 0; smoothRun = 0; }
+    else if (dt < SMOOTH) { smoothRun++; if (smoothRun > 4) gain = Math.min(3, gain * 1.08 + 0.01); }
   }
   if (cool > 0) { cool--; requestAnimationFrame(step); return; }
+  startedThisFrame = 0;
+  decodedSince = 0;
   const zooming = Math.abs(store.view.zoom - L.z) > 1e-9;
   if (zooming && currentAction() !== 'zoom') { update(); requestAnimationFrame(step); return; }
   // a gesture in progress gets a smaller share of the frame, but tiles keep filling in
-  const budget = Math.max(1.5, (currentAction() ? 3 : 8) * gain * (revealBudget() > 6 ? 1 : 0.8));
-  credit = Math.min(credit + budget, budget * 2.5);
+  // never more than part of a frame, however well things are going (the app needs the rest)
+  const budget = Math.min(currentAction() ? 4 : 10, Math.max(1.5, (currentAction() ? 3 : 8) * gain * (revealBudget() > 6 ? 1 : 0.8)));
+  // credit builds up over frames, so one costly tile waits a few frames and is then drawn alone
+  credit = Math.min(credit + budget, Math.max(budget * 2.5, ewma[2] * (L.T * L.T) / (128 * 128) * 1.05));
   const editing = now - lastDirty < 150;
   const tasks = zooming ? [] : nextTasks(L);
   let spent = 0;
@@ -304,11 +345,12 @@ function step() {
     // a decoded image waiting: draw it if this frame can afford it
     if (t.img && t.loading === 2) {
       const est = ewma[t.imgStage] * scale;
-      if (spent > 0 && spent + est > credit) break;
+      if (spent + est > credit) break;
       if (t.dirty && t.imgStage < 2) { t.img = null; t.loading = 0; continue; }
       const t0 = performance.now();
+      const bmp = rasterize(t.img, t.px);
       drawBackground(L, t);
-      t.blk.ctx.drawImage(t.img, t.ox, t.oy, t.px, t.px);
+      t.blk.ctx.drawImage(bmp, t.ox, t.oy);
       const ms = performance.now() - t0;
       ewma[t.imgStage] = ewma[t.imgStage] * 0.8 + (ms / scale) * 0.2;
       spent += ms;
@@ -317,7 +359,10 @@ function step() {
       continue;
     }
     if (t.loading) continue;
-    if (inflight >= 3) continue;
+    // decoding happens between frames: more of them in flight while frames stay smooth, one when they don't
+    const maxInflight = gain >= 1 ? Math.min(6, 1 + Math.floor(smoothRun / 6)) : 1;
+    if (inflight >= maxInflight || startedThisFrame >= (maxInflight > 2 ? 2 : 1)) continue;
+    startedThisFrame++;
     // start building the next image for this tile: plain first, unless full detail fits right away
     const fullFits = ewma[2] * scale <= Math.max(credit - spent, budget) * 0.8;
     const want: 1 | 2 = t.dirty || t.covered && backdrop || fullFits || (t.stage >= 1 && t.ver === ver) ? 2 : 1;
@@ -327,6 +372,7 @@ function step() {
     if (spent > credit) break;
   }
   credit = Math.max(0, credit - spent);
+  lastWork = spent;
   // the backdrop and older levels go once the screen is covered by current tiles
   const visT = [...L.tiles.values()].filter(t => t.vis);
   if (!zooming && visT.length && visT.every(t => t.shown && t.stage >= 1)) {
@@ -352,7 +398,7 @@ function load(L: Level, t: Tile, stage: 1 | 2) {
     inflight--; URL.revokeObjectURL(url);
     if (!active || cur() !== L || !L.tiles.has(t.i + ',' + t.j)) return;
     if (v0 !== ver && !t.dirty) { t.loading = 0; kick(); return; } // content changed meanwhile: start again
-    t.img = img; t.loading = 2; t.ver = v0;
+    t.img = img; t.loading = 2; t.ver = v0; decodedSince++;
     kick();
   }, () => { inflight--; URL.revokeObjectURL(url); t.loading = 0; t.stage = 2; t.ver = ver; if (!t.shown) drawBackground(L, t); });
 }
