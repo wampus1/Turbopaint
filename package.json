@@ -10,8 +10,8 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "electron:dev": "vite build && electron .",
-    "dist:win": "vite build && electron-builder --win --x64",
-    "dist:linux": "vite build && electron-builder --linux"
+    "dist:win": "vite build && electron-builder --win --x64 --publish never",
+    "dist:linux": "vite build && electron-builder --linux --publish never"
   },
   "devDependencies": {
     "electron": "^38.8.6",

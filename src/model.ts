@@ -75,7 +75,7 @@ export interface TextItem extends BaseItem {
   fill: Paint; stroke: Paint; sw: number;
 }
 export interface ImageItem extends BaseItem { type: 'image'; asset: string; w: number; h: number; pixelated?: boolean }
-export interface GroupItem extends BaseItem { type: 'group'; children: Item[] }
+export interface GroupItem extends BaseItem { type: 'group'; children: Item[]; morph?: { a: string; b: string; steps: number } }
 /** A live instance of a symbol page: shows that page's artwork, so editing the page updates every instance. */
 export interface SymbolItem extends BaseItem { type: 'symbol'; page: string }
 export type Item = PathItem | TextItem | ImageItem | GroupItem | SymbolItem;

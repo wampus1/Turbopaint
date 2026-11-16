@@ -1,5 +1,5 @@
 import { store } from './store';
-import { Item, PathItem, Mat, Effect, IDENTITY, GroupItem, newGroup, cloneItem, newPath, solid, NONE, Paint, newLayer, Layer, uid, newImage } from './model';
+import { Item, PathItem, Mat, Effect, IDENTITY, SubPath, GroupItem, newGroup, cloneItem, newPath, solid, NONE, Paint, newLayer, Layer, uid, newImage } from './model';
 import { mul, inv, translate, scaleM, rotateM, decompose, transformSub, itemSub, toPaper, fromPaper, paper, apv, Rect, shapeToSub, subBounds } from './geom';
 import { PaperOffset } from 'paperjs-offset';
 import { shade, parseColor, normHex, mix } from './color';
@@ -757,21 +757,90 @@ export function setToast(fn: (m: string) => void) { toastFn = fn; }
 export function toast(m: string) { toastFn(m); }
 
 // ---------- blend (morph between two shapes) ----------
-function samplePath(g: paper.PathItem, n: number): paper.Point[] {
-  // use the largest sub-path so compound shapes still blend sensibly
-  const paths: paper.Path[] = g instanceof paper.CompoundPath ? (g.children as paper.Path[]) : [g as paper.Path];
-  const p = paths.reduce((a, b) => (Math.abs(b.area) > Math.abs(a.area) ? b : a));
-  const len = p.length, out: paper.Point[] = [];
-  for (let i = 0; i < n; i++) out.push(p.getPointAt((i / n) * len) || p.firstSegment.point);
-  if (p.clockwise === false) out.reverse();
-  return out;
-}
 const lerpC = (a: string, b: string, t: number) => mix(a, b, t);
+const clearOf = (c: string) => normHex(c).slice(0, 7) + '00';
 function lerpPaint(a: Paint, b: Paint, t: number): Paint {
   if (a.t === 'solid' && b.t === 'solid') return solid(lerpC(a.c, b.c, t));
   if (a.t === 'none' && b.t === 'none') return NONE;
-  const ca = basePaintColor(a.t === 'none' ? b : a), cb = basePaintColor(b.t === 'none' ? a : b);
-  return solid(lerpC(ca, cb, t));
+  // fading in/out of "no paint" goes through transparency instead of jumping to a solid colour
+  if (a.t === 'none') { const cb = basePaintColor(b); return solid(lerpC(clearOf(cb), cb, t)); }
+  if (b.t === 'none') { const ca = basePaintColor(a); return solid(lerpC(ca, clearOf(ca), t)); }
+  return solid(lerpC(basePaintColor(a), basePaintColor(b), t));
+}
+const lerpN = (a: number, b: number, t: number) => a + (b - a) * t;
+const signedArea = (pts: { x: number; y: number }[]) => { let s = 0; for (let i = 0; i < pts.length; i++) { const p = pts[i], q = pts[(i + 1) % pts.length]; s += p.x * q.y - q.x * p.y; } return s / 2; };
+function reverseSub(sb: SubPath): SubPath { return { closed: sb.closed, pts: sb.pts.slice().reverse().map(n => ({ ...n, ix: n.ox, iy: n.oy, ox: n.ix, oy: n.iy })) }; }
+/** Rotates a closed sub-path's start node so it lines up best with `ref` (relative to their centres). */
+function alignStart(sb: SubPath, ref: SubPath): SubPath {
+  if (!sb.closed) {
+    const d0 = Math.hypot(sb.pts[0].x - ref.pts[0].x, sb.pts[0].y - ref.pts[0].y), d1 = Math.hypot(sb.pts[sb.pts.length - 1].x - ref.pts[0].x, sb.pts[sb.pts.length - 1].y - ref.pts[0].y);
+    return d1 < d0 ? reverseSub(sb) : sb;
+  }
+  if (Math.sign(signedArea(sb.pts)) !== Math.sign(signedArea(ref.pts))) sb = reverseSub(sb);
+  const c = (x: SubPath) => { const b = subBounds([x]) || { x: 0, y: 0, w: 0, h: 0 }; return { x: b.x + b.w / 2, y: b.y + b.h / 2 }; };
+  const ca = c(ref), cb = c(sb), n = sb.pts.length;
+  let best = 0, bestD = Infinity;
+  for (let r = 0; r < n; r++) {
+    let d = 0;
+    for (let i = 0; i < ref.pts.length; i++) { const q = sb.pts[(Math.round(i * n / ref.pts.length) + r) % n]; d += Math.hypot(ref.pts[i].x - ca.x - (q.x - cb.x), ref.pts[i].y - ca.y - (q.y - cb.y)); }
+    if (d < bestD) { bestD = d; best = r; }
+  }
+  return { closed: true, pts: sb.pts.map((_, i) => sb.pts[(i + best) % n]) };
+}
+/** Evenly spaced points along a sub-path (corner nodes are always included so sharp shapes stay sharp). */
+function resample(sb: SubPath, n: number): { x: number; y: number }[] {
+  const p = toPaper([sb]) as paper.Path;
+  const len = p.length || 1, out: { x: number; y: number }[] = [];
+  const cnt = sb.closed ? n : n - 1;
+  for (let i = 0; i <= cnt - (sb.closed ? 1 : 0); i++) { const q = p.getPointAt(Math.min(len, (i / cnt) * len)) || p.firstSegment.point; out.push({ x: q.x, y: q.y }); }
+  return out;
+}
+function morphSub(a: SubPath, b: SubPath, t: number, N: number): SubPath {
+  if (a.pts.length === b.pts.length && a.closed === b.closed) {
+    // same structure: interpolate points and handles directly (keeps corners and curves exact)
+    return { closed: a.closed, pts: a.pts.map((p, i) => { const q = b.pts[i]; return { x: lerpN(p.x, q.x, t), y: lerpN(p.y, q.y, t), ix: lerpN(p.ix, q.ix, t), iy: lerpN(p.iy, q.iy, t), ox: lerpN(p.ox, q.ox, t), oy: lerpN(p.oy, q.oy, t), k: p.k === q.k ? p.k : 'corner' }; }) };
+  }
+  const pa = resample(a, N), pb = resample(b, N);
+  const closed = a.closed && b.closed;
+  const pts = pa.map((p, i) => ({ x: lerpN(p.x, pb[i].x, t), y: lerpN(p.y, pb[i].y, t), ix: 0, iy: 0, ox: 0, oy: 0, k: 'corner' as const }));
+  const path = toPaper([{ closed, pts }]) as paper.Path;
+  path.simplify(0.15);
+  return fromPaper(path)[0] || { closed, pts };
+}
+function lerpEffects(a: Effect[], b: Effect[], t: number): Effect[] {
+  return a.map((f, i) => {
+    const g = b[i];
+    const out: Effect = { ...f, id: uid('fx'), p: { ...f.p } };
+    if (g && g.type === f.type) for (const k of Object.keys(f.p)) {
+      const u = f.p[k], v = g.p[k];
+      if (typeof u === 'number' && typeof v === 'number') out.p[k] = lerpN(u, v, t);
+      else if (typeof u === 'string' && typeof v === 'string' && /^#[0-9a-f]{3,8}$/i.test(u) && /^#[0-9a-f]{3,8}$/i.test(v)) out.p[k] = mix(u, v, t);
+    }
+    return out;
+  });
+}
+/** Matches up the sub-paths of two shapes (in the space given by `Pi`) for morphing. */
+function morphPairs(A: PathItem, B: PathItem, Pi: Mat): { pairs: [SubPath, SubPath][]; N: number } | null {
+  const sa = transformSub(itemSub(A), mul(Pi, store.worldMatrix(A.id))).filter(x => x.pts.length > 1);
+  let sbs = transformSub(itemSub(B), mul(Pi, store.worldMatrix(B.id))).filter(x => x.pts.length > 1);
+  if (!sa.length || !sbs.length) return null;
+  // pair sub-paths by size (biggest first); extra ones morph toward the other shape's last match
+  const big = (l: SubPath[]) => l.map(x => ({ x, a: Math.abs(signedArea(x.pts)) + ((b => b ? b.w * b.h * 0.001 : 0)(subBounds([x]))) })).sort((p, q) => q.a - p.a).map(o => o.x);
+  const la = big(sa); sbs = big(sbs);
+  const n = Math.max(la.length, sbs.length);
+  const pairs: [SubPath, SubPath][] = [];
+  for (let i = 0; i < n; i++) { const a = la[Math.min(i, la.length - 1)], b = sbs[Math.min(i, sbs.length - 1)]; pairs.push([a, alignStart(b, a)]); }
+  const N = Math.min(160, Math.max(48, ...pairs.map(([a, b]) => Math.max(a.pts.length, b.pts.length) * 8)));
+  return { pairs, N };
+}
+/** World-space outlines of the in-between steps, for previewing a blend before it is made. */
+export function blendPreview(aId: string, bId: string, steps: number): SubPath[][] {
+  const A = store.get(aId), B = store.get(bId);
+  if (!A || !B || A.type !== 'path' || B.type !== 'path') return [];
+  const mp = morphPairs(A, B, [...IDENTITY] as Mat); if (!mp) return [];
+  const out: SubPath[][] = [];
+  for (let s = 1; s <= steps; s++) out.push(mp.pairs.map(([a, b]) => morphSub(a, b, s / (steps + 1), Math.min(mp.N, 64))));
+  return out;
 }
 /** Creates `steps` intermediate shapes morphing from the lower selected shape to the upper one. */
 export function blendShapes(steps = 6, ids = store.selection) {
@@ -780,30 +849,26 @@ export function blendShapes(steps = 6, ids = store.selection) {
   const made: string[] = [];
   for (let k = 0; k < fs.length - 1; k++) {
     const A = fs[k], B = fs[k + 1];
-    const P = store.parentMatrix(A.item.id);
-    const ga = toPaper(itemSub(A.item), mul(inv(P), store.worldMatrix(A.item.id)), A.item.rule);
-    const gb = toPaper(itemSub(B.item), mul(inv(P), store.worldMatrix(B.item.id)), B.item.rule);
-    const N = 72;
-    const pa = samplePath(ga, N); let pb = samplePath(gb, N);
-    // rotate B's samples so corresponding points line up
-    const ca = ga.bounds.center, cb = gb.bounds.center;
-    let best = 0, bestD = Infinity;
-    for (let r = 0; r < N; r++) { let dsum = 0; for (let i = 0; i < N; i += 6) dsum += pa[i].subtract(ca).getDistance(pb[(i + r) % N].subtract(cb)); if (dsum < bestD) { bestD = dsum; best = r; } }
-    pb = pb.map((_, i) => pb[(i + best) % N]);
+    const Pi = inv(store.parentMatrix(A.item.id));
+    const mp = morphPairs(A.item, B.item, Pi); if (!mp) continue;
+    const { pairs, N } = mp;
     const g = newGroup([], 'Blend');
     for (let s = 1; s <= steps; s++) {
       const t = s / (steps + 1);
-      const pts = pa.map((p, i) => p.multiply(1 - t).add(pb[i].multiply(t)));
-      const path = new paper.Path({ segments: pts, closed: true, insert: false } as any);
-      path.smooth({ type: 'catmull-rom' } as any); path.simplify(0.4);
-      const it = newPath(fromPaper(path), lerpPaint(A.item.fill, B.item.fill, t), lerpPaint(A.item.stroke, B.item.stroke, t), A.item.sw + (B.item.sw - A.item.sw) * t, `Step ${s}`);
-      it.opacity = A.item.opacity + (B.item.opacity - A.item.opacity) * t;
-      it.join = 'round';
+      const it = cloneItem(A.item);
+      delete it.shape; delete it.wp; it.m = [...IDENTITY] as Mat; it.clip = false; it.name = `Step ${s}`;
+      it.sub = pairs.map(([a, b]) => morphSub(a, b, t, N));
+      it.fill = lerpPaint(A.item.fill, B.item.fill, t);
+      it.stroke = lerpPaint(A.item.stroke, B.item.stroke, t);
+      it.sw = lerpN(A.item.stroke.t === 'none' ? B.item.sw : A.item.sw, B.item.stroke.t === 'none' ? A.item.sw : B.item.sw, t);
+      it.opacity = lerpN(A.item.opacity, B.item.opacity, t);
+      it.fx = lerpEffects(A.item.fx.length >= B.item.fx.length ? A.item.fx : B.item.fx, A.item.fx.length >= B.item.fx.length ? B.item.fx : A.item.fx, A.item.fx.length >= B.item.fx.length ? t : 1 - t);
       g.children.push(it);
     }
+    g.morph = { a: A.item.id, b: B.item.id, steps };
     // place the blend between the two shapes (after A's shading)
-    const run = clipRun(A.parent, A.parent.indexOf(A.item));
-    A.parent.splice(A.parent.indexOf(run.length ? run[run.length - 1] : A.item) + 1, 0, g);
+    const ai = A.parent.indexOf(A.item);
+    A.parent.splice(ai + 1 + clipRun(A.parent, ai).length, 0, g);
     made.push(g.id);
   }
   store.commit('Blend shapes');
@@ -840,4 +905,17 @@ export function roundCorners(radius: number) {
     });
   }
   store.commit('Round corners');
+}
+
+/** Rebuilds a blend group with a new step count (when both source shapes still exist). */
+export function reblend(groupId: string, steps: number): string | null {
+  const f = store.find(groupId); const g = f?.item;
+  if (!f || !g || g.type !== 'group' || !g.morph) return null;
+  const { a, b } = g.morph;
+  if (!store.get(a) || !store.get(b)) { toast('The original shapes of this blend are gone'); return null; }
+  f.parent.splice(f.index, 1);
+  const made = blendShapes(Math.max(1, Math.round(steps)), [a, b]);
+  const id = made?.[0] || null;
+  if (id) { store.selection = [id]; store.emit('selection'); }
+  return id;
 }

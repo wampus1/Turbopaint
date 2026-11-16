@@ -3,11 +3,11 @@ import { store } from '../store';
 import { I } from '../ui/icons';
 import { hitTest, lastPointer, requestOverlay, zoomAt, zoomToRect } from '../canvas';
 import { label, fmt, sp, setCursor, rectScreen, backToSelect } from './helpers';
-import { blendShapes, basePaintColor, clipBaseId } from '../ops';
+import { blendShapes, blendPreview, basePaintColor, clipBaseId } from '../ops';
 import { Pt, P, snapAngle, ptsBounds, inv, ap, mul } from '../geom';
 import { newPath, PathItem, ShapeMeta, PNode, SubPath, NONE, Paint, solid, Item } from '../model';
 import { snapPoint, guidesSvg, clearGuides } from '../snap';
-import { toPaper, fromPaper, paper, itemSub } from '../geom';
+import { toPaper, fromPaper, paper, itemSub, subToD } from '../geom';
 import { normHex, toHex, parseColor } from '../color';
 
 const container = () => store.scopeContainer();
@@ -499,23 +499,47 @@ void lastPointer; void label;
 
 // ---------- blend ----------
 let blendFirst: string | null = null;
+let blendHover: string | null = null;
+let blendPrev: { key: string; d: string } | null = null;
+/** Clicking shading/pattern layers picks the shape they belong to. */
+function blendPick(sx: number, sy: number): string | null {
+  const id = hitTest(sx, sy); if (!id) return null;
+  const base = clipBaseId(id) || id;
+  const it = store.get(base);
+  return it && it.type === 'path' ? base : null;
+}
 registerTool({
   id: 'blend', label: 'Blend', key: 'w', icon: I.blend, cursor: 'crosshair',
-  hint: 'Click one shape, then another, to morph between them in steps (shape and colour) · Set the step count in the mode bar',
-  activate() { blendFirst = null; },
+  hint: 'Click a shape, then hover another to preview the morph and click it to blend · With two shapes selected, Ctrl+Alt+B blends them · Change the steps later in Properties',
+  activate() { blendFirst = null; blendHover = null; },
+  hover(e) {
+    const id = blendPick(e.sx, e.sy);
+    const h = id && blendFirst && id !== blendFirst ? id : null;
+    setCursor(this as any, id ? 'pointer' : 'crosshair');
+    if (h !== blendHover) { blendHover = h; requestOverlay(); }
+  },
   down(e) {
-    const id = hitTest(e.sx, e.sy);
-    const it = id ? store.get(id) : null;
-    if (!it || it.type !== 'path') { blendFirst = null; if (!backToSelect()) store.deselect(); requestOverlay(); return; }
-    if (!blendFirst || blendFirst === id) { blendFirst = id; store.select([id!]); return; }
-    const made = blendShapes(store.opts.blendSteps, [blendFirst, id!]);
-    blendFirst = null;
+    const id = blendPick(e.sx, e.sy);
+    if (!id) { blendFirst = null; blendHover = null; if (!backToSelect()) store.deselect(); requestOverlay(); return; }
+    if (!blendFirst || blendFirst === id || !store.get(blendFirst)) { blendFirst = id; store.select([id]); requestOverlay(); return; }
+    const made = blendShapes(store.opts.blendSteps, [blendFirst, id]);
+    blendFirst = null; blendHover = null;
     if (made?.length) store.select(made);
   },
   overlay() {
     if (!blendFirst) return '';
     const b = store.bounds(blendFirst); if (!b) return '';
     const r = rectScreen(b);
-    return `<rect x="${r.x - 3}" y="${r.y - 3}" width="${r.w + 6}" height="${r.h + 6}" class="ov-scope"/>` + label(r.x + r.w / 2, r.y + r.h + 8, 'now click the second shape');
+    let s = `<rect x="${r.x - 3}" y="${r.y - 3}" width="${r.w + 6}" height="${r.h + 6}" class="ov-scope"/>`;
+    if (blendHover) {
+      const key = blendFirst + '|' + blendHover + '|' + store.opts.blendSteps + '|' + store.historyLabels.undo.length;
+      if (blendPrev?.key !== key) {
+        const steps = blendPreview(blendFirst, blendHover, store.opts.blendSteps);
+        blendPrev = { key, d: steps.map(sub => subToD(sub)).join(' ') };
+      }
+      const v = store.view;
+      s += `<path d="${blendPrev.d}" transform="translate(${v.x} ${v.y}) scale(${v.zoom})" class="ov-path" vector-effect="non-scaling-stroke"/>`;
+    } else s += label(r.x + r.w / 2, r.y + r.h + 8, 'now click the second shape');
+    return s;
   },
 });

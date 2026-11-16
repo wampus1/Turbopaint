@@ -25,7 +25,18 @@ export function paintPicker(initial: Paint, onChange: (p: Paint, final: boolean)
     lastSolid = c;
     emit(final);
   };
-  const emit = (final: boolean) => { onChange(JSON.parse(JSON.stringify(paint)), final); refresh(); if (final) store.pushRecent(normHex(curColor())); };
+  // live (dragging) updates are coalesced to one per animation frame; the final one is sent right away
+  let liveQueued = 0;
+  const emit = (final: boolean) => {
+    if (final) {
+      if (liveQueued) { cancelAnimationFrame(liveQueued); liveQueued = 0; }
+      onChange(JSON.parse(JSON.stringify(paint)), true);
+      refresh(); store.pushRecent(normHex(curColor()));
+      return;
+    }
+    refresh(true);
+    if (!liveQueued) liveQueued = requestAnimationFrame(() => { liveQueued = 0; onChange(JSON.parse(JSON.stringify(paint)), false); });
+  };
 
   // ---- type selector ----
   const typeSeg = () => segmented(paint.t, [
@@ -106,13 +117,37 @@ export function paintPicker(initial: Paint, onChange: (p: Paint, final: boolean)
   };
   const sliders = [mkSlider('Color', 'h'), mkSlider('Saturation', 's'), mkSlider('Brightness', 'v'), mkSlider('Opacity', 'a')];
 
+  // ---- saturation / brightness square (optional, remembered) ----
+  const sqDot = h('div', { class: 'sv-dot' });
+  const sq = h('div', { class: 'sv-square' }, sqDot);
+  let showSq = false; try { showSq = localStorage.getItem('tp-picker-square') === '1'; } catch { /* storage unavailable */ }
+  sq.style.display = showSq ? '' : 'none';
+  sq.addEventListener('pointerdown', e => {
+    sq.setPointerCapture(e.pointerId);
+    const set = (ev: PointerEvent, final: boolean) => {
+      const r = sq.getBoundingClientRect();
+      hsv.s = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width));
+      hsv.v = 1 - Math.max(0, Math.min(1, (ev.clientY - r.top) / r.height));
+      setColor(hsvHex(hsv, alpha), final);
+    };
+    set(e, false);
+    const mv = (ev: PointerEvent) => set(ev, false);
+    const up = (ev: PointerEvent) => { set(ev, true); sq.removeEventListener('pointermove', mv); sq.removeEventListener('pointerup', up); };
+    sq.addEventListener('pointermove', mv); sq.addEventListener('pointerup', up);
+  });
+  const sqToggle = h('button', { class: 'mini-btn', 'data-tip': 'Show / hide the colour square', onclick: () => {
+    showSq = !showSq; sq.style.display = showSq ? '' : 'none'; sqToggle.classList.toggle('on', showSq);
+    try { localStorage.setItem('tp-picker-square', showSq ? '1' : '0'); } catch { /* ignore */ }
+  } }, '▦');
+  sqToggle.classList.toggle('on', showSq);
+
   // ---- hex + eyedropper ----
   const hex = h('input', { class: 'hex', spellcheck: 'false', maxlength: 9 }) as HTMLInputElement;
   hex.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') hex.blur(); });
   hex.addEventListener('change', () => { try { const c = parseColor(hex.value.startsWith('#') || /^rgb|^[a-z]/i.test(hex.value) ? hex.value : '#' + hex.value); setColor(toHex(c), true); } catch { refresh(); } });
   const eyedrop = h('button', { class: 'icon-btn', 'data-tip': 'Pick colour from a shape', html: I.eyedropper, onclick: () => pickColorOnce(c => setColor(normHex(c), true)) });
   const swapBtn = h('button', { class: 'icon-btn', 'data-tip': 'Swap fill & outline (X)', html: I.swap, onclick: () => (window as any).tpRun?.('color.swap') });
-  const hexRow = h('div', { class: 'picker-row' }, h('span', { class: 'preview-chip' }), hex, eyedrop, swapBtn);
+  const hexRow = h('div', { class: 'picker-row' }, h('span', { class: 'preview-chip' }), hex, eyedrop, swapBtn, sqToggle);
 
   // ---- shading ramp ----
   const rampRow = h('div', { class: 'ramp' });
@@ -171,20 +206,23 @@ export function paintPicker(initial: Paint, onChange: (p: Paint, final: boolean)
   root.append(
     o.title ? h('div', { class: 'picker-title' }, o.title) : '',
     typeRow, gradRow, patBody, solidBody);
-  solidBody.append(...sliders.map(s => s.row), hexRow,
+  solidBody.append(sq, ...sliders.map(s => s.row), hexRow,
     h('div', { class: 'picker-sub' }, 'Shading ramp', h('span', { class: 'hint' }, 'cool shadows → warm lights')), rampRow,
     h('div', { class: 'picker-sub' }, 'Harmony'), harmRow,
     h('div', { class: 'picker-sub' }, 'Swatches', h('button', { class: 'mini-btn', 'data-tip': 'Add current colour to swatches', onclick: () => { const c = normHex(curColor()); if (!store.doc.swatches.includes(c)) { store.doc.swatches.push(c); store.commit('Add swatch'); refresh(); } } }, '+')), swRow,
     h('div', { class: 'picker-sub' }, 'Recent'), recentRow);
 
-  function refresh() {
-    typeRow.innerHTML = ''; typeRow.appendChild(typeSeg());
+  /** `light` only updates the parts that change while dragging (sliders, square, hex, preview). */
+  function refresh(light = false) {
     const isGrad = paint.t === 'linear' || paint.t === 'radial';
-    gradRow.style.display = isGrad ? '' : 'none';
-    patBody.style.display = paint.t === 'pattern' ? '' : 'none';
-    solidBody.style.display = '';
-    if (paint.t === 'pattern') { drawLib(); drawCtl(); }
-    solidBody.style.opacity = paint.t === 'none' ? '0.45' : '';
+    if (!light) {
+      typeRow.innerHTML = ''; typeRow.appendChild(typeSeg());
+      gradRow.style.display = isGrad ? '' : 'none';
+      patBody.style.display = paint.t === 'pattern' ? '' : 'none';
+      solidBody.style.display = '';
+      if (paint.t === 'pattern') { drawLib(); drawCtl(); }
+      solidBody.style.opacity = paint.t === 'none' ? '0.45' : '';
+    }
     const c = curColor();
     const p = parseColor(c);
     const h2 = rgbToHsv(p);
@@ -196,8 +234,12 @@ export function paintPicker(initial: Paint, onChange: (p: Paint, final: boolean)
       const g = paint as Extract<Paint, { stops: Stop[] }>;
       const st = [...g.stops].sort((a, b) => a.o - b.o).map(s => `${rgba(s.c)} ${(s.o * 100).toFixed(1)}%`).join(',');
       gradBar.style.background = `linear-gradient(90deg, ${st}), var(--checker)`;
-      gradBar.innerHTML = '';
-      g.stops.forEach((s, i) => gradBar.appendChild(h('div', { class: 'grad-stop' + (i === stopIdx ? ' on' : ''), 'data-stop': i, style: { left: s.o * 100 + '%', '--c': rgba(s.c) } as any })));
+      const els = gradBar.querySelectorAll<HTMLElement>('.grad-stop');
+      if (light && els.length === g.stops.length) g.stops.forEach((s, i) => { els[i].style.left = s.o * 100 + '%'; els[i].style.setProperty('--c', rgba(s.c)); els[i].classList.toggle('on', i === stopIdx); });
+      else {
+        gradBar.innerHTML = '';
+        g.stops.forEach((s, i) => gradBar.appendChild(h('div', { class: 'grad-stop' + (i === stopIdx ? ' on' : ''), 'data-stop': i, style: { left: s.o * 100 + '%', '--c': rgba(s.c) } as any })));
+      }
     }
     for (const s of sliders) {
       const v = s.key === 'h' ? hsv.h / 360 : s.key === 's' ? hsv.s : s.key === 'v' ? hsv.v : alpha;
@@ -212,6 +254,10 @@ export function paintPicker(initial: Paint, onChange: (p: Paint, final: boolean)
     }
     if (document.activeElement !== hex) hex.value = normHex(c).slice(0, p.a < 1 ? 9 : 7).toUpperCase();
     (hexRow.querySelector('.preview-chip') as HTMLElement).style.background = `linear-gradient(${rgba(c)}, ${rgba(c)}), var(--checker)`;
+    sq.style.background = `linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, ${hsvHex({ h: hsv.h, s: 1, v: 1 }).slice(0, 7)})`;
+    sqDot.style.left = hsv.s * 100 + '%'; sqDot.style.top = (1 - hsv.v) * 100 + '%';
+    sqDot.style.background = c.slice(0, 7);
+    if (light) return;
     rampRow.innerHTML = ''; ramp(c, 9).forEach((x, i) => rampRow.appendChild(chip(x, i < 4 ? 'Shadow ' + (4 - i) : i > 4 ? 'Light ' + (i - 4) : 'Base')));
     harmRow.innerHTML = ''; harmonies(c).forEach(hm => { const g = h('div', { class: 'harm-group', 'data-tip': hm.name }); hm.colors.forEach(x => g.appendChild(chip(x))); harmRow.appendChild(g); });
     swRow.innerHTML = '';

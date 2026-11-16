@@ -158,8 +158,8 @@ class Ctx {
     if (this.o.outline || !it || (it.type !== 'path' && it.type !== 'text') || it.stroke.t === 'none' || !it.sw) return '';
     const tr = isIdentity(it.m) ? '' : ` transform="${matStr(it.m)}"`;
     const op = it.opacity < 1 ? ` opacity="${it.opacity}"` : '';
-    if (it.type === 'path' && it.wp?.length) { const sp = this.paint(it.stroke, 'gso-' + it.id); return `<path${tr} d="${widthOutlineD(itemSub(it), it.sw, it.wp, it.cap)}" fill="${sp.v}" fill-rule="evenodd"${op} pointer-events="none"/>`; }
-    if (it.type === 'path') return `<path${tr} d="${subToD(itemSub(it))}" fill="none"${this.strokeAttrs({ ...it, id: it.id + 'o' }, it)}${op} pointer-events="none"/>`;
+    if (it.type === 'path' && it.wp?.length) { const sp = this.paint(it.stroke, 'gso-' + it.id); return `<path data-overlay-of="${it.id}"${tr} d="${widthOutlineD(itemSub(it), it.sw, it.wp, it.cap)}" fill="${sp.v}" fill-rule="evenodd"${op} pointer-events="none"/>`; }
+    if (it.type === 'path') return `<path data-overlay-of="${it.id}"${tr} d="${subToD(itemSub(it))}" fill="none"${this.strokeAttrs({ ...it, id: it.id + 'o' }, it)}${op} pointer-events="none"/>`;
     return '';
   }
   layer(l: Layer): string {

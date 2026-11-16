@@ -34,18 +34,18 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 
 **Drawing tools** (keys in brackets)
 - Select (V): move, scale and rotate. It has smart guides and Alt+drag duplicates. Double-click a group to edit inside it.
-- Reshape (A): edit points and handles. **Click a segment to add a point**, drag a segment to bend it, double-click a point to toggle smooth/corner.
+- Reshape (A): edit points and handles. Points follow the pointer exactly, with no grid snapping. **Click a segment to add a point**, drag a segment to bend it, double-click a point to toggle smooth/corner. Drag inside a shape, away from its edge, to move the whole object.
 - Pen (P): Bézier curves.
-- Pencil (N): thin outlined lines for line art and details. Smooth (Shift+N): brush over a jagged path to even it out.
+- Pencil (N): thin outlined lines for line art and details. Smooth (Shift+N): brush over a jagged path to even it out. The brush keeps its on-screen size, so zoom in to smooth small details. Closed shapes keep their area while you smooth them.
 - **Brush tips**: in the Brush's **Tip** picker choose round, calligraphy, square, chisel, triangle, star, leaf, dot or splatter. Shaped tips are stamped along the stroke, with spacing, scatter, size and angle jitter, and an option to rotate with the stroke.
 - **Costume brushes**: use any costume as a brush tip (Library → Brushes, or right-click a page), or draw a new one on a brush page. Strokes made with it update when you edit the costume, and they can be tinted with the Fill colour.
 - Brush (B): supports pen pressure (or pressure simulated from mouse speed), smoothing and taper. Strokes merge with touching shapes of the same colour. It can draw inside the selection only, and has mirror, quad and radial **symmetry**.
 - Eraser (E): cuts real geometry from shapes and lines.
-- Knife (K): slices shapes into separate pieces.
+- Knife (K): slices shapes into separate pieces. Pieces stay separate objects, not a group. They meet exactly at the cut and keep their outline, effects, shading and pattern layers. Open lines are split where you cut them.
 - Fill (F): click a shape's middle to fill it or its edge to colour the outline. Clicking on shading or a pattern layer fills the object underneath, and clicking inside an unfilled outline fills it. Alt+click fills the **region where shapes overlap** as a new shape.
 - Gradient (G): drag on a shape to set the direction, then drag the end points to adjust.
 - **Spray / Stipple (J)**: sprays vector dots. It can stay inside the shape you start on and take a shade of that shape's colour.
-- **Blend (W)**: click two shapes to morph between them in steps, blending both shape and colour.
+- **Blend (W)**: click a shape, hover a second one to preview the morph, then click to blend. Shape, fill, outline, opacity and effect settings all blend, and corners stay sharp. To change the step count later, select the blend and edit **Blend steps** in Properties.
 - Text (T), Eyedropper (I), Hand (H or Space), Zoom (Z).
 - **Detail aids**: a stabilizer that pulls the line along behind your cursor, brush sizes that can stay constant on screen (zoom in for finer strokes), sub-pixel sizes down to 0.25 px, point X/Y fields while reshaping, Alt+Arrow nudges of 0.1 px, a navigator mini-map when zoomed in, and a pixel grid from 800% zoom.
 - **Live shapes**: Rectangle (R) with per-corner radius, Ellipse (O), Polygon (Y), Star (S). Shapes stay editable after resizing.
@@ -70,7 +70,7 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 - **Other ways to make patterns:** the quick tile painter (a cell grid with mirror painting) can send its tile to the full editor, and Make pattern from selection (Ctrl+Alt+P) copies artwork onto a new pattern page.
 
 **Pro tools (borrowed from Illustrator, Inkscape, Affinity, Figma, Procreate and Aseprite)**
-- **Shape Builder** (Shift+M): select overlapping shapes, then drag across regions to merge them. Alt-drag carves regions away.
+- **Shape Builder** (Shift+M): drag across the highlighted regions of overlapping shapes to merge them. Alt-drag carves regions away. It works on the selection, or on every shape when fewer than two are selected. The new shape keeps the full style of the shape you started on, including its outline, effects and shading.
 - **Width tool** (Shift+W): drag on any outlined path to make it thicker or thinner at that spot. The Appearance panel also has width profiles: taper, bulge, pinch, ink and wave.
 - **Round corners** (Alt+Shift+O): rounds the sharp corners of any path.
 - **Image Trace** (Ctrl+Alt+T): turns a bitmap into vector shapes, either in colour (with a palette size) or as line art.
@@ -97,6 +97,8 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 **Fonts**: File → Add font file… (or "+ Add font file…" in any font menu) loads TTF, OTF, WOFF or WOFF2 files. They're saved inside the drawing and embedded in SVG and PNG exports.
 
 **Interface**: drag the edges of the costume list and the right-hand panel to resize them (double-click to reset). Preferences → Interface size scales everything (also Ctrl+Alt+= / Ctrl+Alt+-). Labels collapse to icons when space is short. Layers rename in place with a double-click.
+
+**Performance**: Moving, scaling and rotating only update the moved objects while you drag, and the document is rebuilt once when you let go. Colour picker drags send one update per frame. The picker also has an optional saturation/brightness square (the ▦ button).
 
 **Quality of life**: Preferences (Ctrl+,), including **Return to Select**. When it's on, clicking empty canvas with the Reshape, Text, Fill, Gradient, Eyedropper or Blend tool switches back to the Select tool. Command palette (Ctrl+K). A shortcut list (**?**) where you can rebind every key. History panel, right-click menus, number fields you can drag to change and that accept maths, an outline view, a grid, snap to pixels, and copy/paste appearance.
 

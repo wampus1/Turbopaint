@@ -5,9 +5,9 @@ import { I } from '../ui/icons';
 import { requestOverlay, lastPointer } from '../canvas';
 import { sp, setCursor, label, fmt } from './helpers';
 import { paper, toPaper, fromPaper, itemSub, inv, Pt, ap } from '../geom';
-import { PathItem, Item, newPath, IDENTITY, Mat } from '../model';
+import { PathItem, Item, newPath, IDENTITY, Mat, cloneItem } from '../model';
 import { widthAt } from '../width';
-import { toast } from '../ops';
+import { toast, clipRun } from '../ops';
 
 const toScreenD = (g: paper.PathItem) => {
   const c = g.clone({ insert: false } as any) as paper.PathItem;
@@ -99,9 +99,11 @@ let sbRegions: paper.PathItem[] = [];
 let sbStart: Pt | null = null;
 let sbHover: paper.PathItem | null = null;
 let sbAlt = false;
+/** Shapes the builder works on: the selection, or (with nothing selected) every closed shape in view scope. */
 function sbShapes() {
-  const sel = store.selectedPaths().filter(p => !p.clip && !p.locked);
-  const key = sel.map(p => p.id).join() + '|' + store.historyLabels.undo.length;
+  let sel = store.selectedPaths().filter(p => !p.clip && !p.locked && p.visible);
+  if (sel.length < 2) sel = store.scopeContainer().filter(i => i.type === 'path' && !i.clip && !i.locked && i.visible && itemSub(i as PathItem).some(sb => sb.closed)) as PathItem[];
+  const key = sel.map(p => p.id).join() + '|' + store.historyLabels.undo.length + '|' + store.historyLabels.redo.length;
   if (key !== sbKey) { sbKey = key; sbGeoms = sel.map(it => ({ it, g: worldGeom(it) })); }
   return sbGeoms;
 }
@@ -119,8 +121,8 @@ function regionAt(pt: Pt): paper.PathItem | null {
 const containsAny = (list: paper.PathItem[], pt: Pt) => list.some(g => g.contains(new paper.Point(pt.x, pt.y)));
 registerTool({
   id: 'shapeBuilder', label: 'Shape Builder', key: 'shift+m', icon: I.shapeBuilder, cursor: 'crosshair',
-  hint: 'Select overlapping shapes, then drag across regions to merge them into one shape · Alt+drag deletes the regions you cross · Click a single region to split it out',
-  activate() { sbKey = ''; if (store.selectedPaths().length < 2) toast('Select two or more overlapping shapes for the Shape Builder'); },
+  hint: 'Drag across the highlighted regions of overlapping shapes to merge them · Alt+drag erases regions · Click one region to split it out · Works on the selection, or on every shape if fewer than two are selected',
+  activate() { sbKey = ''; },
   hover(e) { sbAlt = e.alt; const r = regionAt(e); sbHover = r; setCursor(this as any, r ? (e.alt ? 'not-allowed' : 'cell') : 'crosshair'); requestOverlay(); },
   down(e) {
     sbAlt = e.alt; sbStart = { x: e.x, y: e.y };
@@ -138,30 +140,37 @@ registerTool({
     let merged = sbRegions[0];
     for (const r of sbRegions.slice(1)) merged = merged.unite(r);
     sbRegions = [];
-    const gs = sbShapes();
-    // style comes from the topmost shape under the starting point
+    const all = sbShapes();
+    const gs = all.filter(s => s.g.bounds.intersects(merged.bounds) && Math.abs((s.g.intersect(merged) as any).area || 0) > 0.5);
+    if (!gs.length) return;
+    // clicking a lone shape that overlaps nothing would just rebuild it: ignore
+    if (!sbAlt && gs.length === 1 && Math.abs(Math.abs((gs[0].g as any).area) - Math.abs((merged as any).area)) < 1) return;
+    // style (fill, outline, effects, blend…) comes from the topmost shape under the starting point
     const P = new paper.Point(start.x, start.y);
     const styleSrc = [...gs].reverse().find(s => s.g.contains(P))?.it || gs[gs.length - 1].it;
+    const srcF = store.find(styleSrc.id)!;
+    const srcRun = clipRun(srcF.parent, srcF.index).map(r => cloneItem(r));
     const top = gs.map(s => store.find(s.it.id)!).filter(Boolean).sort((a, b) => b.index - a.index)[0];
-    const topP = store.parentMatrix(top.item.id), topIdx = top.parent.indexOf(top.item);
-    for (const s of gs) {
-      const rest = s.g.subtract(merged);
-      if (Math.abs((rest as any).area || 0) < 0.5) store.remove(s.it.id);
-      else setFromWorld(s.it, rest);
-    }
-    const ids: string[] = [];
+    const parent = top.parent, topItem = top.item, topP = store.parentMatrix(topItem.id);
+    let built: PathItem | null = null;
     if (!sbAlt) {
-      const it = newPath([], JSON.parse(JSON.stringify(styleSrc.fill)), JSON.parse(JSON.stringify(styleSrc.stroke)), styleSrc.sw, 'Built shape');
-      it.join = styleSrc.join; it.cap = styleSrc.cap; it.opacity = styleSrc.opacity;
-      const parent = top.parent;
+      built = cloneItem(styleSrc);
+      built.name = 'Built shape'; built.clip = false; delete built.shape; delete built.wp; built.rule = 'nonzero';
       const c = merged.clone({ insert: false } as any) as paper.PathItem;
       c.transform(new paper.Matrix(inv(topP) as any));
-      it.sub = fromPaper(c);
-      const at = parent.includes(top.item) ? parent.indexOf(top.item) + 1 : Math.min(topIdx, parent.length);
-      parent.splice(at, 0, it);
-      ids.push(it.id);
+      built.sub = fromPaper(c); built.m = [...IDENTITY] as Mat;
+      // place it above the top shape (and its shading layers)
+      const ti = parent.indexOf(topItem);
+      parent.splice(ti + 1 + clipRun(parent, ti).length, 0, built, ...srcRun);
     }
-    store.selection = [...store.selection.filter(id => store.get(id)), ...ids];
+    for (const s of gs) {
+      const rest = s.g.subtract(merged);
+      if (Math.abs((rest as any).area || 0) < 0.5) {
+        const f = store.find(s.it.id); if (!f) continue;
+        f.parent.splice(f.index, 1 + clipRun(f.parent, f.index).length); // remove with its shading
+      } else setFromWorld(s.it, rest);
+    }
+    store.selection = built ? [built.id] : store.selection.filter(id => store.get(id));
     sbKey = '';
     store.commit(sbAlt ? 'Shape builder: delete' : 'Shape builder: merge');
     store.emit('selection');

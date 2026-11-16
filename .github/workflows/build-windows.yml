@@ -5,23 +5,31 @@ on:
   push:
     tags: ['v*']
 
+permissions:
+  contents: write   # lets tag builds attach the .exe files to a GitHub Release
+
 jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
       - run: npm ci
       - run: npm run typecheck
+      # --publish never (in the script) stops electron-builder from trying to upload on its own
       - run: npm run dist:win
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
       - uses: actions/upload-artifact@v4
         with:
           name: TurboPaint-windows
-          path: |
-            release/*.exe
+          path: release/*.exe
           if-no-files-found: error
+      # pushing a tag like v1.1.0 also publishes a Release with a public download link
+      - if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release/*.exe

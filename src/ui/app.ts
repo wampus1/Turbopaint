@@ -257,13 +257,6 @@ export function buildApp(root: HTMLElement) {
     return `<path d="${d}" class="ov-pixgrid"/>`;
   });
 
-  // ---------- empty-page hint ----------
-  const emptyHint = h('div', { class: 'empty-hint' }, h('div', { class: 'eh-title' }, 'Start drawing'),
-    h('div', null, 'Pick a tool on the left (B brush, R rectangle, P pen) or drop an image, SVG or .sprite3 file here.'),
-    h('div', { class: 'eh-keys' }, h('kbd', null, shortcutFor('help.palette')), ' search every command · ', h('kbd', null, '?'), ' shortcuts'));
-  canvasWrap.append(emptyHint);
-  const syncEmpty = () => emptyHint.classList.toggle('on', store.page.layers.every(l => !l.items.length) && !store.page.pattern && !store.page.brush && !store.page.symbol);
-  store.on(w => { if (w === 'doc' || w === 'pages') syncEmpty(); });
   // ---------- selection readout ----------
   const selInfo = h('span', { class: 'st-sel' });
   coords.before(selInfo);
@@ -274,7 +267,7 @@ export function buildApp(root: HTMLElement) {
     selInfo.textContent = `${n === 1 ? store.selected()[0]?.name || '1 object' : n + ' objects'}${b ? ` · ${Math.round(b.w)} × ${Math.round(b.h)}` : ''}`;
   };
   store.on(w => { if (w === 'selection' || w === 'doc') requestAnimationFrame(syncSel); });
-  requestAnimationFrame(() => { syncEmpty(); syncSel(); });
+  requestAnimationFrame(() => syncSel());
   posListeners.push(e => { coords.textContent = `${Math.round(e.x)}, ${Math.round(e.y)}`; });
   const syncZoom = () => { zoomLbl.textContent = Math.round(store.view.zoom * 100) + '%'; };
   store.on(w => { if (w === 'view') syncZoom(); });

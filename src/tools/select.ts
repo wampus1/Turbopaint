@@ -2,17 +2,18 @@ import { registerTool, PEvt, Tool } from './tool';
 import { store } from '../store';
 import { I } from '../ui/icons';
 import { hitTest, requestOverlay, lastPointer } from '../canvas';
-import { LiveEdit, rectScreen, setCursor, label, fmt, duplicateInPlace, sp } from './helpers';
+import { TransformPreview, rectScreen, setCursor, label, fmt, duplicateInPlace, sp } from './helpers';
 import { Rect, Pt, translate, scaleM, rotateM, ptsBounds, rectsIntersect, rectCorners, mul, inPoly, lassoD } from '../geom';
-import { transformSelection, withClipRuns, clipBaseId } from '../ops';
+import { clipBaseId } from '../ops';
+import type { Mat } from '../model';
 import { snapRect, snapPoint, guidesSvg, clearGuides } from '../snap';
 import { editText } from './text';
 import { editSymbol } from '../ui/symbols';
 
 type Mode =
-  | { k: 'move'; start: Pt; live: LiveEdit; b0: Rect; dup: boolean }
-  | { k: 'scale'; h: string; start: Pt; live: LiveEdit; b0: Rect }
-  | { k: 'rotate'; start: Pt; live: LiveEdit; b0: Rect; c: Pt; ang: number }
+  | { k: 'move'; start: Pt; live: TransformPreview; b0: Rect; dup: boolean }
+  | { k: 'scale'; h: string; start: Pt; live: TransformPreview; b0: Rect }
+  | { k: 'rotate'; start: Pt; live: TransformPreview; b0: Rect; c: Pt; ang: number }
   | { k: 'marquee'; start: Pt; cur: Pt; add: boolean; lasso?: Pt[] }
   | null;
 
@@ -71,7 +72,7 @@ export const selectTool: Tool = {
     const hh = hitHandle(e);
     const b0 = store.selectionBounds();
     if (hh && b0) {
-      const live = new LiveEdit(withClipRuns(store.selection));
+      const live = new TransformPreview(store.selection);
       if (hh.k === 'scale') mode = { k: 'scale', h: hh.h, start: e, live, b0 };
       else { const c = { x: b0.x + b0.w / 2, y: b0.y + b0.h / 2 }; mode = { k: 'rotate', start: e, live, b0, c, ang: 0 }; }
       return;
@@ -84,7 +85,7 @@ export const selectTool: Tool = {
       const dup = e.alt;
       const b = store.selectionBounds()!;
       if (dup) { ids = duplicateInPlace(ids); store.selection = ids; store.live(); }
-      mode = { k: 'move', start: e, live: new LiveEdit(withClipRuns(ids)), b0: b, dup };
+      mode = { k: 'move', start: e, live: new TransformPreview(ids), b0: b, dup };
       return;
     }
     if (!e.shift) store.deselect();
@@ -93,14 +94,13 @@ export const selectTool: Tool = {
   move(e) {
     if (!mode) return;
     if (mode.k === 'marquee') { mode.cur = e; mode.lasso?.push({ x: e.x, y: e.y }); return; }
-    mode.live.reset();
     if (mode.k === 'move') {
       let dx = e.x - mode.start.x, dy = e.y - mode.start.y;
       if (e.shift) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }
       const b = mode.b0;
       const sn = snapRect({ x: b.x + dx, y: b.y + dy, w: b.w, h: b.h }, store.selection, e.ctrl);
       dx += sn.dx; dy += sn.dy;
-      transformSelection(translate(dx, dy));
+      mode.live.apply(translate(dx, dy));
       info = `Δ ${fmt(dx)}, ${fmt(dy)}`;
     } else if (mode.k === 'scale') {
       const b = mode.b0, h = mode.h;
@@ -116,18 +116,18 @@ export const selectTool: Tool = {
         if (!corner) { if (h === 'n' || h === 's') sx = Math.abs(m); else sy = Math.abs(m); }
       }
       if (Math.abs(sx) < 1e-3) sx = 1e-3; if (Math.abs(sy) < 1e-3) sy = 1e-3;
-      transformSelection(scaleM(sx, sy, anchor.x, anchor.y));
+      mode.live.apply(scaleM(sx, sy, anchor.x, anchor.y));
       info = `${fmt(Math.abs(b.w * sx))} × ${fmt(Math.abs(b.h * sy))}`;
     } else if (mode.k === 'rotate') {
       const c = mode.c;
       let a = Math.atan2(e.y - c.y, e.x - c.x) - Math.atan2(mode.start.y - c.y, mode.start.x - c.x);
       if (e.shift) a = Math.round(a / (Math.PI / 12)) * (Math.PI / 12);
       mode.ang = a;
-      transformSelection(rotateM(a, c.x, c.y));
+      mode.live.apply(rotateM(a, c.x, c.y));
       let deg = Math.round((a * 180) / Math.PI); if (deg > 180) deg -= 360; if (deg < -180) deg += 360;
       info = `${deg}°`;
     }
-    store.live();
+    requestOverlay();
   },
   up(e) {
     if (!mode) return;
@@ -150,16 +150,18 @@ export const selectTool: Tool = {
     const moved = Math.hypot(e.sx - (sp(m.start).x), e.sy - (sp(m.start).y)) > 1;
     if (m.k === 'move') {
       if (!moved && !m.dup) {
+        m.live.reset();
         // plain click on an already-selected item inside a multi selection selects just it
         const id = hitTest(e.sx, e.sy);
         if (id && !e.shift && store.selection.length > 1) store.select([id]);
         return;
       }
       const dx = e.x - m.start.x, dy = e.y - m.start.y;
-      if (m.dup) store.lastDup = translate(dx, dy);
-      store.commit(m.dup ? 'Duplicate' : 'Move');
-    } else if (m.k === 'scale') store.commit('Scale');
-    else if (m.k === 'rotate') store.commit('Rotate');
+      void dx; void dy;
+      if (m.dup) store.lastDup = m.live.W;
+      m.live.commit(m.dup ? 'Duplicate' : 'Move');
+    } else if (m.k === 'scale') m.live.commit('Scale');
+    else if (m.k === 'rotate') m.live.commit('Rotate');
     store.emit('selection');
   },
   hover(e) {
@@ -182,7 +184,7 @@ export const selectTool: Tool = {
     else if (it.type === 'path') { store.select([id]); store.setTool('direct'); }
   },
   keydown(e) {
-    if (e.key === 'Escape' && mode && mode.k !== 'marquee') { mode.live.reset(); mode = null; store.live(); return true; }
+    if (e.key === 'Escape' && mode && mode.k !== 'marquee') { mode.live.reset(); const d = mode.k === 'move' && mode.dup; mode = null; if (d) store.commit('Duplicate'); else requestOverlay(); return true; }
     if (e.key === 'Escape' && store.scope) { const g = store.scope; store.scope = null; store.select([g]); return true; }
     return false;
   },
@@ -197,7 +199,7 @@ export const selectTool: Tool = {
       const b = store.bounds(hover);
       if (b) { const r = rectScreen(b); s += `<rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" class="ov-hover"/>`; }
     }
-    s += selectionOverlay(mode?.k === 'rotate' ? mode : null);
+    s += selectionOverlay(mode?.k === 'rotate' ? mode : null, true, mode && mode.k !== 'marquee' ? mode.live.W : undefined);
     if (mode?.k === 'marquee' && mode.lasso) s += `<path d="${lassoD(mode.lasso, sp)}" class="ov-marquee"/>`;
     else if (mode?.k === 'marquee') {
       const r = rectScreen(ptsBounds([mode.start, mode.cur]));
@@ -209,11 +211,12 @@ export const selectTool: Tool = {
   },
 };
 
-export function selectionOverlay(rot: { b0: Rect; c: Pt; ang: number } | null = null, handles = true): string {
+export function selectionOverlay(rot: { b0: Rect; c: Pt; ang: number } | null = null, handles = true, W?: Mat): string {
+  const bnd = (r: Rect | null) => r && W ? ptsBounds(rectCorners(r, W)) : r;
   if (!store.selection.length) return '';
   let s = '';
   if (store.selection.length > 1) for (const id of store.selection) {
-    const b = store.bounds(id); if (!b) continue;
+    const b = bnd(store.bounds(id)); if (!b) continue;
     const r = rectScreen(b); s += `<rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" class="ov-sub"/>`;
   }
   if (rot) {
@@ -221,7 +224,7 @@ export function selectionOverlay(rot: { b0: Rect; c: Pt; ang: number } | null = 
     s += `<polygon points="${pts.map(p => `${p.x},${p.y}`).join(' ')}" class="ov-sel"/>`;
     return s;
   }
-  const b = store.selectionBounds(); if (!b) return s;
+  const b = bnd(store.selectionBounds()); if (!b) return s;
   const r = rectScreen(b);
   s += `<rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" class="ov-sel"/>`;
   if (!handles) return s;

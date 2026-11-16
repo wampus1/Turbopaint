@@ -2,10 +2,11 @@ import { registerTool, PEvt, Tool } from './tool';
 import { store } from '../store';
 import { I } from '../ui/icons';
 import { hitTest, requestOverlay } from '../canvas';
-import { LiveEdit, sp, setCursor, label, fmt, backToSelect } from './helpers';
-import { Pt, ptsBounds, ap, inv, apv, toPaper, transformSub, shapeToSub, dist, snapAngle, paper, inPoly, lassoD } from '../geom';
+import { LiveEdit, TransformPreview, sp, setCursor, label, fmt, backToSelect } from './helpers';
+import { Pt, ptsBounds, ap, inv, apv, toPaper, transformSub, shapeToSub, dist, snapAngle, paper, inPoly, lassoD, translate, mul } from '../geom';
 import { PathItem, PNode, IDENTITY, Mat } from '../model';
-import { snapPoint, guidesSvg, clearGuides } from '../snap';
+import type { Rect } from '../geom';
+import { snapRect, guidesSvg, clearGuides } from '../snap';
 
 interface NodeRef { id: string; s: number; i: number }
 type Drag =
@@ -13,6 +14,7 @@ type Drag =
   | { k: 'handle'; ref: NodeRef; which: 'in' | 'out'; live: LiveEdit; start: Pt }
   | { k: 'segment'; id: string; s: number; i: number; t: number; start: Pt; live: LiveEdit }
   | { k: 'marquee'; start: Pt; cur: Pt; add: boolean; lasso?: Pt[] }
+  | { k: 'object'; start: Pt; prev: TransformPreview; b0: Rect | null; moved: boolean }
   | null;
 
 let sel: NodeRef[] = [];
@@ -141,7 +143,7 @@ export function setSelectedPoint(x: number, y: number, final: boolean) {
 
 export const directTool: Tool = {
   id: 'direct', label: 'Reshape', key: 'a', icon: I.direct,
-  hint: 'Drag points/handles · Click a segment to add a point · Drag a segment to bend it · Double-click point to toggle smooth · Alt+drag handle breaks it · Del removes points',
+  hint: 'Drag points/handles · Drag inside a shape to move it · Click a segment to add a point · Drag a segment to bend it · Double-click point to toggle smooth · Alt+drag handle breaks it · Del removes points',
   cursor: 'default',
   activate() { sel = []; },
   deactivate() { sel = []; },
@@ -164,8 +166,11 @@ export const directTool: Tool = {
     const id = hitTest(e.sx, e.sy, { deep: true });
     const it = id ? store.get(id) : null;
     if (it && it.type === 'path') {
-      if (e.shift) store.select([id!], true); else { store.select([id!]); sel = []; }
-      const p = it as PathItem; normalize(p); store.live();
+      if (e.shift) { store.select([id!], true); return; }
+      if (!store.selection.includes(id!)) { store.select([id!]); sel = []; }
+      // dragging the body of a shape (not an edge or point) moves the whole object
+      const ids = store.selection.slice();
+      drag = { k: 'object', start: e, prev: new TransformPreview(ids), b0: store.selectionBounds(ids), moved: false };
       return;
     }
     if (!e.shift) sel = [];
@@ -174,19 +179,22 @@ export const directTool: Tool = {
   move(e) {
     if (!drag) return;
     if (drag.k === 'marquee') { drag.cur = e; drag.lasso?.push({ x: e.x, y: e.y }); return; }
+    if (drag.k === 'object') {
+      let dx = e.x - drag.start.x, dy = e.y - drag.start.y;
+      if (!drag.moved && Math.hypot(dx, dy) * store.view.zoom < 2) return;
+      drag.moved = true;
+      if (e.shift) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }
+      if (drag.b0) { const b = drag.b0; const sn = snapRect({ x: b.x + dx, y: b.y + dy, w: b.w, h: b.h }, store.selection, e.ctrl); dx += sn.dx; dy += sn.dy; }
+      drag.prev.apply(translate(dx, dy));
+      requestOverlay();
+      return;
+    }
     drag.live.reset();
     if (drag.k === 'nodes') {
-      let target: Pt = e;
-      if (sel.length === 1) {
-        const it = store.get(sel[0].id) as PathItem;
-        const w0 = nodeWorld(it, sel[0].s, sel[0].i);
-        target = snapPoint({ x: w0.x + e.x - drag.start.x, y: w0.y + e.y - drag.start.y }, [], e.ctrl);
-        moveSelected(target.x - w0.x, target.y - w0.y);
-      } else {
-        let dx = e.x - drag.start.x, dy = e.y - drag.start.y;
-        if (e.shift) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }
-        moveSelected(dx, dy);
-      }
+      // points follow the pointer exactly: no grid / object snapping while reshaping
+      let dx = e.x - drag.start.x, dy = e.y - drag.start.y;
+      if (e.shift) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }
+      moveSelected(dx, dy);
       drag.moved = true;
     } else if (drag.k === 'handle') {
       const { ref, which } = drag;
@@ -236,6 +244,10 @@ export const directTool: Tool = {
       sel = d.add ? [...sel, ...found.filter(f => !isSel(f))] : found;
       return;
     }
+    if (d.k === 'object') {
+      if (!d.moved) { d.prev.reset(); sel = []; requestOverlay(); return; }
+      d.prev.commit('Move'); store.emit('selection'); return;
+    }
     if (d.k === 'nodes' && !d.moved) return;
     if (d.k === 'segment' && dist(d.start, e) * store.view.zoom < 2) {
       // a plain click on a segment adds a point there
@@ -250,7 +262,11 @@ export const directTool: Tool = {
     const prev = hoverSeg;
     hoverSeg = null;
     if (hitHandle(e) || hitNode(e)) { setCursor(directTool, 'pointer'); }
-    else { hoverSeg = hitSegment(e); setCursor(directTool, hoverSeg ? 'copy' : 'default'); }
+    else {
+      hoverSeg = hitSegment(e);
+      const body = !hoverSeg && hitTest(e.sx, e.sy, { deep: true });
+      setCursor(directTool, hoverSeg ? 'copy' : body && store.selection.includes(body) ? 'move' : 'default');
+    }
     if (prev !== hoverSeg) requestOverlay();
   },
   dblclick(e) {
@@ -263,7 +279,7 @@ export const directTool: Tool = {
   },
   keydown(e) {
     if ((e.key === 'Delete' || e.key === 'Backspace') && sel.length) return deleteSelectedNodes();
-    if (e.key === 'Escape') { if (drag && drag.k !== 'marquee') { drag.live.reset(); drag = null; store.live(); return true; } if (sel.length) { sel = []; requestOverlay(); return true; } }
+    if (e.key === 'Escape') { if (drag && drag.k === 'object') { drag.prev.reset(); drag = null; requestOverlay(); return true; } if (drag && drag.k !== 'marquee') { drag.live.reset(); drag = null; store.live(); return true; } if (sel.length) { sel = []; requestOverlay(); return true; } }
     if (sel.length && e.key.startsWith('Arrow')) {
       const s = e.shift ? 10 : e.alt ? 0.1 : 1;
       moveSelected(e.key === 'ArrowLeft' ? -s : e.key === 'ArrowRight' ? s : 0, e.key === 'ArrowUp' ? -s : e.key === 'ArrowDown' ? s : 0);
@@ -278,7 +294,7 @@ export const directTool: Tool = {
   overlay() {
     let s = '';
     for (const it of editable()) {
-      const W = world(it);
+      const W = drag?.k === 'object' ? mul(drag.prev.W, world(it)) : world(it);
       const d = it.sub.map(sb => sb.pts.length ? '' : '').join('');
       void d;
       const g = transformSub(it.shape ? shapeToSub(it.shape) : it.sub, W).map(sb => ({ ...sb, pts: sb.pts.map(p => { const q = sp(p); const hi = { x: p.ix * store.view.zoom, y: p.iy * store.view.zoom }; const ho = { x: p.ox * store.view.zoom, y: p.oy * store.view.zoom }; return { ...p, x: q.x, y: q.y, ix: hi.x, iy: hi.y, ox: ho.x, oy: ho.y }; }) }));

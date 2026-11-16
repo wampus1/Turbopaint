@@ -1,8 +1,9 @@
 import { store } from '../store';
 import { Item, cloneItem } from '../model';
-import { Pt, Rect } from '../geom';
+import { Pt, Rect, mul, inv, matStr, ptsBounds, rectCorners } from '../geom';
+import type { Mat } from '../model';
 import { cursorUpdate } from '../canvas';
-import { clipRun } from '../ops';
+import { clipRun, withClipRuns, transformSelection } from '../ops';
 
 /** Remembers original item states so a drag can be re-applied from scratch every frame. */
 export class LiveEdit {
@@ -49,4 +50,34 @@ export function brushCursor(size: number, e: Pt | null, cls = 'ov-brush') {
   if (!e) return '';
   const s = sp(e);
   return `<circle cx="${s.x}" cy="${s.y}" r="${Math.max(1, (size / 2) * store.view.zoom)}" class="${cls}"/>`;
+}
+
+/**
+ * Live drag preview: instead of rebuilding the whole drawing on every mouse move, only the moved
+ * elements' transform attributes change. The real geometry update happens once, on release.
+ */
+export class TransformPreview {
+  W: Mat = [1, 0, 0, 1, 0, 0];
+  private parts: { els: Element[]; m: Mat; P: Mat; orig: (string | null)[] }[] = [];
+  constructor(public ids: string[]) {
+    for (const id of withClipRuns(ids)) {
+      const it = store.get(id); if (!it) continue;
+      const els = [document.getElementById('el-' + id), ...document.querySelectorAll(`[data-overlay-of="${id}"], #mk-${CSS.escape(id)} > *`)].filter(el => el && !(el.tagName === 'use' && el.getAttribute('href')?.startsWith('#el-'))) as Element[];
+      this.parts.push({ els, m: it.m, P: store.parentMatrix(id), orig: els.map(e => e.getAttribute('transform')) });
+    }
+  }
+  apply(W: Mat) {
+    this.W = W;
+    for (const p of this.parts) {
+      const local = mul(mul(inv(p.P), W), p.P);
+      const t = matStr(mul(local, p.m));
+      p.els.forEach(el => el.setAttribute('transform', t));
+    }
+  }
+  /** Bounds of a world rect after the current preview transform. */
+  box(r: Rect): Rect { return ptsBounds(rectCorners(r, this.W)); }
+  reset() { this.parts.forEach(p => p.els.forEach((el, i) => { const o = p.orig[i]; if (o === null) el.removeAttribute('transform'); else el.setAttribute('transform', o); })); this.W = [1, 0, 0, 1, 0, 0]; }
+  moved() { const w = this.W; return Math.abs(w[0] - 1) + Math.abs(w[1]) + Math.abs(w[2]) + Math.abs(w[3] - 1) > 1e-6 || Math.abs(w[4]) + Math.abs(w[5]) > 1e-6; }
+  /** Applies the previewed transform to the document. */
+  commit(label: string) { const W = this.W; transformSelection(W, this.ids); store.commit(label); }
 }

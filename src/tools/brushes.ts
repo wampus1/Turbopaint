@@ -6,9 +6,9 @@ import { hitTest, requestOverlay, lastPointer } from '../canvas';
 import { brushCursor, sp } from './helpers';
 import { paper, fromPaper, toPaper, itemSub, mul, inv, Pt, subBounds, rectsIntersect, transformSub, subToD } from '../geom';
 import type { Mat } from '../model';
-import { PathItem, Item, newPath, solid, NONE, uid, newGroup, SubPath } from '../model';
+import { PathItem, Item, newPath, solid, NONE, uid, newGroup, SubPath, cloneItem } from '../model';
 import { shade, normHex } from '../color';
-import { basePaintColor, addShadePiece, styleEffects, unifiedLight, unifiedShadow, ShadeStyle } from '../ops';
+import { basePaintColor, addShadePiece, styleEffects, unifiedLight, unifiedShadow, ShadeStyle, clipRun } from '../ops';
 import { newEffect } from '../effects';
 import { currentPattern } from '../ui/patterns';
 import { PaperOffset } from 'paperjs-offset';
@@ -351,52 +351,111 @@ export const pencilTool: Tool = {
 // ---------- smooth brush (relax jagged points on existing paths) ----------
 let smoothTargets: string[] = [];
 let smoothMoved = false;
+let smoothLast: Pt | null = null;
+/** The smooth brush is always sized on screen, so it behaves the same on tiny and huge shapes. */
+const smoothRadius = () => Math.max(2, store.opts.smoothSize / 2) / store.view.zoom;
+function smoothStep(c: Pt, amount: number) {
+  const r = smoothRadius();
+  for (const id of smoothTargets) {
+    const it = store.get(id) as PathItem | null; if (!it) continue;
+    const Pi = inv(store.parentMatrix(id));
+    const cl = { x: Pi[0] * c.x + Pi[2] * c.y + Pi[4], y: Pi[1] * c.x + Pi[3] * c.y + Pi[5] };
+    const rr = r * Math.sqrt(Math.abs(Pi[0] * Pi[3] - Pi[1] * Pi[2]));
+    for (const sub of it.sub) {
+      const n = sub.pts.length; if (n < 3) continue;
+      const w = sub.pts.map((q, i) => {
+        if (!sub.closed && (i === 0 || i === n - 1)) return 0;
+        const d = Math.hypot(q.x - cl.x, q.y - cl.y); if (d > rr) return 0;
+        const u = 1 - d / rr; return amount * u * u * (3 - 2 * u); // smoothstep falloff
+      });
+      if (!w.some(v => v > 0)) continue;
+      // relax each point toward the midpoint of its neighbours (weighted by brush falloff)
+      const relax = (lambda: number) => {
+        const P = sub.pts.map(q => ({ x: q.x, y: q.y }));
+        for (let i = 0; i < n; i++) {
+          if (!w[i]) continue;
+          const a = P[(i - 1 + n) % n], b = P[(i + 1) % n];
+          const f = lambda * w[i];
+          sub.pts[i].x += ((a.x + b.x) / 2 - P[i].x) * f; sub.pts[i].y += ((a.y + b.y) / 2 - P[i].y) * f;
+        }
+      };
+      const areaOf = () => { let A = 0; for (let i = 0; i < n; i++) { const p = sub.pts[i], q = sub.pts[(i + 1) % n]; A += p.x * q.y - q.x * p.y; } return A / 2; };
+      const A0 = sub.closed ? areaOf() : 0;
+      relax(1);
+      if (sub.closed && Math.abs(A0) > 1e-6) {
+        // keep the enclosed area: push the relaxed points back out from the shape's centre
+        const A1 = areaOf();
+        if (A1 / A0 > 0.2) {
+          const k = Math.sqrt(A0 / A1);
+          let cx = 0, cy = 0; sub.pts.forEach(q => { cx += q.x; cy += q.y; }); cx /= n; cy /= n;
+          const tw = w.reduce((x, y) => x + y, 0) || 1;
+          sub.pts.forEach((q, i) => { if (!w[i]) return; const f = 1 + (k - 1) * (n * w[i] / tw); q.x = cx + (q.x - cx) * f; q.y = cy + (q.y - cy) * f; });
+        }
+      }
+      // ease the handles toward smooth tangents (Catmull-Rom style, sized to the neighbouring segments)
+      for (let i = 0; i < n; i++) {
+        if (!w[i]) continue;
+        const q = sub.pts[i], a = sub.pts[(i - 1 + n) % n], b = sub.pts[(i + 1) % n];
+        const tx = b.x - a.x, ty = b.y - a.y, tl = Math.hypot(tx, ty) || 1;
+        const da = Math.hypot(q.x - a.x, q.y - a.y) / 3, db = Math.hypot(b.x - q.x, b.y - q.y) / 3;
+        const f = Math.min(1, w[i] * 1.5);
+        q.ix += ((-tx / tl) * da - q.ix) * f; q.iy += ((-ty / tl) * da - q.iy) * f;
+        q.ox += ((tx / tl) * db - q.ox) * f; q.oy += ((ty / tl) * db - q.oy) * f;
+        q.k = 'smooth';
+      }
+      smoothMoved = true;
+    }
+  }
+}
 export const smoothTool: Tool = {
   id: 'smooth', label: 'Smooth', key: 'shift+n', icon: I.smoothTool, cursor: 'crosshair',
-  hint: 'Drag over a path to smooth out jagged points in that spot · Works on the selected paths (or the one you start on)',
+  hint: 'Drag over a path to smooth out jagged points in that spot · The brush keeps its on-screen size, so zoom in for small details',
   down(e) {
     smoothTargets = store.selectedPaths().filter(p => !p.locked).map(p => p.id);
-    if (!smoothTargets.length) {
-      const id = hitTest(e.sx, e.sy, { deep: true }); const it = id ? store.get(id) : null;
-      if (it && it.type === 'path') { store.select([it.id]); smoothTargets = [it.id]; }
-    }
+    const hit = hitTest(e.sx, e.sy, { deep: true }); const hi = hit ? store.get(hit) : null;
+    if (hi && hi.type === 'path' && !hi.locked && !smoothTargets.includes(hi.id)) { store.select([hi.id]); smoothTargets = [hi.id]; }
     for (const id of smoothTargets) {
       const it = store.get(id) as PathItem;
       it.sub = transformSub(itemSub(it), it.m);
       delete it.shape; it.m = [1, 0, 0, 1, 0, 0];
     }
-    drawing = smoothTargets.length > 0; smoothMoved = false;
-    if (drawing) this.move!(e);
+    drawing = smoothTargets.length > 0; smoothMoved = false; smoothLast = { x: e.x, y: e.y };
+    if (drawing) { smoothStep(e, store.opts.smoothStrength * 0.45); store.live(); }
   },
   move(e) {
-    if (!drawing) return;
-    const r = sz(store.opts.smoothSize) / 2, k = store.opts.smoothStrength;
-    for (const id of smoothTargets) {
-      const it = store.get(id) as PathItem | null; if (!it) continue;
-      const P = store.parentMatrix(id), Pi = inv(P);
-      const c = { x: Pi[0] * e.x + Pi[2] * e.y + Pi[4], y: Pi[1] * e.x + Pi[3] * e.y + Pi[5] };
-      const rr = r * Math.sqrt(Math.abs(Pi[0] * Pi[3] - Pi[1] * Pi[2]));
-      for (const sub of it.sub) {
-        const n = sub.pts.length; if (n < 3) continue;
-        const next = sub.pts.map(q => ({ ...q }));
-        for (let i = 0; i < n; i++) {
-          if (!sub.closed && (i === 0 || i === n - 1)) continue;
-          const q = sub.pts[i], d = Math.hypot(q.x - c.x, q.y - c.y); if (d > rr) continue;
-          const a = sub.pts[(i - 1 + n) % n], b = sub.pts[(i + 1) % n];
-          const f = k * (1 - d / rr);
-          const t = next[i];
-          t.x += ((a.x + b.x) / 2 - q.x) * f; t.y += ((a.y + b.y) / 2 - q.y) * f;
-          const tx = (b.x - a.x) / 6, ty = (b.y - a.y) / 6;
-          t.ix = t.ix + (-tx - t.ix) * f; t.iy = t.iy + (-ty - t.iy) * f; t.ox = t.ox + (tx - t.ox) * f; t.oy = t.oy + (ty - t.oy) * f; t.k = 'smooth';
-          smoothMoved = true;
-        }
-        sub.pts = next;
-      }
+    if (!drawing || !smoothLast) { requestOverlay(); return; }
+    // apply in even steps along the stroke (every ~3 screen pixels), independent of mouse event rate
+    const step = 3 / store.view.zoom;
+    let d = Math.hypot(e.x - smoothLast.x, e.y - smoothLast.y);
+    if (d < step) { requestOverlay(); return; }
+    const k = store.opts.smoothStrength * 0.45;
+    while (d >= step) {
+      const t = step / d;
+      smoothLast = { x: smoothLast.x + (e.x - smoothLast.x) * t, y: smoothLast.y + (e.y - smoothLast.y) * t };
+      smoothStep(smoothLast, k);
+      d -= step;
     }
     store.live();
   },
-  up() { drawing = false; if (smoothMoved) store.commit('Smooth'); },
-  overlay() { return brushCursor(sz(store.opts.smoothSize), lastPointer, 'ov-brush shade'); },
+  up() { drawing = false; smoothLast = null; if (smoothMoved) store.commit('Smooth'); },
+  hover() { requestOverlay(); },
+  overlay() {
+    let s = '';
+    const r = smoothRadius();
+    const ids = drawing ? smoothTargets : store.selectedPaths().map(p => p.id);
+    for (const id of ids) {
+      const it = store.get(id) as PathItem | null; if (!it || it.type !== 'path') continue;
+      const W = store.worldMatrix(id);
+      const g = transformSub(itemSub(it), W);
+      s += `<path d="${g.map(sb => sb.pts.length ? 'M' + sb.pts.map((p, i) => { const q = sp(p); if (!i) return `${q.x} ${q.y}`; const a = sb.pts[i - 1]; const c1 = sp({ x: a.x + a.ox, y: a.y + a.oy }), c2 = sp({ x: p.x + p.ix, y: p.y + p.iy }); return `C${c1.x} ${c1.y} ${c2.x} ${c2.y} ${q.x} ${q.y}`; }).join('') + (sb.closed && sb.pts.length > 1 ? (() => { const a = sb.pts[sb.pts.length - 1], b = sb.pts[0]; const c1 = sp({ x: a.x + a.ox, y: a.y + a.oy }), c2 = sp({ x: b.x + b.ix, y: b.y + b.iy }), q = sp(b); return `C${c1.x} ${c1.y} ${c2.x} ${c2.y} ${q.x} ${q.y}Z`; })() : '') : '').join('')}" class="ov-path"/>`;
+      if (lastPointer) for (const sb of g) for (const p of sb.pts) {
+        if (Math.hypot(p.x - lastPointer.x, p.y - lastPointer.y) > r) continue;
+        const q = sp(p); s += `<circle cx="${q.x}" cy="${q.y}" r="2.5" class="ov-segdot"/>`;
+      }
+    }
+    if (lastPointer) { const q = sp(lastPointer); s += `<circle cx="${q.x}" cy="${q.y}" r="${r * store.view.zoom}" class="ov-brush shade"/>`; }
+    return s;
+  },
 };
 
 // ---------- eraser ----------
@@ -647,19 +706,33 @@ export const knifeTool: Tool = {
       const b = store.bounds(it.id); if (!b || !rectsIntersect(b, lr)) continue;
       const wg = worldGeom(it);
       if (!wg.intersects(line)) continue;
-      const cut = wg.subtract(blade);
-      const islands = splitIslands(cut);
-      if (islands.length < 2) continue;
       const P = store.parentMatrix(it.id);
-      const pieces = islands.map((g, k) => { const c: PathItem = { ...JSON.parse(JSON.stringify(it)), id: uid(), name: `${it.name} ${k + 1}`, clip: false }; c.sub = fromPaper(intoParent(g, P)); delete c.shape; c.m = [1, 0, 0, 1, 0, 0]; return c; });
-      if (it.clip || cont[i + 1]?.clip) {
-        // keep clipped shading working: pieces become a group that acts as the clip base
-        const grp = newGroup(pieces, it.name); grp.clip = it.clip;
-        cont.splice(i, 1, grp);
-        newIds.push(grp.id); changed = true; continue;
+      const open = itemSub(it).every(sb => !sb.closed);
+      let geoms: paper.PathItem[] = [];
+      if (open) geoms = splitOpenAt(wg, line);
+      else {
+        // the thin blade tells which regions the cut separates; each piece then gets the blade strip
+        // back so neighbouring pieces meet exactly at the cut line with no visible gap
+        const islands = splitIslands(wg.subtract(blade));
+        if (islands.length < 2) continue;
+        geoms = islands.map(isl => {
+          const grown = wg.intersect(isl.unite(blade));
+          const parts = splitIslands(grown);
+          return parts.length > 1 ? parts.sort((x, y) => area(y) - area(x))[0] : grown;
+        });
       }
-      cont.splice(i, 1, ...pieces);
-      newIds.push(...pieces.map(p => p.id));
+      if (geoms.length < 2) continue;
+      const run = clipRun(cont, i);
+      const out: Item[] = [];
+      geoms.forEach((g, k) => {
+        const c = cloneItem(it) as PathItem; // fresh ids for the piece and its effects
+        c.name = `${it.name} ${k + 1}`; c.clip = false;
+        c.sub = fromPaper(intoParent(g, P)); delete c.shape; c.m = [1, 0, 0, 1, 0, 0];
+        delete c.wp; // a width profile no longer fits the new outline
+        out.push(c, ...run.map(r => cloneItem(r))); // shading / pattern layers stay clipped to every piece
+        newIds.push(c.id);
+      });
+      cont.splice(i, 1 + run.length, ...out);
       changed = true;
     }
     if (changed) { store.selection = newIds; store.commit('Knife'); store.emit('selection'); }
@@ -670,6 +743,20 @@ export const knifeTool: Tool = {
   },
 };
 let knifeShift = false;
+
+/** Splits open (stroke-only) paths wherever the cut line crosses them. */
+function splitOpenAt(g: paper.PathItem, line: paper.Path): paper.PathItem[] {
+  const paths: paper.Path[] = g instanceof paper.CompoundPath ? (g.children as paper.Path[]).map(c => c.clone({ insert: false } as any)) : [(g as paper.Path).clone({ insert: false } as any)];
+  const out: paper.Path[] = [];
+  for (let p of paths) {
+    const xs = p.getIntersections(line).map(x => x.offset).sort((a, b) => b - a);
+    if (!xs.length) { out.push(p); continue; }
+    for (const off of xs) { const rest = p.splitAt(off); if (rest && rest.length > 0.01) out.unshift(rest); }
+    if (p.length > 0.01) out.unshift(p);
+    void (p = p);
+  }
+  return out.length > paths.length ? out : [];
+}
 
 /** Splits a (compound) path into islands, keeping holes attached to the outer shape that contains them. */
 export function splitIslands(g: paper.PathItem): paper.PathItem[] {
