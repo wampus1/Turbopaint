@@ -35,7 +35,9 @@ export interface Prefs {
   /** What the plain scroll wheel does on the canvas (default: zoom). */
   wheel?: 'zoom' | 'pan';
   /** 'quality' (default, unoptimized) or 'optimized': quality turns off optimisations that change what you see (GPU-scaled previews, simplified thumbnails). */
-  perfMode?: 'optimized' | 'quality';
+  perfMode?: 'dynamic' | 'optimized' | 'quality';
+  /** the user picked a performance mode themselves (otherwise the default, Dynamic, applies) */
+  perfModeChosen?: boolean;
   /** the one-time "turn on optimized mode?" offer has been shown */
   perfPrompted?: boolean;
 }
@@ -77,7 +79,7 @@ class Store {
   opts: ToolOpts = { ...loadJSON(LS_OPTS, DEFAULT_OPTS), fillMode: 'fill' };
   prefs: Prefs = loadJSON(LS_PREFS, {
     snapGrid: false, snapObjects: true, snapPixel: false, gridSize: 20, showGrid: false,
-    outlineView: false, dimOutside: true, theme: 'dark', accent: 'red', keys: {}, pagesCollapsed: false, dockCollapsed: false, returnToSelect: true, navigator: true, pixelGrid: true, springTools: true, keymap: 'default', tilePreview: true, dockWidth: 0, pagesWidth: 0, uiScale: 1, rulers: true, guidesLocked: false, onion: false, onionNext: true, wheel: 'zoom', perfMode: 'quality',
+    outlineView: false, dimOutside: true, theme: 'dark', accent: 'red', keys: {}, pagesCollapsed: false, dockCollapsed: false, returnToSelect: true, navigator: true, pixelGrid: true, springTools: true, keymap: 'default', tilePreview: true, dockWidth: 0, pagesWidth: 0, uiScale: 1, rulers: true, guidesLocked: false, onion: false, onionNext: true, wheel: 'zoom', perfMode: 'dynamic',
   } as Prefs);
   recentColors: string[] = [];
   clipboard: Item[] = [];
@@ -241,6 +243,8 @@ class Store {
   liveUnhinted = false;
   /** Optimizations that change what you see (GPU-scaled previews, simplified/deferred previews) are on. */
   get optimized() { return this.prefs.perfMode === 'optimized'; }
+  /** Dynamic mode is the default unless a mode was chosen explicitly. */
+  fixPerfMode() { if (!this.prefs.perfModeChosen) this.prefs.perfMode = 'dynamic'; }
   /** effect regions clipped to the view (identical pixels; can be turned off for debugging) */
   optimizedFilters = true;
   /** During a live update: the only objects that changed (lets the canvas skip checking the rest), or null = anything. */
@@ -336,4 +340,5 @@ export function findIn(items: Item[], id: string, path: GroupItem[]): { item: It
 }
 
 export const store = new Store();
+store.fixPerfMode();
 (window as any).tpStore = store;

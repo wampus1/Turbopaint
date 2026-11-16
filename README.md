@@ -112,8 +112,16 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 - *Tight paint regions*: effect filters and shading masks are sized to the area they can touch.
 - *Panels*: a virtualised Layers list, idle-time thumbnails, a bitmap navigator and an overlay on its own layer.
 - *Undo history* is stored per object, and undo reuses unchanged objects.
-- **Unoptimized / Optimized** (Preferences → Performance). **Unoptimized is the default**: everything is drawn at full quality every frame. Optimized turns on the optimisations that change what you see while working: GPU-scaled pan, zoom, scale and rotate previews that are redrawn sharp when you pause, simplified thumbnails and navigator, and deferred thumbnails. Optimisations that never change the picture stay on in both modes.
-  - In Unoptimized mode, TurboPaint watches the frame rate while you work (dragging, zooming, editing; never while idle). If it stays below 30 fps for about two seconds, it asks **once** whether to turn on Optimized mode. Either answer is remembered, and the question never comes back. You can switch any time in Preferences.
+- **Dynamic / Optimized / Unoptimized** (Preferences → Performance). **Dynamic is the default.**
+  - *Dynamic* predicts how long a full repaint of the current page at the current view will take, and switches each visual-affecting optimisation on only when it's needed. The prediction is a cost model of what's on screen: each visible object's on-screen area, weighted by how expensive it is to paint (effects, patterns, masks, outlines, point count), plus a per-object overhead. The model is calibrated against measured repaint times as you work, and frames that come in slower than predicted push the estimate up (that extra fades within seconds). Each optimisation has its own trigger:
+    - GPU zoom preview: when a repaint of the view is predicted to take over ~14 ms.
+    - GPU scale/rotate preview: when repainting the selection is predicted to take over ~14 ms.
+    - Simplified thumbnails and navigator: when the page has many effects.
+    - Deferred thumbnails: on very large pages.
+    Features switch off again once the prediction drops well below the threshold, for example after zooming into a small area or switching to a lighter page. The status bar shows "⚡ Dynamic · N" while N optimisations are active; click it to open the settings.
+  - *Optimized* keeps all of those on all the time.
+  - *Unoptimized* draws everything at full quality every frame. In this mode, TurboPaint watches the frame rate while you work; if it stays below 30 fps for about two seconds, it asks **once** whether to switch to Optimized.
+  - Optimisations that never change the picture stay on in every mode. An existing install that never explicitly picked a mode moves to Dynamic; an explicit choice is kept.
 - *Measured* with 1,000 effect-heavy, overlapping objects in headless Chrome using *software* rendering (a real GPU is faster). Median frame times:
 
   | Action | Median frame time |

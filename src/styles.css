@@ -730,3 +730,6 @@ kbd { font-family: inherit; font-size: 0.625rem; font-weight: bold; padding: 1px
 .vp-chip button { border: none; background: transparent; color: inherit; font: inherit; font-size: 0.72rem; padding: 0.15rem 0.4rem; cursor: pointer; display: flex; align-items: center; }
 .vp-chip .vp-x .ic { width: 11px; height: 11px; }
 .vp-chip .vp-x:hover { color: var(--accent); }
+.st-perf { border: none; background: transparent; color: var(--text-dim); font: inherit; font-size: 0.68rem; padding: 0 0.4rem; cursor: pointer; white-space: nowrap; }
+.st-perf.on { color: var(--accent); }
+.st-perf:hover { color: var(--text-primary, inherit); }

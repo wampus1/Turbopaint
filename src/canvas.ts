@@ -3,6 +3,7 @@ import { renderPageBlocks, renderContextKey, RBlock } from './render';
 import { withClipRuns, clipBaseId } from './ops';
 import { splitForDrag, Split } from './split';
 import { whenIdle, settleAfter, cancelSettle } from './idle';
+import { perfOn, noteRepaint } from './perfmodel';
 import { patchBlocks, Slot } from './patch';
 import { tools, PEvt } from './tools/tool';
 import { Pt, clamp, inv } from './geom';
@@ -451,21 +452,20 @@ export function commitView() {
   placePageShadow();
   clipFilterRegions();
   chunks.forEach(c => layoutChunk(c, true));
+  noteRepaint();
 }
 function applyView() {
   endIsolation();
   const v = store.view, c = committed;
   if (!c) commitView();
-  else if (!store.optimized) {
-    // Unoptimized mode still never shows a scaled or resampled picture. A pan by a whole number of device
-    // pixels just moves the already painted layers (pixel-for-pixel what a repaint would draw); zooming,
-    // or panning past the painted margin, repaints.
+  else if (!(store.prefs.perfMode === 'optimized' || (Math.abs(v.zoom - c.zoom) > 1e-12 && perfOn('zoomPreview')))) {
+    // Unoptimized (and Dynamic while repaints are cheap) never shows a scaled or resampled picture. A pan by
+    // a whole number of device pixels just moves the already painted layers; zooming repaints.
     if (Math.abs(v.zoom - c.zoom) > 1e-12) {
       tight = true; commitView();
       // when zooming stops, repaint once with the off-screen margin back (needed for smooth panning)
       settleAfter('untight', () => { if (tight) { tight = false; commitView(); } }, 200);
-    }
-    else {
+    } else {
       if (tight) { tight = false; commitView(); }
       const dpr = window.devicePixelRatio || 1;
       const dx = Math.round((v.x - c.x) * dpr) / dpr, dy = Math.round((v.y - c.y) * dpr) / dpr;
@@ -478,6 +478,7 @@ function applyView() {
       }
     }
   } else {
+    if (tight) { tight = false; }
     const k = v.zoom / c.zoom;
     // keep the GPU-scaled picture from getting too blurry or too far off before repainting
     if (k > 4 || k < 0.25) commitView();

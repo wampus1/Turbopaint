@@ -6,6 +6,7 @@ import { paintPicker, paintCss } from './colorpicker';
 import { EFFECTS, effectDef, newEffect, PATTERNS, patternTile } from '../effects';
 import * as ops from '../ops';
 import { whenIdle, cancelIdle } from '../idle';
+import { perfOn } from '../perfmodel';
 import { decompose, translate, scaleM, rotateM, mul } from '../geom';
 import { renderItems } from '../render';
 import { run, shortcutFor } from '../commands';
@@ -358,7 +359,7 @@ function thumb(it: Item): HTMLElement {
   const hit = thumbCache.get(it.id);
   if (hit && hit.key === key) { box.innerHTML = hit.html; return box; }
   // not cached: drawn in idle time so building the list (selecting, scrolling) stays instant
-  if (!store.optimized) { box.innerHTML = makeThumb(it); return box; } // unoptimized: draw it right away
+  if (!perfOn('deferThumbs')) { box.innerHTML = makeThumb(it); return box; } // drawn right away unless deferring helps
   thumbQueue.push({ it, box });
   if (!thumbRunning) { thumbRunning = true; idleThumbs(); }
   return box;

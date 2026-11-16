@@ -10,6 +10,7 @@ import { paintButton, propsEl, layersEl, historyEl, renderProps, renderLayers, r
 import { modal } from './dialogs';
 import { pageToSVG } from '../render';
 import { whenIdle } from '../idle';
+import { perfOn, activePerf, PERF_FEATURES } from '../perfmodel';
 import { vpSel, setVpSel, removeVanishingPoint } from '../tools/detail';
 import { EFFECTS } from '../effects';
 import { fontSelect } from './fonts';
@@ -167,7 +168,20 @@ export function buildApp(root: HTMLElement) {
     sync(); store.on(w => { if (w === 'prefs' || w === 'doc') sync(); });
     return b;
   };
-  const status = h('div', { class: 'statusbar' }, hint, h('span', { class: 'grow' }), coords,
+  // performance mode badge: in Dynamic mode it lights up while visual optimisations are switched on
+  const perfBadge = h('button', { class: 'st-perf', onclick: () => run('app.prefs') });
+  let perfQueued = false;
+  const syncPerf = () => {
+    perfQueued = false;
+    const mode = store.prefs.perfMode || 'dynamic';
+    const act = mode === 'dynamic' ? activePerf() : mode === 'optimized' ? PERF_FEATURES.map(f => f.k) : [];
+    perfBadge.textContent = mode === 'dynamic' ? (act.length ? `⚡ Dynamic · ${act.length}` : 'Dynamic') : mode === 'optimized' ? 'Optimized' : 'Full quality';
+    perfBadge.classList.toggle('on', act.length > 0);
+    perfBadge.dataset.tip = (mode === 'dynamic' ? 'Dynamic performance mode' : mode === 'optimized' ? 'Optimized mode' : 'Unoptimized mode') + (act.length ? ': ' + PERF_FEATURES.filter(f => act.includes(f.k)).map(f => f.label).join(', ') : ': everything drawn at full quality') + ' · click for Preferences';
+  };
+  store.on(w => { if ((w === 'view' || w === 'doc' || w === 'prefs' || w === 'selection') && !perfQueued) { perfQueued = true; requestAnimationFrame(syncPerf); } });
+  requestAnimationFrame(syncPerf);
+  const status = h('div', { class: 'statusbar' }, hint, h('span', { class: 'grow' }), perfBadge, coords,
     toggle(I.magnet, 'Smart guides', 'snapObjects', 'view.snapObj'), toggle(I.grid, 'Show grid', 'showGrid', 'view.grid'),
     h('button', { class: 'st-toggle', 'data-tip': 'Snap to grid', 'data-key': shortcutFor('view.snapGrid'), html: '<span class="st-txt">#</span>', onclick: () => run('view.snapGrid') }),
     toggle(I.outline, 'Outline view', 'outlineView', 'view.outline'),
@@ -227,7 +241,7 @@ export function buildApp(root: HTMLElement) {
   let navGen = 0;
   const updateNavImage = () => {
     if (!store.prefs.navigator) return;
-    const svg = pageToSVG(store.doc, store.page, { bg: true, lite: store.optimized });
+    const svg = pageToSVG(store.doc, store.page, { bg: true, lite: perfOn('litePreviews') });
     if (navUrl) URL.revokeObjectURL(navUrl);
     navUrl = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
     const img = new Image(), gen = ++navGen, p = store.page, k = navScale(), dpr = window.devicePixelRatio || 1;
@@ -365,7 +379,7 @@ export function buildApp(root: HTMLElement) {
       const key = JSON.stringify(p.layers).length + ':' + p.w + 'x' + p.h + (p.bg || '') + hashish(p);
       let cached = thumbCache.get(p.id);
       if (!cached || cached.key !== key) {
-        const svg = pageToSVG(store.doc, p, { bg: true, lite: store.optimized });
+        const svg = pageToSVG(store.doc, p, { bg: true, lite: perfOn('litePreviews') });
         if (cached) URL.revokeObjectURL(cached.url);
         cached = { key, url: URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' })) };
         thumbCache.set(p.id, cached);

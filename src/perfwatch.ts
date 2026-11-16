@@ -4,6 +4,7 @@ import { store } from './store';
 import { stage } from './canvas';
 import { h } from './ui/dom';
 import { modal } from './ui/dialogs';
+import { noteFrame } from './perfmodel';
 
 const LOW_FPS = 30;
 /** Seconds of busy, slow frames needed before asking (so one hiccup doesn't trigger it). */
@@ -14,7 +15,8 @@ const busy = (ms = 400) => { busyUntil = Math.max(busyUntil, performance.now() +
 let pointerDown = false;
 
 let running = false, last = 0, frames = 0, spanStart = 0, slowTime = 0;
-const watching = () => !store.optimized && !store.prefs.perfPrompted;
+const offering = () => store.prefs.perfMode === 'quality' && !store.prefs.perfPrompted;
+const watching = () => offering() || store.prefs.perfMode === 'dynamic';
 
 function tick(now: number) {
   if (!watching()) { running = false; return; }
@@ -24,7 +26,9 @@ function tick(now: number) {
     if (!spanStart) spanStart = last;
     frames++;
     // judge in ~0.5 s windows: only time spent actively working counts
-    if (now - spanStart >= 500) {
+    noteFrame(dt);
+    if (now - spanStart >= 500 && !offering()) { frames = 0; spanStart = now; }
+    else if (now - spanStart >= 500) {
       const fps = (frames * 1000) / (now - spanStart);
       if (fps < LOW_FPS) slowTime += (now - spanStart) / 1000; else slowTime = Math.max(0, slowTime - 0.5);
       frames = 0; spanStart = now;
@@ -46,7 +50,7 @@ function ask(fps: number) {
     h('p', { class: 'hint' }, 'You can change this any time in Preferences → Performance. This question is only asked once.'));
   modal('Turn on Optimized mode?', body, [
     { label: 'Keep full quality' },
-    { label: 'Turn on Optimized mode', primary: true, run: () => { store.prefs.perfMode = 'optimized'; store.savePrefs(); store.emit('prefs'); store.emit('doc'); (window as any).tpToast?.('Optimized mode is on'); } },
+    { label: 'Turn on Optimized mode', primary: true, run: () => { store.prefs.perfMode = 'optimized'; store.prefs.perfModeChosen = true; store.savePrefs(); store.emit('prefs'); store.emit('doc'); (window as any).tpToast?.('Optimized mode is on'); } },
   ]);
 }
 
