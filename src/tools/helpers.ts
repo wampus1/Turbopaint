@@ -3,7 +3,9 @@ import { Item, cloneItem } from '../model';
 import { Pt, Rect, mul, inv, matStr, ptsBounds, rectCorners } from '../geom';
 import type { Mat } from '../model';
 import { cursorUpdate } from '../canvas';
+import { settleAfter, cancelSettle } from '../idle';
 import { clipRun, withClipRuns, transformSelection } from '../ops';
+import { splitForDrag, Split } from '../split';
 
 /** Remembers original item states so a drag can be re-applied from scratch every frame. */
 export class LiveEdit {
@@ -61,20 +63,46 @@ export class TransformPreview {
   W: Mat = [1, 0, 0, 1, 0, 0];
   private parts: { els: Element[]; m: Mat; P: Mat; orig: (string | null)[] }[] = [];
   private masks: { el: Element; orig: string[]; P: Mat }[] = [];
-  constructor(public ids: string[]) {
-    // masks hug their shapes, so their region travels with the drag (restored on release)
-    for (const id of withClipRuns(ids)) {
-      const mk = document.getElementById('mk-' + id); if (!mk) continue;
-      this.masks.push({ el: mk, orig: MASK_A.map(a => mk.getAttribute(a) || ''), P: store.parentMatrix(id) });
-    }
-    for (const id of withClipRuns(ids)) {
+  private split: Split | null = null;
+  private started = false;
+  private shown: Mat = [1, 0, 0, 1, 0, 0];
+  constructor(public ids: string[]) {}
+  /** Prepared on the first move (a plain click never pays for it). */
+  private start() {
+    this.started = true;
+    const all = withClipRuns(this.ids);
+    // dragged objects get their own layer: the rest of the drawing isn't repainted during the drag
+    this.split = splitForDrag(all);
+    for (const id of all) {
       const it = store.get(id); if (!it) continue;
-      const els = [document.getElementById('el-' + id), ...document.querySelectorAll(`[data-overlay-of="${id}"], #mk-${CSS.escape(id)} > *`)].filter(el => el && !(el.tagName === 'use' && el.getAttribute('href')?.startsWith('#el-'))) as Element[];
+      const own = this.split ? [...(this.split.clones.get(id) || []).slice(0, 1), ...(this.split.clones.get('ov:' + id) || [])]
+        : [document.getElementById('el-' + id), ...document.querySelectorAll(`[data-overlay-of="${id}"]`)];
+      const els = [...own, ...document.querySelectorAll(`#mk-${CSS.escape(id)} > *`)].filter(el => el && !(el.tagName === 'use' && el.getAttribute('href')?.startsWith('#el-'))) as Element[];
       this.parts.push({ els, m: it.m, P: store.parentMatrix(id), orig: els.map(e => e.getAttribute('transform')) });
+      const mk = document.getElementById('mk-' + id);
+      if (mk) this.masks.push({ el: mk, orig: MASK_A.map(a => mk.getAttribute(a) || ''), P: store.parentMatrix(id) });
     }
   }
   apply(W: Mat) {
+    if (!this.started) this.start();
     this.W = W;
+    const pure = Math.abs(W[0] - 1) + Math.abs(W[1]) + Math.abs(W[2]) + Math.abs(W[3] - 1) < 1e-9;
+    if (this.split) {
+      // the GPU transforms the dragged layer relative to what it currently shows (nothing is repainted);
+      // when scaling/rotating pauses, the objects are redrawn sharp at their real transform
+      const D = mul(W, inv(this.shown)), z = store.view.zoom, v = store.view;
+      const V: Mat = [z, 0, 0, z, v.x, v.y];
+      const S = mul(mul(V, D), inv(V));
+      this.split.live.style.transform = `matrix(${S.map(n => +n.toFixed(6)).join(',')})`;
+      if (!pure) settleAfter('drag-preview', () => this.settle(), 140); else cancelSettle('drag-preview');
+      return;
+    }
+    this.settle();
+  }
+  /** Draws the previewed transform for real (sharp), instead of as a GPU-transformed picture. */
+  private settle() {
+    const W = this.W;
+    if (this.split) { this.split.live.style.transform = ''; this.shown = W; }
     for (const mk of this.masks) {
       const [x, y, w, h] = mk.orig.map(Number);
       if (!isFinite(x) || w > 100000) continue;
@@ -91,8 +119,9 @@ export class TransformPreview {
   /** Bounds of a world rect after the current preview transform. */
   box(r: Rect): Rect { return ptsBounds(rectCorners(r, this.W)); }
   private restoreMasks() { this.masks.forEach(m => MASK_A.forEach((a, i) => m.el.setAttribute(a, m.orig[i]))); }
-  reset() { this.restoreMasks(); this.parts.forEach(p => p.els.forEach((el, i) => { const o = p.orig[i]; if (o === null) el.removeAttribute('transform'); else el.setAttribute('transform', o); })); this.W = [1, 0, 0, 1, 0, 0]; }
+  private unsplit() { this.split?.restore(); this.split = null; }
+  reset() { cancelSettle('drag-preview'); this.shown = [1, 0, 0, 1, 0, 0]; this.restoreMasks(); this.parts.forEach(p => p.els.forEach((el, i) => { const o = p.orig[i]; if (o === null) el.removeAttribute('transform'); else el.setAttribute('transform', o); })); this.unsplit(); this.W = [1, 0, 0, 1, 0, 0]; }
   moved() { const w = this.W; return Math.abs(w[0] - 1) + Math.abs(w[1]) + Math.abs(w[2]) + Math.abs(w[3] - 1) > 1e-6 || Math.abs(w[4]) + Math.abs(w[5]) > 1e-6; }
   /** Applies the previewed transform to the document. */
-  commit(label: string) { const W = this.W; this.restoreMasks(); transformSelection(W, this.ids); store.commit(label); }
+  commit(label: string) { const W = this.W; this.reset(); this.W = W; transformSelection(W, this.ids); store.commit(label); }
 }

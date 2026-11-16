@@ -431,7 +431,7 @@ registerTool({
     } else if (it.fill.t === 'linear' || it.fill.t === 'radial') {
       if (gDrag.which === 'p1') { it.fill.x1 = u.x; it.fill.y1 = u.y; } else { it.fill.x2 = u.x; it.fill.y2 = u.y; }
     }
-    store.live();
+    store.live([it.id]);
   },
   up() { if (gDrag) { gDrag = null; store.commit('Gradient'); store.emit('selection'); } },
   overlay() {

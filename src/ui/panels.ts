@@ -354,21 +354,46 @@ function thumb(it: Item): HTMLElement {
   const key = JSON.stringify(it);
   const hit = thumbCache.get(it.id);
   if (hit && hit.key === key) { box.innerHTML = hit.html; return box; }
+  // not cached: drawn in idle time so building the list (selecting, scrolling) stays instant
+  thumbQueue.push({ it, box });
+  if (!thumbRunning) { thumbRunning = true; idleThumbs(); }
+  return box;
+}
+const thumbQueue: { it: Item; box: HTMLElement }[] = [];
+let thumbRunning = false;
+function idleThumbs() {
+  const ric = (window as any).requestIdleCallback as ((cb: (d: { timeRemaining(): number }) => void, o?: { timeout: number }) => number) | undefined;
+  const step = (d?: { timeRemaining(): number }) => {
+    const until = performance.now() + 8;
+    while (thumbQueue.length && (d ? d.timeRemaining() > 2 : performance.now() < until)) {
+      const { it, box } = thumbQueue.shift()!;
+      if (!box.isConnected || !store.get(it.id)) continue;
+      const fresh = makeThumb(it);
+      box.innerHTML = fresh;
+    }
+    if (thumbQueue.length) { if (ric) ric(step, { timeout: 500 }); else setTimeout(() => step(), 16); }
+    else thumbRunning = false;
+  };
+  if (ric) ric(step, { timeout: 500 }); else setTimeout(() => step(), 16);
+}
+function makeThumb(it: Item): string {
+  const key = JSON.stringify(it);
+  const box = document.createElement('span');
   const b = store.localBox(it.id);
-  if (!b || (!b.w && !b.h)) return box;
+  if (!b || (!b.w && !b.h)) return '';
   const { defs, body } = renderItems(store.doc, [{ ...it, m: [1, 0, 0, 1, 0, 0], fx: [], opacity: 1, clip: false, visible: true } as Item], { noSync: true });
   const pad = Math.max(b.w, b.h) * 0.08 + 1;
   box.innerHTML = `<svg viewBox="${b.x - pad} ${b.y - pad} ${b.w + pad * 2} ${b.h + pad * 2}" preserveAspectRatio="xMidYMid meet"><defs>${defs.replace(/id="/g, 'id="t' + it.id).replace(/url\(#/g, 'url(#t' + it.id)}</defs>${body.replace(/ id="el-[^"]+"/g, '').replace(/url\(#/g, 'url(#t' + it.id)}</svg>`;
-  if (thumbCache.size > 2000) thumbCache.clear();
+  if (thumbCache.size > 4000) thumbCache.clear();
   thumbCache.set(it.id, { key, html: box.innerHTML });
-  return box;
+  return box.innerHTML;
 }
 function buildLayers() {
   layersStale = false;
   const p = store.page;
   layersEl.innerHTML = '';
   const list = h('div', { class: 'layer-list' });
-  const selSet = new Set(store.selection);
+  const rows: RowDesc[] = [];
   [...p.layers].reverse().forEach(l => {
     const active = l.id === store.layer.id;
     const open = !l.collapsed;
@@ -381,9 +406,10 @@ function buildLayers() {
     lrow.addEventListener('click', () => { store.activeLayer = l.id; store.scope = null; buildLayers(); store.emit('layer'); });
     lrow.addEventListener('contextmenu', e => { e.preventDefault(); store.activeLayer = l.id; layerMenu(e, l); });
     dnd(lrow, { kind: 'layer', id: l.id });
-    list.append(lrow);
-    if (open) itemRows(l.items, 1, list, selSet, l);
+    rows.push({ id: 'layer:' + l.id, make: () => lrow });
+    if (open) itemRows(l.items, 1, rows, l);
   });
+  layerRows = rows; layerList = list;
   const al = store.layer;
   const footer = h('div', { class: 'layer-foot' },
     h('div', { class: 'row' },
@@ -396,19 +422,62 @@ function buildLayers() {
       iconBtn(I.clip, 'Clip layer to layer below', () => { al.clip = !al.clip; commit('Clip layer'); buildLayers(); }, { cls: 'mini', active: !!al.clip }),
       h('span', { class: 'grow' }),
       iconBtn(I.trash, 'Delete layer', () => run('layer.delete'), { cls: 'mini' })));
+  const keepTop = prevScroll;
   layersEl.append(list, footer);
+  list.scrollTop = keepTop;
+  list.addEventListener('scroll', () => { prevScroll = list.scrollTop; if (!winQueued) { winQueued = true; requestAnimationFrame(() => { winQueued = false; renderWindow(); }); } });
+  renderWindow(true);
   const sk = store.selection.join();
-  if (sk !== lastScrollSel) { lastScrollSel = sk; const selRow = list.querySelector('.lrow.sel'); if (selRow) (selRow as HTMLElement).scrollIntoView({ block: 'nearest' }); }
+  if (sk !== lastScrollSel) { lastScrollSel = sk; scrollToSelected(); }
+}
+/*
+ * The layer list is virtualised: only the rows in (or near) view exist as DOM, so documents with
+ * thousands of objects rebuild it in a fraction of the time. Short lists are rendered in full.
+ */
+let layerRows: RowDesc[] = [];
+let layerList: HTMLElement | null = null;
+let prevScroll = 0, winQueued = false, rowH = 0, winFrom = -1, winTo = -1;
+const VIRTUAL_MIN = 150;
+function renderWindow(force = false) {
+  const list = layerList; if (!list) return;
+  const rows = layerRows;
+  if (rows.length < VIRTUAL_MIN) {
+    if (force) { list.textContent = ''; rows.forEach(r => list.append(r.make())); }
+    return;
+  }
+  if (!rowH) { const probe = rows[0].make(); list.append(probe); rowH = probe.getBoundingClientRect().height || 30; probe.remove(); }
+  const view = list.clientHeight || 400, top = list.scrollTop;
+  const from = Math.max(0, Math.floor(top / rowH) - 15), to = Math.min(rows.length, Math.ceil((top + view) / rowH) + 15);
+  if (!force && from === winFrom && to === winTo) return;
+  winFrom = from; winTo = to;
+  list.textContent = '';
+  list.append(h('div', { class: 'lspacer', style: { height: from * rowH + 'px' } }));
+  for (let i = from; i < to; i++) list.append(rows[i].make());
+  list.append(h('div', { class: 'lspacer', style: { height: (rows.length - to) * rowH + 'px' } }));
+}
+function scrollToSelected() {
+  const list = layerList; if (!list || !store.selection.length) return;
+  const i = layerRows.findIndex(r => r.id === store.selection[0]); if (i < 0) return;
+  if (layerRows.length < VIRTUAL_MIN) { (list.querySelector('.lrow.sel') as HTMLElement | null)?.scrollIntoView({ block: 'nearest' }); return; }
+  const y = i * (rowH || 30), view = list.clientHeight || 400;
+  if (y < list.scrollTop || y + (rowH || 30) > list.scrollTop + view) { list.scrollTop = Math.max(0, y - view / 2); prevScroll = list.scrollTop; renderWindow(true); }
 }
 function toggleBtn(icon: string, tipText: string, on: boolean, fn: () => void) {
   return h('button', { class: 'ltoggle' + (on ? ' on' : ''), 'data-tip': tipText, html: icon, onclick: (e: MouseEvent) => { e.stopPropagation(); fn(); buildLayers(); } });
 }
-function itemRows(items: Item[], depth: number, list: HTMLElement, selSet: Set<string>, layer: Layer) {
+interface RowDesc { id: string; make: () => HTMLElement }
+function itemRows(items: Item[], depth: number, out: RowDesc[], layer: Layer) {
   for (let i = items.length - 1; i >= 0; i--) {
     const it = items[i];
     const isGroup = it.type === 'group';
     const open = expanded.has(it.id);
-    const row = h('div', { class: 'lrow item' + (selSet.has(it.id) ? ' sel' : '') + (it.visible ? '' : ' hidden-row') + (it.clip ? ' clipped' : ''), draggable: 'true', 'data-lid': it.id, style: { paddingLeft: depth * 14 + 'px' } },
+    out.push({ id: it.id, make: () => itemRow(it, depth, layer, isGroup, open) });
+    if (isGroup && open) itemRows(it.children, depth + 1, out, layer);
+  }
+}
+function itemRow(it: Item, depth: number, layer: Layer, isGroup: boolean, open: boolean): HTMLElement {
+  {
+    const row = h('div', { class: 'lrow item' + (store.selection.includes(it.id) ? ' sel' : '') + (it.visible ? '' : ' hidden-row') + (it.clip ? ' clipped' : ''), draggable: 'true', 'data-lid': it.id, style: { paddingLeft: depth * 14 + 'px' } },
       isGroup ? h('button', { class: 'lcaret' + (open ? ' open' : ''), html: I.chevronRight, onclick: (e: MouseEvent) => { e.stopPropagation(); open ? expanded.delete(it.id) : expanded.add(it.id); buildLayers(); } }) : h('span', { class: 'lcaret-sp' }),
       it.clip ? h('span', { class: 'lclip', 'data-tip': 'Clipped to the item below' }, '↳') : null,
       thumb(it),
@@ -424,8 +493,7 @@ function itemRows(items: Item[], depth: number, list: HTMLElement, selSet: Set<s
     });
     row.addEventListener('contextmenu', e => { e.preventDefault(); if (!store.selection.includes(it.id)) store.select([it.id]); (window as any).tpContext?.(e); });
     dnd(row, { kind: 'item', id: it.id });
-    list.append(row);
-    if (isGroup && open) itemRows(it.children, depth + 1, list, selSet, layer);
+    return row;
   }
 }
 function dnd(row: HTMLElement, src: { kind: 'item' | 'layer'; id: string }) {
@@ -509,11 +577,12 @@ function syncLayerSelection(): boolean {
   const list = layersEl.querySelector('.layer-list'); if (!list) return false;
   const sel = new Set(store.selection);
   // a selected object hidden inside a collapsed group/layer needs the full rebuild (which opens it)
-  for (const id of sel) if (!list.querySelector(`[data-lid="${CSS.escape(id)}"]`)) return false;
+  const known = new Set(layerRows.map(r => r.id));
+  for (const id of sel) if (!known.has(id)) return false;
   list.querySelectorAll<HTMLElement>('.lrow.item').forEach(r => r.classList.toggle('sel', sel.has(r.dataset.lid!)));
   list.querySelectorAll<HTMLElement>('.lrow.layer').forEach(r => r.classList.toggle('active', r.dataset.layer === store.layer.id));
   const sk = store.selection.join();
-  if (sk !== lastScrollSel) { lastScrollSel = sk; const selRow = list.querySelector('.lrow.sel'); if (selRow) (selRow as HTMLElement).scrollIntoView({ block: 'nearest' }); }
+  if (sk !== lastScrollSel) { lastScrollSel = sk; scrollToSelected(); }
   return true;
 }
 store.on(w => { if (w === 'doc' || w === 'history' || w === 'layer' || w === 'pages') layersStale = true; });

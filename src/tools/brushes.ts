@@ -436,7 +436,7 @@ export const smoothTool: Tool = {
       delete it.shape; it.m = [1, 0, 0, 1, 0, 0];
     }
     drawing = smoothTargets.length > 0; smoothMoved = false; smoothLast = { x: e.x, y: e.y };
-    if (drawing) { smoothStep(e, store.opts.smoothStrength * 0.45); store.live(); }
+    if (drawing) { smoothStep(e, store.opts.smoothStrength * 0.45); store.live(smoothTargets); }
   },
   move(e) {
     if (!drawing || !smoothLast) { requestOverlay(); return; }
@@ -451,7 +451,7 @@ export const smoothTool: Tool = {
       smoothStep(smoothLast, k);
       d -= step;
     }
-    store.live();
+    store.live(smoothTargets);
   },
   up() { drawing = false; smoothLast = null; if (smoothMoved) store.commit('Smooth'); },
   hover() { requestOverlay(); },

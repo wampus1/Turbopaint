@@ -1,6 +1,8 @@
 import { store } from './store';
-import { renderPageBlocks, renderContextKey } from './render';
-import { withClipRuns } from './ops';
+import { renderPageBlocks, renderContextKey, RBlock } from './render';
+import { withClipRuns, clipBaseId } from './ops';
+import { splitForDrag, Split } from './split';
+import { whenIdle, settleAfter, cancelSettle } from './idle';
 import { patchBlocks, Slot } from './patch';
 import { tools, PEvt } from './tools/tool';
 import { Pt, clamp } from './geom';
@@ -50,8 +52,37 @@ let defSlots: Slot[] = [], bodySlots: Slot[] = [];
 let lastFrame = '', lastOnion = '', lastGhosts = '', lastGrid = '';
 /** Forces the next render to rebuild the canvas from scratch. */
 export function resetCanvasCache() { defSlots = []; bodySlots = []; artDefs.textContent = ''; content.textContent = ''; lastOnion = lastGhosts = lastGrid = lastFrame = ''; }
+/*
+ * Live-edit isolation: while the same objects are edited live (colour picker, Properties sliders, reshaping…),
+ * they are mirrored in their own layer (see split.ts) so each frame repaints only them, not everything
+ * around them. It ends on the next normal render (commit/undo…), a view change, a click, or after a pause.
+ */
+let iso: { key: string; split: Split } | null = null;
+export function endIsolation() { if (iso) { const s = iso.split; iso = null; s.restore(); } }
+function isolate(ids: string[]) {
+  const key = ids.join();
+  if (iso && iso.key === key) { if (!iso.split.refresh()) endIsolation(); }
+  else { endIsolation(); const sp = splitForDrag(ids); if (sp) iso = { key, split: sp }; }
+  if (iso) whenIdle('iso', endIsolation, 500);
+}
+/** The markup of the isolated objects' blocks, grouped by layer (null if they can't be found). */
+function isoParts(blocks: RBlock[], ids: Set<string>, bases: Set<string>): { open: string; html: string }[] | null {
+  const out: { open: string; html: string }[] = [];
+  // the identifying attribute is always the first one, so this never scans long path data
+  const re = /^<[a-z]+ (?:id="el-([^"]+)"|mask="url\(#mk-([^)]+)\)"|data-overlay-of="([^"]+)")/;
+  for (const b of blocks) {
+    if (!b.kids || !b.open) continue;
+    for (const k of b.kids) {
+      const m = re.exec(k); if (!m) continue;
+      // an object's own block, or the shading group / outline overlay of its shape
+      if ((m[1] && ids.has(m[1])) || (m[2] && bases.has(m[2])) || (m[3] && ids.has(m[3]))) out.push({ open: b.open, html: k });
+    }
+  }
+  return out.length ? out : null;
+}
 export function renderDoc() {
   const p = store.page;
+  if (!store.liveHint) endIsolation();
   // hinted live update (e.g. recolouring the selection): only those objects, their shading and the groups holding them can have changed
   let check: Set<string> | null = null;
   if (store.liveHint) {
@@ -61,7 +92,20 @@ export function renderDoc() {
   const { defs, blocks } = renderPageBlocks(store.doc, p, { outline: store.prefs.outlineView, hidden, cache: renderContextKey(store.doc, store.prefs.outlineView), check });
   // only the objects (and defs) whose markup changed are re-parsed; everything else keeps its DOM nodes
   defSlots = patchBlocks(artDefs, defSlots, defs);
-  bodySlots = patchBlocks(content, bodySlots, blocks);
+  const hintIds = store.liveHint && store.liveHint.length ? withClipRuns(store.liveHint) : null;
+  if (hintIds && iso && iso.key === hintIds.join()) {
+    // already isolated: redraw just those objects in their own layer; the main layer keeps its (hidden)
+    // copies untouched until the edit ends, so it needs no repaint at all
+    const bases = new Set<string>(); hintIds.forEach(id => bases.add(clipBaseId(id) || id));
+    const parts = isoParts(blocks, new Set(hintIds), bases);
+    // only valid if nothing else changed (e.g. a layer's opacity): otherwise patch the page normally
+    const sameFrame = blocks.length === bodySlots.length && blocks.every((b, i) => b.kids ? b.open === bodySlots[i].open && b.kids.length === bodySlots[i].kids?.length : b.s === bodySlots[i].s);
+    if (parts && sameFrame) { iso.split.setLive(parts); whenIdle('iso', endIsolation, 500); }
+    else { endIsolation(); bodySlots = patchBlocks(content, bodySlots, blocks); }
+  } else {
+    bodySlots = patchBlocks(content, bodySlots, blocks);
+    if (hintIds) isolate(hintIds);
+  }
   const res = store.doc.res || 1;
   const frame = `${p.w}|${p.h}|${p.bg}|${store.prefs.dimOutside}|${res}`;
   if (frame !== lastFrame) {
@@ -132,21 +176,22 @@ function renderGrid() {
  * The layer extends past the stage on every side so panning doesn't reveal empty edges.
  */
 let committed: { x: number; y: number; zoom: number } | null = null;
-let viewTimer = 0, mx = 0, my = 0;
+let mx = 0, my = 0;
 function sizeArt() {
   const r = stage.getBoundingClientRect();
   mx = Math.round(r.width * 0.5); my = Math.round(r.height * 0.5);
   Object.assign(art.style, { left: -mx + 'px', top: -my + 'px', width: r.width + 2 * mx + 'px', height: r.height + 2 * my + 'px', transformOrigin: `${mx}px ${my}px` });
   commitView();
 }
-function commitView() {
-  clearTimeout(viewTimer);
+export function commitView() {
+  cancelSettle('view');
   const v = store.view;
   committed = { ...v };
   art.style.transform = '';
   viewport.setAttribute('transform', `translate(${v.x + mx} ${v.y + my}) scale(${v.zoom})`);
 }
 function applyView() {
+  endIsolation();
   const v = store.view, c = committed;
   if (!c) commitView();
   else {
@@ -155,9 +200,8 @@ function applyView() {
     if (k > 4 || k < 0.25) commitView();
     else {
       art.style.transform = `translate(${v.x - k * c.x}px, ${v.y - k * c.y}px) scale(${k})`;
-      clearTimeout(viewTimer);
-      const settle = () => { if (pressed?.pan) { viewTimer = window.setTimeout(settle, 120); return; } commitView(); };
-      viewTimer = window.setTimeout(settle, 160);
+      const settle = () => { if (pressed?.pan) { settleAfter('view', settle); return; } commitView(); };
+      settleAfter('view', settle, 160);
     }
   }
   requestOverlay();
@@ -252,6 +296,7 @@ export function cursorUpdate() {
 }
 
 stage.addEventListener('pointerdown', e => {
+  endIsolation(); // isolated (mirrored) objects can't be clicked
   if (e.target === textEditor) return;
   if (textEditing()) { textEditor.blur(); }
   (document.activeElement as HTMLElement | null)?.blur?.();

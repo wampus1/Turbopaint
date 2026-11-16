@@ -212,17 +212,28 @@ export function buildApp(root: HTMLElement) {
   };
   store.on(w => { if (w === 'pages' || w === 'prefs' || w === 'opts') renderPatBar(true); else if (w === 'doc') renderPatBar(); });
   // ---------- navigator (mini-map) for working zoomed in on details ----------
-  const navImg = h('img', { alt: '' }) as HTMLImageElement;
+  // a bitmap (not a live SVG image): an SVG <img> of the whole drawing re-rasterises every time the box over it moves
+  const navImg = h('canvas', { class: 'nav-img' }) as HTMLCanvasElement;
   const navView = h('div', { class: 'nav-view' });
   const nav = h('div', { class: 'navigator', 'data-tip': 'Navigator: drag to move around' }, navImg, navView);
   canvasWrap.append(nav);
   let navUrl = '', navTimer = 0;
   const navScale = () => { const p = store.page; const W = 150; return Math.min(W / p.w, 110 / p.h); };
+  let navGen = 0;
   const updateNavImage = () => {
+    if (!store.prefs.navigator) return;
     const svg = pageToSVG(store.doc, store.page, { bg: true, lite: true });
     if (navUrl) URL.revokeObjectURL(navUrl);
     navUrl = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
-    navImg.src = navUrl;
+    const img = new Image(), gen = ++navGen, p = store.page, k = navScale(), dpr = window.devicePixelRatio || 1;
+    img.onload = () => {
+      if (gen !== navGen) return;
+      navImg.width = Math.max(1, Math.round(p.w * k * dpr)); navImg.height = Math.max(1, Math.round(p.h * k * dpr));
+      const c = navImg.getContext('2d'); if (!c) return;
+      c.clearRect(0, 0, navImg.width, navImg.height);
+      c.drawImage(img, 0, 0, navImg.width, navImg.height);
+    };
+    img.src = navUrl;
   };
   const updateNav = () => {
     const r = stage.getBoundingClientRect(), p = store.page, v = store.view;
@@ -233,7 +244,8 @@ export function buildApp(root: HTMLElement) {
     const k = navScale();
     nav.style.width = p.w * k + 'px'; nav.style.height = p.h * k + 'px';
     const x0 = Math.max(0, tl.x), y0 = Math.max(0, tl.y), x1 = Math.min(p.w, br.x), y1 = Math.min(p.h, br.y);
-    Object.assign(navView.style, { left: x0 * k + 'px', top: y0 * k + 'px', width: Math.max(2, (x1 - x0) * k) + 'px', height: Math.max(2, (y1 - y0) * k) + 'px' });
+    // moved with a transform so the browser only re-composites it
+    Object.assign(navView.style, { transform: `translate(${x0 * k}px, ${y0 * k}px)`, width: Math.max(2, (x1 - x0) * k) + 'px', height: Math.max(2, (y1 - y0) * k) + 'px' });
     void v;
   };
   nav.addEventListener('pointerdown', e => {

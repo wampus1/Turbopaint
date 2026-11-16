@@ -98,16 +98,24 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 
 **Interface**: drag the edges of the costume list and the right-hand panel to resize them (double-click to reset). Preferences → Interface size scales everything (also Ctrl+Alt+= / Ctrl+Alt+-). Labels collapse to icons when space is short. Layers rename in place with a double-click.
 
-**Performance** (built for 1,000+ objects with effects, patterns, shading and complex paths):
-- *Incremental canvas*: each object's markup is cached and only rebuilt when its data changes. Only changed objects are re-parsed into the page, and unchanged nodes are never moved.
-- *Hinted live updates*: recolouring, Properties edits and reshaping tell the canvas which objects changed, so nothing else is re-checked.
-- *Pan & zoom on the GPU*: the drawing is its own compositor layer. During a gesture only a CSS transform changes, and the drawing is repainted sharp once the gesture ends.
-- *Tight paint regions*: effect filters are sized to how far each effect can reach. Shading masks hug their shape, so editing one object never repaints the whole canvas.
-- *Drags*: moving, scaling and rotating only update the moved objects' transforms. The document is rebuilt once when you let go.
-- *Panels*: Properties and Layers refresh once live changes settle. Selecting only restyles the existing layer rows. Off-screen rows skip layout and painting, and thumbnails are cached.
-- *Undo history* is stored per object. Each step only keeps what changed, and undo reuses unchanged objects, so their rendering stays cached.
-- *Previews*: the navigator, page thumbnails and autosave run when the browser is idle, and previews skip filter effects.
-- Measured with 1,000 objects in headless Chrome using *software* rendering (a GPU is faster): live edits about 30–50 fps, pan/zoom about 35–40 fps, dragging an object about 23 fps, click-select 35 ms.
+**Performance** (built for 1,000+ objects with effects, patterns, shading and complex paths). The techniques come from how other editors handle big scenes: Excalidraw's static/interactive canvas split, tldraw's culling and spatial checks, and Figma/Penpot raster caching.
+- *Interactive layer split*: when you drag, scale, rotate or reshape, or make a live edit (colour picker, Properties), the objects involved move into their own GPU layer. Whichever is smaller, the objects above or the objects below them, moves into another, so stacking order is kept. The rest of the drawing stays painted. Moving is then pure compositing. Scaling and rotating transform the layer on the GPU and redraw sharp whenever you pause. Live edits redraw only the edited objects. The split is skipped automatically when it can't keep the exact look, for example blend modes across layers, layer effects, or objects inside groups.
+- *Incremental canvas*: each object's markup is cached and only rebuilt when its data changes. Live edits say which objects changed, so nothing else is re-checked. Only changed objects are re-parsed into the page.
+- *Pan & zoom on the GPU*: during a gesture only a CSS transform changes. The drawing is repainted sharp only after several quiet frames, so a single slow frame can't set off a chain of repaints.
+- *Tight paint regions*: effect filters and shading masks are sized to the area they can actually touch.
+- *Panels*: the Layers list is virtualised, so only rows in view exist and long documents rebuild it quickly. Thumbnails are drawn in idle time. Selecting only restyles rows. The navigator mini-map is a bitmap, and the selection overlay has its own layer, so neither repaints the drawing.
+- *Undo history* is stored per object, and undo reuses unchanged objects.
+- *Measured* with 1,000 effect-heavy, overlapping objects in headless Chrome using *software* rendering (a real GPU is faster). Median frame times:
+
+  | Action | Median frame time |
+  |---|---|
+  | Idle, hover, pan, zoom | 17 ms (60 fps) |
+  | Move, scale and rotate drags | 17 ms (60 fps) |
+  | Marquee selection, brush strokes | 17 ms (60 fps) |
+  | Live edits (colour picker, Properties) | 17 ms (60 fps) |
+  | Reshape point drags | ~20 ms (~50 fps) |
+
+  Commit is about 60–80 ms and undo about 60–110 ms. The first frame of a drag or live edit sets up the layer split, which costs one full repaint in a very dense scene.
 
 **Project resolution** (File → Project resolution…, or when creating a drawing): pick a scale ratio (0.5×, 1×, 1.5×, 2×, 3×, 4× or a custom value). Every page and everything on it is scaled, including outlines, effects, patterns, text and guides, so the art looks the same with more room for detail. Scratch / TurboWarp export keeps the original size: the SVG declares the 1× size, and PNG costumes are rendered at Scratch's 2× bitmap resolution. Normal 1× costumes imported from a .sprite3 are scaled up to the project's resolution.
 

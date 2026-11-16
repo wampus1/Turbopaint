@@ -69,7 +69,7 @@ registerTool({
     const { p, k } = wDrag.hit;
     const d = Math.hypot(e.x - p.x, e.y - p.y);
     it.wp[wDrag.idx].w = Math.max(0, Math.min(20, (2 * d) / (it.sw * k)));
-    store.live();
+    store.live([it.id]);
   },
   up() { if (wDrag) { wDrag = null; store.commit('Width'); } },
   overlay() {

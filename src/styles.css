@@ -174,7 +174,7 @@ kbd { font-family: inherit; font-size: 0.625rem; font-weight: bold; padding: 1px
 .stage.drop { outline: 3px dashed var(--accent); outline-offset: -6px; }
 .stage svg.art, .stage svg.overlay { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 .stage svg.art { will-change: transform; }
-.stage svg.overlay { pointer-events: none; overflow: visible; }
+.stage svg.overlay { pointer-events: none; overflow: visible; will-change: transform; } /* own layer: redrawing handles never repaints the page */
 .assets-svg { position: absolute; width: 0; height: 0; }
 #artboard-bg { filter: drop-shadow(0 2px 10px #0006); }
 #artboard-border { stroke: var(--ui-border); stroke-width: 1; }
@@ -551,8 +551,8 @@ kbd { font-family: inherit; font-size: 0.625rem; font-weight: bold; padding: 1px
 /* navigator & detail aids */
 .navigator { position: absolute; left: 0.6rem; bottom: 0.6rem; display: none; border: 1px solid var(--ui-border); border-radius: 0.3rem; overflow: hidden; background: var(--checker); box-shadow: 0 2px 8px #0006; cursor: pointer; z-index: 3; }
 .navigator.on { display: block; }
-.navigator img { width: 100%; height: 100%; display: block; pointer-events: none; }
-.nav-view { position: absolute; border: 2px solid var(--accent); background: #ffffff1a; border-radius: 2px; pointer-events: none; box-shadow: 0 0 0 999px #0000004d; }
+.navigator img, .navigator .nav-img { width: 100%; height: 100%; display: block; pointer-events: none; }
+.nav-view { position: absolute; left: 0; top: 0; will-change: transform; border: 2px solid var(--accent); background: #ffffff1a; border-radius: 2px; pointer-events: none; box-shadow: 0 0 0 999px #0000004d; }
 .ov-pixgrid { stroke: #00000038; stroke-width: 1; fill: none; mix-blend-mode: normal; }
 .ov-lazy { stroke: var(--accent); stroke-width: 1; stroke-dasharray: 3 2; }
 .ov-lazy-r { fill: none; stroke: var(--accent); stroke-width: 1; opacity: 0.35; }
@@ -711,3 +711,6 @@ kbd { font-family: inherit; font-size: 0.625rem; font-weight: bold; padding: 1px
 .layer-list .lrow { content-visibility: auto; contain-intrinsic-size: auto 30px; }
 .res-pick { display: flex; gap: 0.4rem; align-items: center; flex-wrap: wrap; }
 .res-info { font-size: 0.75rem; color: var(--text-dim); margin: 0.25rem 0 0.4rem; font-variant-numeric: tabular-nums; }
+/* interactive layers used while dragging (see split.ts) */
+.stage svg.art-live, .stage svg.art-above { position: absolute; will-change: transform; pointer-events: none; overflow: visible; }
+.lspacer { flex: none; }
