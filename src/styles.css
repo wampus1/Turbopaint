@@ -721,3 +721,4 @@ kbd { font-family: inherit; font-size: 0.625rem; font-weight: bold; padding: 1px
 .ov-radius { fill: #fff; stroke: var(--accent); stroke-width: 1.5; }
 .ov-pivot circle { fill: none; stroke: var(--accent); stroke-width: 1.5; } .ov-pivot path { stroke: var(--accent); stroke-width: 1; }
 .ov-gstop.sel { stroke: var(--accent); stroke-width: 2.5; }
+.perf-ask p { margin: 0 0 0.6rem; line-height: 1.45; }

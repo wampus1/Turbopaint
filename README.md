@@ -106,7 +106,8 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 - *Tight paint regions*: effect filters and shading masks are sized to the area they can touch.
 - *Panels*: a virtualised Layers list, idle-time thumbnails, a bitmap navigator and an overlay on its own layer.
 - *Undo history* is stored per object, and undo reuses unchanged objects.
-- **Optimized / Unoptimized** (Preferences → Performance). Optimized is the default. Unoptimized turns off the optimisations that change what you see while working: GPU-scaled pan, zoom, scale and rotate previews, simplified thumbnails and navigator, and deferred thumbnails. Everything is then drawn at full quality every frame. Optimisations that never change the picture stay on in both modes.
+- **Unoptimized / Optimized** (Preferences → Performance). **Unoptimized is the default**: everything is drawn at full quality every frame. Optimized turns on the optimisations that change what you see while working: GPU-scaled pan, zoom, scale and rotate previews that are redrawn sharp when you pause, simplified thumbnails and navigator, and deferred thumbnails. Optimisations that never change the picture stay on in both modes.
+  - In Unoptimized mode, TurboPaint watches the frame rate while you work (dragging, zooming, editing; never while idle). If it stays below 30 fps for about two seconds, it asks **once** whether to turn on Optimized mode. Either answer is remembered, and the question never comes back. You can switch any time in Preferences.
 - *Measured* with 1,000 effect-heavy, overlapping objects in headless Chrome using *software* rendering (a real GPU is faster). Median frame times:
 
   | Action | Median frame time |

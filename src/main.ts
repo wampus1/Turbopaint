@@ -59,6 +59,8 @@ store.on(w => {
 });
 window.addEventListener('beforeunload', () => { autosave(); });
 void renderDoc;
+import { initPerfWatch } from './perfwatch';
+initPerfWatch();
 // handles for automated tests / scripting
 import * as modelApi from './model';
 import { newEffect as newFx } from './effects';

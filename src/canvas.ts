@@ -382,7 +382,7 @@ export function commitView() {
 function applyView() {
   endIsolation();
   const v = store.view, c = committed;
-  if (!c || store.prefs.perfMode === 'quality') commitView(); // unoptimized mode: always draw the real view
+  if (!c || !store.optimized) commitView(); // unoptimized mode: always draw the real view
   else {
     const k = v.zoom / c.zoom;
     // keep the GPU-scaled picture from getting too blurry or too far off before repainting

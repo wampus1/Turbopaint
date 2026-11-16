@@ -33,8 +33,10 @@ export interface Prefs {
   returnToSelect: boolean; navigator: boolean; pixelGrid: boolean; springTools: boolean; keymap: string; tilePreview: boolean; dockWidth: number; pagesWidth: number; uiScale: number; rulers: boolean; guidesLocked: boolean; onion: boolean; onionNext: boolean;
   /** What the plain scroll wheel does on the canvas (default: zoom). */
   wheel?: 'zoom' | 'pan';
-  /** 'optimized' (default) or 'quality': quality turns off optimisations that change what you see (GPU-scaled previews, simplified thumbnails). */
+  /** 'quality' (default, unoptimized) or 'optimized': quality turns off optimisations that change what you see (GPU-scaled previews, simplified thumbnails). */
   perfMode?: 'optimized' | 'quality';
+  /** the one-time "turn on optimized mode?" offer has been shown */
+  perfPrompted?: boolean;
 }
 
 const LS_PREFS = 'turbopaint.prefs.v1';
@@ -74,7 +76,7 @@ class Store {
   opts: ToolOpts = { ...loadJSON(LS_OPTS, DEFAULT_OPTS), fillMode: 'fill' };
   prefs: Prefs = loadJSON(LS_PREFS, {
     snapGrid: false, snapObjects: true, snapPixel: false, gridSize: 20, showGrid: false,
-    outlineView: false, dimOutside: true, theme: 'dark', accent: 'red', keys: {}, pagesCollapsed: false, dockCollapsed: false, returnToSelect: true, navigator: true, pixelGrid: true, springTools: true, keymap: 'default', tilePreview: true, dockWidth: 0, pagesWidth: 0, uiScale: 1, rulers: true, guidesLocked: false, onion: false, onionNext: true, wheel: 'zoom',
+    outlineView: false, dimOutside: true, theme: 'dark', accent: 'red', keys: {}, pagesCollapsed: false, dockCollapsed: false, returnToSelect: true, navigator: true, pixelGrid: true, springTools: true, keymap: 'default', tilePreview: true, dockWidth: 0, pagesWidth: 0, uiScale: 1, rulers: true, guidesLocked: false, onion: false, onionNext: true, wheel: 'zoom', perfMode: 'quality',
   } as Prefs);
   recentColors: string[] = [];
   clipboard: Item[] = [];
@@ -237,7 +239,7 @@ class Store {
   /** During a live update with no hint (the canvas checks the selection plus a rotating slice of the rest). */
   liveUnhinted = false;
   /** Optimizations that change what you see (GPU-scaled previews, simplified/deferred previews) are on. */
-  get optimized() { return this.prefs.perfMode !== 'quality'; }
+  get optimized() { return this.prefs.perfMode === 'optimized'; }
   /** During a live update: the only objects that changed (lets the canvas skip checking the rest), or null = anything. */
   liveHint: string[] | null = null;
   /** Live update where only the selected objects changed. */
