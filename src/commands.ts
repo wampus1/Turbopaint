@@ -140,7 +140,7 @@ add('brush.newPage', 'New brush page (draw a tip with every tool)', 'Library', [
 add('brush.fromPage', 'Use this costume as a brush', 'Library', [], () => pat.pageToBrush(), () => !store.page.brush);
 add('brush.stopPage', 'Stop using this costume as a brush', 'Library', [], () => pat.stopPageBrush(), () => !!store.page.brush);
 add('pattern.back', 'Back to costume', 'Page', ['shift+`'], () => pat.backFromPattern(), () => !!pat.patternReturnPage());
-add('brush.fromSelection', 'Make brush tip from selection', 'Library', ['mod+alt+u'], () => pat.brushFromSelection(), has);
+add('brush.fromSelection', 'Make brush tip from selection', 'Library', ['mod+alt+j'], () => pat.brushFromSelection(), has);
 add('page.toggleLast', 'Switch to previous page', 'Page', ['`'], () => pat.togglePreviousPage());
 add('page.makeCostume', 'Make this a normal costume', 'Page', [], () => pat.makeCostume(), () => !pat.isCostume(store.page));
 add('fx.clear', 'Clear effects', 'Effects', [], () => { store.selected().forEach(i => (i.fx = [])); store.commit('Clear effects'); store.emit('selection'); }, has);

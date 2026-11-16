@@ -148,7 +148,7 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 
 **Library workflow (patterns, brushes, symbols)**:
 - The pages panel groups pages into **Costumes**, **Patterns**, **Brushes** and **Symbols**. Click a section header to collapse it. Each section's **+** makes a new tile. If something is selected, it makes the tile from the selection.
-- The round **+** button at the bottom lists everything you can add, including *Brush tip from selection* (Ctrl+Alt+U).
+- The round **+** button at the bottom lists everything you can add, including *Brush tip from selection* (Ctrl+Alt+J).
 - On a pattern, brush or symbol page, the bar on top always offers **← Back to** your costume (Shift+\`). **Make costume** turns the page back into a normal costume.
 - **\`** switches between the current page and the previous one.
 - In the brush tip picker, **From selection** makes a tip and starts painting with it, and double-clicking a custom tip opens it for editing. The pattern library in the Fill picker has a **+** tile for new patterns.
