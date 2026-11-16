@@ -1,0 +1,427 @@
+// Tiled progressive rendering. In heavy conditions the canvas stops asking the browser to draw the whole
+// drawing at once (which stalls frames) and draws it itself, in small square tiles, a few per frame:
+//   1. the page background appears in every tile that has nothing to show yet, straight away;
+//   2. each tile is drawn plainly first (no effects), nearest the middle of the screen first;
+//   3. then each tile gets its full detail (effects), again nearest the middle first;
+//   4. then a ring of tiles around the screen is prepared, so short pans find them ready.
+// The work per frame is steered by measured frame times to stay at 45–60 fps, so on a heavy drawing you
+// see the picture fill in square by square, then sharpen square by square, instead of the app freezing.
+//
+// While tiles are showing, the live SVG layers are hidden (the browser doesn't draw them at all). Editing
+// keeps working: objects you change are shown live, the tiles under them are hidden, and those tiles are
+// redrawn once the edit pauses. Dragging objects switches back to the live layers.
+import { store } from './store';
+import { tileSVG, renderContextKey } from './render';
+import { perfOn, currentAction, revealBudget } from './perfmodel';
+import { unitsOf, measure, revealAll } from './reveal';
+import type { Item } from './model';
+import type { Rect } from './geom';
+
+const TARGET = 1000 / 45, SMOOTH = 18.5;
+/*
+ * Tiles are regions of a few bigger canvases ("blocks", about 512 css px square): each canvas is a layer the
+ * browser has to update and composite every frame, so hundreds of small canvases would cost more than they
+ * save. A tile with nothing to show yet is left transparent, so whatever is under it shows through (the
+ * previous zoom level, objects being edited, or the page background).
+ */
+interface Block { cv: HTMLCanvasElement; ctx: CanvasRenderingContext2D; n: number }
+interface Tile {
+  i: number; j: number; blk: Block; ox: number; oy: number; px: number;
+  stage: 0 | 1 | 2; // 0: background only, 1: plain, 2: full detail
+  loading: 0 | 1 | 2; img: HTMLImageElement | null; imgStage: 1 | 2; ver: number;
+  shown: boolean; dirty: boolean; live: Set<Element>; d: number; vis: boolean; covered: boolean;
+}
+interface Level { z: number; vx: number; vy: number; dx: number; dy: number; T: number; B: number; el: HTMLDivElement; tiles: Map<string, Tile>; blocks: Map<string, Block> }
+export interface ChunkRef { svg: SVGSVGElement; g: SVGGElement; lay?: { L: number; T: number; R: number; B: number; vx: number; vy: number; z: number } }
+interface Host {
+  root: HTMLDivElement; stack: HTMLElement; stage: HTMLElement;
+  margins: () => { mx: number; my: number };
+  chunks: () => ChunkRef[];
+  hidden: () => Set<string> | undefined;
+  /** the live layers become the drawing again (re-laid out for the current view) */
+  onExit: () => void;
+  /** the chunks stopped being the backdrop: lay them out (hidden) for the current view */
+  onBackdropEnd: () => void;
+}
+let host: Host | null = null;
+let active = false;
+let backdrop = false; // the live chunks still show (frozen) under the first tiles
+let backdropRect: Rect | null = null; // world area the frozen chunks really cover
+let levels: Level[] = []; // [..., previous, current]
+let tileT = 128; // css px per tile side (adapts to measured cost)
+let ver = 0; // content version: bumps on any change of what tiles show
+let ctxKey = '';
+const live = new Map<Element, number>(); // units shown live while tiles over them are redrawn
+let lastDirty = 0;
+let pageId = '';
+let ewma = { 1: 2, 2: 6 } as Record<1 | 2, number>; // measured ms to draw a tile of each stage (per 128² css px)
+
+export function initTiles(h: Host) { host = h; }
+export const tilesActive = () => active;
+export const tilesBackdrop = () => active && backdrop;
+/** Should tiles be used now? (heavy conditions in Dynamic, always in Optimized, never in Unoptimized) */
+export function tilesWanted(): boolean {
+  if (store.prefs.perfMode === 'quality') return false;
+  if (store.page.pattern || store.prefs.onion) return false; // tile ghosts / onion skin reference the live layers
+  return store.prefs.perfMode === 'optimized' || perfOn('progressive');
+}
+
+// ---------- geometry ----------
+const dpr = () => window.devicePixelRatio || 1;
+const cur = () => levels[levels.length - 1] || null;
+/** World box of tile (i, j) of a level. */
+const tileBox = (L: Level, i: number, j: number): Rect => ({ x: (L.dx + i * L.T) / L.z, y: (L.dy + j * L.T) / L.z, w: L.T / L.z, h: L.T / L.z });
+const hits = (a: Rect, b: Rect) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+function screenWorld(): Rect {
+  const v = store.view, st = host!.stage;
+  return { x: -v.x / v.zoom, y: -v.y / v.zoom, w: st.clientWidth / v.zoom, h: st.clientHeight / v.zoom };
+}
+/** Positions a level for the current view: it was drawn for its own view, the GPU maps it to this one. */
+function placeLevel(L: Level) {
+  const v = store.view, { mx, my } = host!.margins();
+  const k = v.zoom / L.z;
+  const left = parseFloat(L.el.style.left), top = parseFloat(L.el.style.top);
+  const a = mx + v.x + k * L.dx - left, b = my + v.y + k * L.dy - top;
+  L.el.style.transform = Math.abs(k - 1) < 1e-9 ? (a || b ? `translate(${a}px, ${b}px)` : '') : `translate(${a}px, ${b}px) scale(${k})`;
+}
+function placeBackdrop() {
+  if (!backdrop) return;
+  const v = store.view;
+  for (const c of host!.chunks()) {
+    const ly = c.lay; if (!ly) continue;
+    const k = v.zoom / ly.z;
+    c.svg.style.transform = `translate(${v.x - k * ly.vx}px, ${v.y - k * ly.vy}px) scale(${k})`;
+  }
+}
+
+// ---------- entering / leaving ----------
+/** Switches to tiles: the live layers (as currently drawn) stay as a backdrop until tiles cover them. */
+export function enterTiles() {
+  if (active || !host) return;
+  active = true;
+  revealAll();
+  const v = store.view, { mx, my } = host.margins(), st = host.stage;
+  backdrop = true; backdropRect = null;
+  for (const c of host.chunks()) {
+    const ly = c.lay; if (!ly) continue;
+    c.svg.dataset.ownTransform = '1';
+    // only what was on screen is drawn: don't let the browser draw more of the frozen layers
+    const sx0 = mx, sy0 = my, sx1 = mx + st.clientWidth, sy1 = my + st.clientHeight;
+    c.svg.style.clipPath = `inset(${Math.max(0, sy0 - ly.T)}px ${Math.max(0, ly.R - sx1)}px ${Math.max(0, ly.B - sy1)}px ${Math.max(0, sx0 - ly.L)}px)`;
+    const r: Rect = { x: -ly.vx / ly.z, y: -ly.vy / ly.z, w: st.clientWidth / ly.z, h: st.clientHeight / ly.z };
+    backdropRect = r;
+  }
+  void v;
+  ctxKey = renderContextKey(store.doc, store.prefs.outlineView);
+  pageId = store.page.id;
+  ver++;
+  newLevel();
+  update();
+}
+/** Back to the live layers (before drags, page changes, or when tiles are no longer needed). */
+export function exitTiles() {
+  if (!active || !host) return;
+  active = false;
+  for (const [el] of live) unLive(el);
+  live.clear();
+  const wasBackdrop = backdrop;
+  backdrop = false;
+  for (const c of host.chunks()) { delete c.svg.dataset.ownTransform; c.svg.style.clipPath = ''; c.svg.style.transform = ''; }
+  void wasBackdrop;
+  host.onExit();
+  const old = levels; levels = [];
+  // the tiles stay on top for one more frame while the live layers are drawn again
+  requestAnimationFrame(() => old.forEach(L => L.el.remove()));
+}
+function endBackdrop() {
+  if (!backdrop || !host) return;
+  backdrop = false; backdropRect = null;
+  host.root.parentElement!.classList.add('tiled');
+  for (const c of host.chunks()) { delete c.svg.dataset.ownTransform; c.svg.style.clipPath = ''; c.svg.style.transform = ''; }
+  host.onBackdropEnd();
+  levels.forEach(L => L.tiles.forEach(t => { if (t.covered) { t.covered = false; } }));
+}
+
+// ---------- levels and tiles ----------
+function newLevel() {
+  // smaller tiles when full-detail tiles are slow (each piece stays well inside a frame), bigger when cheap
+  const per = (T: number) => ewma[2] * (T * T) / (128 * 128);
+  if (per(tileT) > 8 && tileT > 64) tileT /= 2;
+  else if (per(tileT * 2) < 4 && tileT < 256) tileT *= 2;
+  const v = store.view, { mx, my } = host!.margins(), d = dpr();
+  const el = document.createElement('div');
+  el.className = 'tile-level';
+  // whole device pixels, so tiles are as sharp as the live layers
+  const left = Math.round((mx + v.x) * d) / d, top = Math.round((my + v.y) * d) / d;
+  Object.assign(el.style, { left: left + 'px', top: top + 'px' });
+  const L: Level = { z: v.zoom, vx: v.x, vy: v.y, dx: left - mx - v.x, dy: top - my - v.y, T: tileT, B: Math.max(1, Math.round(512 / tileT)), el, tiles: new Map(), blocks: new Map() };
+  host!.root.appendChild(el);
+  levels.push(L);
+  // keep at most one older level as the backdrop
+  while (levels.length > 2) levels.shift()!.el.remove();
+}
+function makeTile(L: Level, i: number, j: number): Tile {
+  const d = dpr(), px = Math.round(L.T * d);
+  const bi = Math.floor(i / L.B), bj = Math.floor(j / L.B), bk = bi + ',' + bj;
+  let blk = L.blocks.get(bk);
+  if (!blk) {
+    const cv = document.createElement('canvas');
+    cv.width = px * L.B; cv.height = px * L.B;
+    Object.assign(cv.style, { left: bi * L.B * L.T + 'px', top: bj * L.B * L.T + 'px', width: L.B * L.T + 'px', height: L.B * L.T + 'px' });
+    const ctx = cv.getContext('2d', { willReadFrequently: true })!; // drawn on the CPU: its cost is measurable
+    blk = { cv, ctx, n: 0 };
+    L.blocks.set(bk, blk);
+    L.el.appendChild(cv);
+  }
+  blk.n++;
+  return { i, j, blk, ox: (i - bi * L.B) * px, oy: (j - bj * L.B) * px, px, stage: 0, loading: 0, img: null, imgStage: 1, ver: -1, shown: false, dirty: false, live: new Set(), d: 0, vis: false, covered: false };
+}
+function dropTile(L: Level, key: string, t: Tile) {
+  clearRegion(t);
+  L.tiles.delete(key);
+  if (--t.blk.n <= 0) { t.blk.cv.remove(); for (const [k, b] of L.blocks) if (b === t.blk) L.blocks.delete(k); }
+}
+function clearRegion(t: Tile) { const c = t.blk.ctx; c.setTransform(1, 0, 0, 1, 0, 0); c.clearRect(t.ox, t.oy, t.px, t.px); t.shown = false; }
+/** The page background (colour or transparency checkerboard) under a tile's content. */
+function drawBackground(L: Level, t: Tile) {
+  const p = store.page, d = dpr(), box = tileBox(L, t.i, t.j), s = L.z * d;
+  const ctx = t.blk.ctx, W = t.px;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(t.ox, t.oy, W, W);
+  ctx.save();
+  ctx.beginPath(); ctx.rect(t.ox, t.oy, W, W); ctx.clip();
+  ctx.translate(t.ox, t.oy);
+  const x0 = (0 - box.x) * s, y0 = (0 - box.y) * s, w = p.w * s, h = p.h * s;
+  if (!(x0 > W || y0 > W || x0 + w < 0 || y0 + h < 0)) {
+    ctx.beginPath(); ctx.rect(x0, y0, w, h); ctx.clip();
+    if (p.bg) { ctx.fillStyle = p.bg; ctx.fillRect(0, 0, W, W); }
+    else {
+      const c = 16 * (store.doc.res || 1) * s / 2; // checker square in device px
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, W);
+      if (c >= 1.5) {
+        ctx.fillStyle = '#e6e6e6';
+        // squares on the page's own grid: (x0, y0) is the page corner
+        const kx0 = Math.floor((0 - x0) / c), ky0 = Math.floor((0 - y0) / c);
+        for (let ky = ky0; y0 + ky * c < W; ky++) for (let kx = kx0; x0 + kx * c < W; kx++) if (((kx + ky) & 1) === 0) ctx.fillRect(x0 + kx * c, y0 + ky * c, c, c);
+      } else { ctx.fillStyle = '#f3f3f3'; ctx.fillRect(0, 0, W, W); }
+    }
+  }
+  ctx.restore();
+  t.shown = true;
+}
+/** Shows the background straight away, or leaves the tile see-through until it has content. */
+function show(t: Tile, on: boolean) { if (!on && t.shown) clearRegion(t); }
+
+// ---------- item bounds (to send each tile only what touches it) ----------
+let boundsVer = -1;
+const ibox = new Map<string, Rect>();
+function itemBoxes() {
+  if (boundsVer === ver) return;
+  boundsVer = ver; ibox.clear();
+  for (const l of store.page.layers) for (const it of l.items) {
+    const b = store.bounds(it.id); if (!b) continue;
+    // outlines and effects reach outside the geometry
+    const sw = 'sw' in it ? (it as any).sw || 0 : 0;
+    const fx = it.fx.some(e => e.on) ? Math.max(40, Math.max(b.w, b.h) * 0.6) : 0;
+    const g = sw + fx + 2;
+    ibox.set(it.id, { x: b.x - g, y: b.y - g, w: b.w + 2 * g, h: b.h + 2 * g });
+  }
+}
+
+// ---------- scheduling ----------
+let running = false, lastStep = 0, gain = 1, credit = 0, cool = 0;
+let inflight = 0;
+/** Re-evaluates which tiles the view needs and starts the drawing loop. */
+export function update() {
+  if (!active || !host) return;
+  if (!tilesWanted() || store.page.id !== pageId) { exitTiles(); return; }
+  levels.forEach(placeLevel);
+  placeBackdrop();
+  if (live.size) clipLive();
+  const L = cur(); if (!L) return;
+  // a zoom that has settled gets its own level (the old one stays as a scaled backdrop meanwhile)
+  if (Math.abs(store.view.zoom - L.z) > 1e-9 && currentAction() !== 'zoom') { newLevel(); update(); return; }
+  if (Math.abs(store.view.zoom - L.z) > 1e-9) { kick(); return; }
+  const scr = screenWorld();
+  const cx = scr.x + scr.w / 2, cy = scr.y + scr.h / 2;
+  const tw = L.T / L.z;
+  const i0 = Math.floor((scr.x * L.z - L.dx) / L.T) - 1, i1 = Math.floor(((scr.x + scr.w) * L.z - L.dx) / L.T) + 1;
+  const j0 = Math.floor((scr.y * L.z - L.dy) / L.T) - 1, j1 = Math.floor(((scr.y + scr.h) * L.z - L.dy) / L.T) + 1;
+  for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+    const key = i + ',' + j;
+    let t = L.tiles.get(key);
+    const box = tileBox(L, i, j);
+    if (!t) {
+      t = makeTile(L, i, j);
+      L.tiles.set(key, t);
+      t.covered = !!(backdrop && backdropRect && hits(box, backdropRect)) || levels.length > 1;
+      // nothing else shows here yet: show the background right away (covered tiles stay see-through)
+      if (!t.covered) drawBackground(L, t);
+    }
+    t.vis = hits(box, scr);
+    t.d = Math.hypot(box.x + tw / 2 - cx, box.y + tw / 2 - cy);
+  }
+  // forget tiles far away (memory)
+  for (const [k, t] of L.tiles) if (t.i < i0 - 3 || t.i > i1 + 3 || t.j < j0 - 3 || t.j > j1 + 3) { if (!t.dirty) dropTile(L, k, t); }
+  kick();
+}
+function kick() { if (!running) { running = true; lastStep = 0; requestAnimationFrame(step); } }
+/** What to do next: the most important tile not yet at its target detail. */
+function nextTasks(L: Level): Tile[] {
+  const arr = [...L.tiles.values()].filter(t => t.stage < 2 || t.ver !== ver);
+  const pri = (t: Tile) => {
+    const needPlain = t.stage < 1 || t.ver !== ver;
+    if (t.vis && t.dirty) return 0;
+    if (t.vis && needPlain && !t.covered) return 1;
+    if (t.vis && needPlain) return 2;
+    if (t.vis) return 3;
+    return needPlain ? 4 : 5;
+  };
+  return arr.sort((a, b) => pri(a) - pri(b) || a.d - b.d);
+}
+function step() {
+  if (!active || !host) { running = false; return; }
+  const L = cur(); if (!L) { running = false; return; }
+  const now = performance.now();
+  const dt = lastStep ? now - lastStep : 16.7;
+  lastStep = now;
+  if (dt < 500) {
+    if (dt > TARGET) { gain = Math.max(0.05, gain * 0.55); cool = dt > 45 ? 2 : 1; credit = 0; }
+    else if (dt < SMOOTH) gain = Math.min(4, gain * 1.12 + 0.02);
+  }
+  if (cool > 0) { cool--; requestAnimationFrame(step); return; }
+  const zooming = Math.abs(store.view.zoom - L.z) > 1e-9;
+  if (zooming && currentAction() !== 'zoom') { update(); requestAnimationFrame(step); return; }
+  // a gesture in progress gets a smaller share of the frame, but tiles keep filling in
+  const budget = Math.max(1.5, (currentAction() ? 3 : 8) * gain * (revealBudget() > 6 ? 1 : 0.8));
+  credit = Math.min(credit + budget, budget * 2.5);
+  const editing = now - lastDirty < 150;
+  const tasks = zooming ? [] : nextTasks(L);
+  let spent = 0;
+  const scale = (L.T * L.T) / (128 * 128);
+  for (const t of tasks) {
+    if (editing && t.dirty) continue; // redraw edited areas once the edit pauses
+    // a decoded image waiting: draw it if this frame can afford it
+    if (t.img && t.loading === 2) {
+      const est = ewma[t.imgStage] * scale;
+      if (spent > 0 && spent + est > credit) break;
+      if (t.dirty && t.imgStage < 2) { t.img = null; t.loading = 0; continue; }
+      const t0 = performance.now();
+      drawBackground(L, t);
+      t.blk.ctx.drawImage(t.img, t.ox, t.oy, t.px, t.px);
+      const ms = performance.now() - t0;
+      ewma[t.imgStage] = ewma[t.imgStage] * 0.8 + (ms / scale) * 0.2;
+      spent += ms;
+      t.stage = t.imgStage; t.loading = 0; t.img = null;
+      if (t.dirty && t.stage === 2) finishDirty(t);
+      continue;
+    }
+    if (t.loading) continue;
+    if (inflight >= 3) continue;
+    // start building the next image for this tile: plain first, unless full detail fits right away
+    const fullFits = ewma[2] * scale <= Math.max(credit - spent, budget) * 0.8;
+    const want: 1 | 2 = t.dirty || t.covered && backdrop || fullFits || (t.stage >= 1 && t.ver === ver) ? 2 : 1;
+    const t0 = performance.now();
+    load(L, t, want);
+    spent += performance.now() - t0;
+    if (spent > credit) break;
+  }
+  credit = Math.max(0, credit - spent);
+  // the backdrop and older levels go once the screen is covered by current tiles
+  const visT = [...L.tiles.values()].filter(t => t.vis);
+  if (!zooming && visT.length && visT.every(t => t.shown && t.stage >= 1)) {
+    if (levels.length > 1) { levels.slice(0, -1).forEach(o => o.el.remove()); levels = [L]; L.tiles.forEach(t => { t.covered = false; }); }
+    if (backdrop && visT.every(t => t.stage === 2)) endBackdrop();
+  }
+  progressChanged();
+  const pending = [...L.tiles.values()].some(t => t.stage < 2 || t.ver !== ver || t.loading);
+  if (pending || zooming || backdrop || levels.length > 1) requestAnimationFrame(step);
+  else running = false;
+}
+function load(L: Level, t: Tile, stage: 1 | 2) {
+  t.loading = 1; t.imgStage = stage; inflight++;
+  itemBoxes();
+  const box = tileBox(L, t.i, t.j);
+  const px = t.px;
+  const svg = tileSVG(store.doc, store.page, box, px, px, { lite: stage === 1, cull: (it: Item) => { const b = ibox.get(it.id); return !b || hits(b, box); }, cacheKey: ctxKey, outline: store.prefs.outlineView, hidden: host!.hidden() });
+  const v0 = ver;
+  const img = new Image();
+  const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+  img.src = url;
+  img.decode().then(() => {
+    inflight--; URL.revokeObjectURL(url);
+    if (!active || cur() !== L || !L.tiles.has(t.i + ',' + t.j)) return;
+    if (v0 !== ver && !t.dirty) { t.loading = 0; kick(); return; } // content changed meanwhile: start again
+    t.img = img; t.loading = 2; t.ver = v0;
+    kick();
+  }, () => { inflight--; URL.revokeObjectURL(url); t.loading = 0; t.stage = 2; t.ver = ver; if (!t.shown) drawBackground(L, t); });
+}
+
+// ---------- edits while tiles are showing ----------
+function setLive(el: Element) { const n = live.get(el) || 0; live.set(el, n + 1); if (!n) (el as SVGElement).style.visibility = 'visible'; }
+function unLive(el: Element) {
+  const n = (live.get(el) || 0) - 1;
+  if (n > 0) { live.set(el, n); return; }
+  live.delete(el);
+  const e = el as SVGElement; e.style.removeProperty('visibility');
+  if (!e.getAttribute('style')) e.removeAttribute('style');
+}
+function finishDirty(t: Tile) { t.dirty = false; for (const el of t.live) unLive(el); t.live.clear(); clipLive(); }
+/** Clips the live layers to the tiles being redrawn (in each layer's own pixels). */
+function clipLive() {
+  if (!host) return;
+  const L = cur();
+  const dirty = L ? [...L.tiles.values()].filter(t => t.dirty) : [];
+  const v = store.view, { mx, my } = host.margins();
+  for (const c of host.chunks()) {
+    const ly = c.lay;
+    if (!dirty.length || !ly || backdrop) { if (!backdrop) c.svg.style.clipPath = ''; continue; }
+    // world → this layer's pixels, for the view it was laid out for
+    const sx = (x: number) => mx + ly.vx + ly.z * x - ly.L, sy = (y: number) => my + ly.vy + ly.z * y - ly.T;
+    let d = '';
+    for (const t of dirty) { const b = tileBox(L!, t.i, t.j); d += `M${sx(b.x).toFixed(1)} ${sy(b.y).toFixed(1)}H${sx(b.x + b.w).toFixed(1)}V${sy(b.y + b.h).toFixed(1)}H${sx(b.x).toFixed(1)}Z`; }
+    c.svg.style.clipPath = `path(nonzero, '${d}')`;
+    void v;
+  }
+}
+/**
+ * Something changed in these world areas. The tiles there are hidden and the objects touching them are
+ * drawn live meanwhile; the tiles are redrawn once the edit pauses. `all` = everything changed.
+ */
+export function tilesDirty(rects: Rect[], all = false) {
+  if (!active || !host) return;
+  ver++;
+  lastDirty = performance.now();
+  const key = renderContextKey(store.doc, store.prefs.outlineView);
+  if (key !== ctxKey) { ctxKey = key; all = true; }
+  if (backdrop) { exitTiles(); return; } // edits while the first tiles are still coming: just go live
+  if (all) { exitTiles(); return; }
+  const L = cur(); if (!L) return;
+  if (levels.length > 1) { levels.slice(0, -1).forEach(o => o.el.remove()); levels = [L]; }
+  const units: { el: Element; b: Rect }[] = [];
+  for (const c of host.chunks()) for (const el of unitsOf(c.g)) { const b = measure(el); if (b) units.push({ el, b }); }
+  // the tiles over the change are hidden; the objects touching them are drawn live, clipped to exactly those
+  // tiles (so nothing is drawn twice where they reach into tiles that keep their pixels)
+  const dirty = new Set<Tile>([...L.tiles.values()].filter(t => rects.some(r => hits(tileBox(L, t.i, t.j), r))));
+  for (const t of dirty) {
+    const box = tileBox(L, t.i, t.j);
+    for (const u of units) if (hits(u.b, box) && !t.live.has(u.el)) { t.live.add(u.el); setLive(u.el); }
+  }
+  for (const t of dirty) { t.dirty = true; t.stage = 0; show(t, false); }
+  clipLive();
+  // the rest keep their pixels (still right), but their content version moves on
+  for (const t of L.tiles.values()) if (!dirty.has(t) && t.ver === ver - 1) t.ver = ver;
+  boundsVer = -1;
+  kick();
+}
+
+// ---------- progress (shown in the status bar) ----------
+let lastProgress = 0;
+export function tileProgress(): { done: number; total: number } | null {
+  const L = cur(); if (!active || !L) return null;
+  const vis = [...L.tiles.values()].filter(t => t.vis);
+  return { done: vis.filter(t => t.stage === 2 && t.shown).length, total: vis.length };
+}
+function progressChanged() { const now = performance.now(); if (now - lastProgress > 250) { lastProgress = now; store.emit('tiles'); } }
+(window as any).tpTiles = () => { const L = cur(); return { active, backdrop, levels: levels.length, T: tileT, tiles: L ? L.tiles.size : 0, blocks: L ? L.blocks.size : 0, progress: tileProgress(), ewma, gain: +gain.toFixed(2), live: live.size }; };
+(window as any).tpTileSVG = (lite: boolean) => { const L = cur(); if (!L) return ''; itemBoxes(); const t = [...L.tiles.values()].sort((a, b) => a.d - b.d)[0]; const box = tileBox(L, t.i, t.j); return tileSVG(store.doc, store.page, box, 64, 64, { lite, cull: (it: Item) => { const b = ibox.get(it.id); return !b || hits(b, box); }, cacheKey: ctxKey, outline: store.prefs.outlineView, hidden: host!.hidden() }); };

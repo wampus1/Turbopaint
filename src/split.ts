@@ -5,6 +5,7 @@
 import { store } from './store';
 import { commitView } from './canvas';
 import { revealAll } from './reveal';
+import { exitTiles } from './tiles';
 
 const NS = 'http://www.w3.org/2000/svg';
 export interface Split { live: SVGSVGElement; above: SVGSVGElement; clones: Map<string, Element[]>; restore: () => void; /** re-mirror the isolated objects after they were re-rendered (false = can't, tear down) */ refresh: () => boolean; /** replace the isolated objects' drawing with this markup (grouped by layer opening tag) */ setLive: (parts: { open: string; html: string }[]) => void; }
@@ -55,6 +56,7 @@ function collectBlocks(ids: string[], content: Element | null): Set<Element> | s
 }
 export function splitForDrag(ids: string[]): Split | null {
   if (store.prefs.onion) return fail('r1');
+  exitTiles(); // drags work on the live layers
   revealAll(); // the split copies what's drawn: draw everything still pending first
   const blocks = collectBlocks(ids, null);
   if (typeof blocks === 'string') return fail(blocks);

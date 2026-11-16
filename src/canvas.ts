@@ -4,7 +4,8 @@ import { withClipRuns, clipBaseId } from './ops';
 import { splitForDrag, Split } from './split';
 import { whenIdle, settleAfter, cancelSettle } from './idle';
 import { perfOn, noteRepaint, noteAction } from './perfmodel';
-import { initReveal, planReveal, revealAll, hiddenBoundsIn, revealId, panStarting, panEnded } from './reveal';
+import { initReveal, planReveal, revealAll, hiddenBoundsIn, revealId, panStarting, panEnded, measure as unitBox } from './reveal';
+import { initTiles, tilesActive, tilesWanted, enterTiles, exitTiles, tilesDirty, update as tilesUpdate, tilesBackdrop } from './tiles';
 import { nearestAt } from './hit';
 import { patchBlocks, Slot } from './patch';
 import { tools, PEvt } from './tools/tool';
@@ -48,6 +49,10 @@ const $ = <T extends Element>(sel: string) => stage.querySelector(sel) as T;
 const art = $<SVGSVGElement>('#art');
 const artStack = $<HTMLDivElement>('#art-stack');
 const artTop = $<SVGSVGElement>('#art-top');
+/** Holds the progressive tiles (tiles.ts): above the live layers, below the guides and overlay. */
+const tileRoot = document.createElement('div');
+tileRoot.className = 'tile-root'; tileRoot.dataset.ownTransform = '1';
+artTop.parentElement!.insertBefore(tileRoot, artTop);
 const artDefs = $<SVGDefsElement>('#art-defs');
 const assetDefs = $<SVGDefsElement>('#asset-defs');
 const overlay = $<SVGSVGElement>('#overlay');
@@ -115,7 +120,7 @@ function toUnits(blocks: RBlock[]): Unit[] {
 }
 /** Decides which chunk each unit goes in (stable), creating/splitting/removing chunks as needed. */
 function assignChunks(units: Unit[]): Unit[][] {
-  if (!chunks.length) chunks.push(newChunk(artTop));
+  if (!chunks.length) chunks.push(newChunk(tileRoot));
   const single = !!store.page.pattern; // tile ghosts show the first chunk only
   let lastBlend = -1; units.forEach((u, i) => { if (u.blend) lastBlend = i; });
   const idx = new Map(chunks.map((c, i) => [c.id, i]));
@@ -137,7 +142,7 @@ function assignChunks(units: Unit[]): Unit[][] {
     let cut = Math.max(first + Math.floor((last - first + 1) / 2), lastBlend + 1);
     while (cut <= last && units[cut].attach) cut++;
     if (cut > last || cut <= first) break;
-    const nc = newChunk(chunks[big + 1]?.svg || artTop);
+    const nc = newChunk(chunks[big + 1]?.svg || tileRoot);
     chunks.splice(big + 1, 0, nc);
     for (let i = 0; i < res.length; i++) { if (res[i] > big) res[i]++; else if (res[i] === big && i >= cut) res[i] = big + 1; }
   }
@@ -283,8 +288,17 @@ function chunkBlocks(units: Unit[], seenLayers: Set<string>): RBlock[] {
   flush();
   return out;
 }
+/** The element drawing a unit (by its key), null if it's gone, undefined if it can't be told. */
+function unitEl(key: string): Element | null | undefined {
+  if (key.startsWith('S') || key.includes('#')) return undefined;
+  if (key.startsWith('L:')) return document.getElementById('el-' + key.slice(2));
+  if (key.startsWith('m:')) return artStack.querySelector(`.chunk [mask="url(#mk-${CSS.escape(key.slice(2))})"]`);
+  if (key.startsWith('o:')) return artStack.querySelector(`.chunk [data-overlay-of="${CSS.escape(key.slice(2))}"]`);
+  return document.getElementById('el-' + key);
+}
 /** Forces the next render to rebuild the canvas from scratch. */
 export function resetCanvasCache() {
+  exitTiles();
   endIsolation();
   defSlots = []; artDefs.textContent = '';
   chunks.forEach(c => c.svg.remove()); chunks = []; chunkOf = new Map();
@@ -298,6 +312,7 @@ export function resetCanvasCache() {
 let iso: { key: string; split: Split } | null = null;
 export function endIsolation() { if (iso) { const s = iso.split; iso = null; s.restore(); } }
 function isolate(ids: string[]) {
+  if (tilesActive()) return; // tiles show edited objects live on their own
   const key = ids.join();
   if (iso && iso.key === key) { if (!iso.split.refresh()) endIsolation(); }
   else { endIsolation(); const sp = splitForDrag(ids); if (sp) iso = { key, split: sp }; }
@@ -318,6 +333,17 @@ export function renderDoc() {
   defSlots = patchBlocks(artDefs, defSlots, defs);
   clipFilterRegions();
   const units = toUnits(blocks);
+  // tiles showing: find what changed, and where (before and after), so only those tiles are redrawn
+  let tileDirty: { keys: string[]; old: (ReturnType<typeof unitBox>)[]; unknown: boolean } | null = null;
+  if (tilesActive()) {
+    const prev = new Map(lastUnits.map(u => [u.key, u]));
+    const keys: string[] = [];
+    for (const u of units) { const q = prev.get(u.key); if (!q || q.html !== u.html || (u.whole ? u.whole.s !== q.whole?.s : !!q.whole)) keys.push(u.key); prev.delete(u.key); }
+    keys.push(...prev.keys());
+    let unknown = false;
+    const old = keys.map(k => { const el = unitEl(k); if (el === undefined) unknown = true; return el ? unitBox(el) : null; });
+    tileDirty = { keys, old, unknown };
+  }
   const hintIds = store.liveHint && store.liveHint.length ? withClipRuns(store.liveHint) : null;
   if (hintIds && iso && iso.key === hintIds.join() && sameStructure(units, lastUnits, hintIds)) {
     // already isolated: redraw just those objects in their own layer; the chunks keep their (hidden)
@@ -330,6 +356,12 @@ export function renderDoc() {
   } else {
     patchChunks(units);
     if (hintIds) isolate(hintIds);
+  }
+  if (tileDirty && tileDirty.keys.length) {
+    let unknown = tileDirty.unknown;
+    const rects = tileDirty.old.filter(Boolean) as { x: number; y: number; w: number; h: number }[];
+    for (const k of tileDirty.keys) { const el = unitEl(k); if (el === undefined) unknown = true; else if (el) { const b = unitBox(el); if (b) rects.push(b); } }
+    tilesDirty(rects, unknown);
   }
   if (store.liveUnhinted) whenIdle('verify', () => { if (!isPressed()) store.emit('doc'); }, 300);
   const res = store.doc.res || 1;
@@ -475,6 +507,20 @@ function placePageShadow() {
   Object.assign(pageShadow.style, { left: L + 'px', top: T + 'px', width: p.w * v.zoom + 'px', height: p.h * v.zoom + 'px', transformOrigin: `${mx - L}px ${my - T}px` });
 }
 initReveal(() => chunks.map(c => c.g), () => ({ w: stage.clientWidth, h: stage.clientHeight }));
+initTiles({
+  root: tileRoot, stack: artStack, stage,
+  margins: () => ({ mx, my }),
+  chunks: () => chunks,
+  hidden: () => hidden,
+  onExit: () => {
+    // the live layers show again: lay them out for this view; costly effects come in over a few frames
+    artStack.classList.remove('tiled');
+    const rep = new Set<Element>();
+    chunks.forEach(c => { c.lay = undefined; if (layoutChunk(c, 'view')) rep.add(c.g); });
+    planReveal(rep, true);
+  },
+  onBackdropEnd: () => { chunks.forEach(c => { c.lay = undefined; layoutChunk(c, 'view'); }); },
+});
 store.beforeMeasure = revealId;
 function sizeArt() {
   const r = stage.getBoundingClientRect();
@@ -501,6 +547,12 @@ export function commitView() {
   artStack.querySelectorAll(':scope > svg:not(.chunk) > .vp').forEach(g => g.setAttribute('transform', t));
   placePageShadow();
   clipFilterRegions();
+  if (tilesActive()) {
+    // tiles draw the drawing: the live layers are hidden (laid out cheaply) or frozen as the backdrop
+    if (!tilesBackdrop()) chunks.forEach(c => layoutChunk(c, 'view'));
+    tilesUpdate();
+    return;
+  }
   const repainted = new Set<Element>();
   chunks.forEach(c => { if (layoutChunk(c, 'view')) repainted.add(c.g); });
   // progressive drawing (when a repaint would be slow) spreads it over frames; else learn from its cost
@@ -511,8 +563,10 @@ function applyView() {
   endIsolation();
   const v = store.view, c = committed;
   if (c) noteAction(Math.abs(v.zoom - c.zoom) > 1e-12 ? 'zoom' : 'pan');
+  // heavy drawing: switch to progressive tiles (what's drawn now stays as the backdrop meanwhile)
+  if (c && !tilesActive() && tilesWanted()) { endIsolation(); enterTiles(); }
   if (!c) commitView();
-  else if (!(store.prefs.perfMode === 'optimized' || (Math.abs(v.zoom - c.zoom) > 1e-12 && perfOn('zoomPreview')))) {
+  else if (!(store.prefs.perfMode === 'optimized' || tilesActive() || (Math.abs(v.zoom - c.zoom) > 1e-12 && perfOn('zoomPreview')))) {
     // Unoptimized (and Dynamic while repaints are cheap) never shows a scaled or resampled picture. A pan by
     // a whole number of device pixels just moves the already painted layers; zooming repaints.
     if (Math.abs(v.zoom - c.zoom) > 1e-12) {
@@ -537,8 +591,9 @@ function applyView() {
     // keep the GPU-scaled picture from getting too blurry or too far off before repainting
     if (k > 4 || k < 0.25) commitView();
     else {
-      if (k === 1) panStarting();
+      if (k === 1 && !tilesActive()) panStarting();
       setStackTransform(`translate(${v.x - k * c.x}px, ${v.y - k * c.y}px) scale(${k})`);
+      tilesUpdate();
       const settle = () => { if (pressed?.pan) { settleAfter('view', settle); return; } commitView(); panEnded(); };
       settleAfter('view', settle, 160);
     }
@@ -547,7 +602,7 @@ function applyView() {
 }
 
 // ---------- overlay ----------
-let overlayQueued = false;
+let overlayQueued = false, lastOverlay = '';
 export const overlayExtras: (() => string)[] = [];
 export function requestOverlay() {
   if (overlayQueued) return;
@@ -555,7 +610,9 @@ export function requestOverlay() {
   requestAnimationFrame(() => {
     overlayQueued = false;
     const t = tools[activeToolId()];
-    overlay.innerHTML = (t?.overlay?.() || '') + overlayExtras.map(f => f()).join('');
+    // replacing the overlay's markup repaints its whole layer: only when something actually changed
+    const html = (t?.overlay?.() || '') + overlayExtras.map(f => f()).join('');
+    if (html !== lastOverlay) { lastOverlay = html; overlay.innerHTML = html; }
   });
 }
 export function activeToolId() { return spaceDown && !textEditing() ? 'hand' : store.tool; }
@@ -589,6 +646,8 @@ export function zoomToRect(b: { x: number; y: number; w: number; h: number }, pa
 /** Returns the id of the topmost item at a screen point, resolved to the current scope. */
 /** `near`: if nothing is exactly under the point, pick the closest object within a few screen pixels (for selecting). */
 export function hitTest(sx: number, sy: number, opts: { deep?: boolean; includeLocked?: boolean; near?: boolean } = {}): string | null {
+  // tiles showing: the live layers are hidden, so pick by geometry (the same shapes the tiles show)
+  if (tilesActive()) return nearestAt(store.screenToWorld({ x: sx, y: sy }), opts.near ? (lastPointer?.pointerType === 'mouse' || !lastPointer ? 5 : 10) : 0.75, opts);
   const r = stage.getBoundingClientRect();
   const els = document.elementsFromPoint(r.left + sx, r.top + sy);
   for (const el of els) {
@@ -732,6 +791,7 @@ export function screenPt(p: Pt) { return store.worldToScreen(p); }
 export { art, overlay };
 /** Debug/test helper: true when the incrementally patched canvas matches a full re-render. */
 (window as any).tpCanvasCheck = () => {
+  exitTiles();
   revealAll();
   const { defs, blocks } = renderPageBlocks(store.doc, store.page, { outline: store.prefs.outlineView, hidden });
   const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');

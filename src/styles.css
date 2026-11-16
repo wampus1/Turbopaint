@@ -177,6 +177,13 @@ kbd { font-family: inherit; font-size: 0.625rem; font-weight: bold; padding: 1px
 .art-stack { position: absolute; }
 .art-stack > svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; overflow: hidden; transform-origin: var(--org, 0 0); }
 .art-stack > svg { will-change: transform; }
+/* progressive tiles (tiles.ts): while they show, the live layers aren't drawn at all */
+.art-stack > .tile-root { position: absolute; left: 0; top: 0; width: 0; height: 0; overflow: visible; pointer-events: none; }
+.tile-level { position: absolute; width: 0; height: 0; transform-origin: 0 0; will-change: transform; }
+.tile-level > canvas { position: absolute; display: block; }
+.art-stack.tiled > svg.chunk { visibility: hidden; }
+/* drawing on the CPU (gpu.ts): separate layers cost a CPU blend each per frame, so keep them in one */
+[data-render="cpu"] .art-stack > svg, [data-render="cpu"] .stage svg.overlay, [data-render="cpu"] .art-stack > .page-shadow, [data-render="cpu"] .tile-level { will-change: auto; }
 .art-stack > svg.art-top, .art-stack > svg.art-live, .art-stack > svg.art-above { pointer-events: none; }
 .stage svg.overlay { pointer-events: none; overflow: visible; will-change: transform; } /* own layer: redrawing handles never repaints the page */
 .assets-svg { position: absolute; width: 0; height: 0; }

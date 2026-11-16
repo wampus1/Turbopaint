@@ -11,6 +11,8 @@ import { modal } from './dialogs';
 import { pageToSVG } from '../render';
 import { whenIdle } from '../idle';
 import { perfOn, activePerf, PERF_FEATURES, perceived, ACTION_LABEL } from '../perfmodel';
+import { gpu } from '../gpu';
+import { tileProgress } from '../tiles';
 import { vpSel, setVpSel, removeVanishingPoint } from '../tools/detail';
 import { EFFECTS } from '../effects';
 import { fontSelect } from './fonts';
@@ -175,11 +177,13 @@ export function buildApp(root: HTMLElement) {
     perfQueued = false;
     const mode = store.prefs.perfMode || 'dynamic';
     const act = mode === 'dynamic' ? activePerf() : mode === 'optimized' ? PERF_FEATURES.map(f => f.k) : [];
-    perfBadge.textContent = mode === 'dynamic' ? (act.length ? `⚡ Dynamic · ${act.length}` : 'Dynamic') : mode === 'optimized' ? 'Optimized' : 'Full quality';
+    const tp = tileProgress();
+    const drawing = tp && tp.total && tp.done < tp.total ? ` · drawing ${Math.round(tp.done * 100 / tp.total)}%` : '';
+    perfBadge.textContent = (mode === 'dynamic' ? (act.length ? `⚡ Dynamic · ${act.length}` : 'Dynamic') : mode === 'optimized' ? 'Optimized' : 'Full quality') + drawing;
     perfBadge.classList.toggle('on', act.length > 0);
-    perfBadge.dataset.tip = (mode === 'dynamic' ? 'Dynamic performance mode' : mode === 'optimized' ? 'Optimized mode' : 'Unoptimized mode') + (act.length ? ': ' + PERF_FEATURES.filter(f => act.includes(f.k)).map(f => f.label).join(', ') : ': everything drawn at full quality') + (mode === 'dynamic' && perceived().length ? ' · Recently: ' + perceived().map(p => `${ACTION_LABEL[p.a]} ${p.fps} fps${p.late ? ` (${p.late}% late frames)` : ''}`).join(', ') : '') + ' · click for Preferences';
+    perfBadge.dataset.tip = (mode === 'dynamic' ? 'Dynamic performance mode' : mode === 'optimized' ? 'Optimized mode' : 'Unoptimized mode') + (act.length ? ': ' + PERF_FEATURES.filter(f => act.includes(f.k)).map(f => f.label).join(', ') : ': everything drawn at full quality') + (mode === 'dynamic' && perceived().length ? ' · Recently: ' + perceived().map(p => `${ACTION_LABEL[p.a]} ${p.fps} fps${p.late ? ` (${p.late}% late frames)` : ''}`).join(', ') : '') + (gpu.software ? ` · Graphics acceleration is off (${gpu.renderer}): drawing on the CPU` : '') + ' · click for Preferences';
   };
-  store.on(w => { if ((w === 'view' || w === 'doc' || w === 'prefs' || w === 'selection') && !perfQueued) { perfQueued = true; requestAnimationFrame(syncPerf); } });
+  store.on(w => { if ((w === 'view' || w === 'doc' || w === 'prefs' || w === 'selection' || w === 'tiles') && !perfQueued) { perfQueued = true; requestAnimationFrame(syncPerf); } });
   requestAnimationFrame(syncPerf);
   const status = h('div', { class: 'statusbar' }, hint, h('span', { class: 'grow' }), perfBadge, coords,
     toggle(I.magnet, 'Smart guides', 'snapObjects', 'view.snapObj'), toggle(I.grid, 'Show grid', 'showGrid', 'view.grid'),

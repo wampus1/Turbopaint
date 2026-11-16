@@ -24,13 +24,13 @@ export function initReveal(roots: () => Element[], stage: typeof getStage) { get
 
 const plainLayer = (el: Element) => el.hasAttribute('data-layer') && !el.hasAttribute('filter') && !el.hasAttribute('mask') && !el.hasAttribute('opacity') && !(el.getAttribute('style') || '').includes('mix-blend');
 /** The separately drawable pieces of a chunk: top-level objects (a layer with group effects counts as one). */
-function unitsOf(root: Element): Element[] {
+export function unitsOf(root: Element): Element[] {
   const out: Element[] = [];
   for (const c of root.children) { if (plainLayer(c)) out.push(...c.children); else out.push(c); }
   return out;
 }
 const filtered = (el: Element) => el.hasAttribute('filter') || !!el.querySelector('[filter]');
-function measure(el: Element): Rect | null {
+export function measure(el: Element): Rect | null {
   if (boxes.has(el)) return boxes.get(el)!;
   let r: Rect | null = null;
   try {
@@ -127,7 +127,10 @@ function step() {
   // while panning, effects come back only once the pan pauses (drawing them now is what we're avoiding);
   // while zooming, anything drawn now would be thrown away when the zoom settles at its new scale
   const act = currentAction();
-  if ((panLo && act === 'pan') || act === 'zoom') { lastStep = 0; requestAnimationFrame(step); return; }
+  // a pan that ended any way at all (released, interrupted by a zoom, a commit that cancelled its settle)
+  // stops holding effects back: they always come back
+  if (panLo && act !== 'pan') panLo = false;
+  if (panLo || act === 'zoom') { lastStep = 0; requestAnimationFrame(step); return; }
   const now = performance.now();
   const dt = lastStep ? now - lastStep : 16.7;
   lastStep = now;
@@ -164,11 +167,11 @@ function step() {
  * After the view was committed. `repainted` are the chunk roots whose layers were laid out again (all of
  * their contents repaint); layers that only moved repaint nothing. Returns true if detail was deferred.
  */
-export function planReveal(repainted: Set<Element>): boolean {
-  if (!perfOn('progressive')) { panLo = false; revealAll(); return false; }
+export function planReveal(repainted: Set<Element>, force = false): boolean {
+  if (!perfOn('progressive') && !force) { panLo = false; revealAll(); return false; }
   // only defer what's on screen once repaints were actually seen to stall (the browser already spreads
   // tile drawing over frames, and drawing effects in a second pass costs more in total)
-  if (!repainted.size || !repaintsStall()) { if (lo.size && !panLo) start(); return lo.size > 0; }
+  if (!repainted.size || (!repaintsStall() && !force)) { if (lo.size) start(); return lo.size > 0; }
   const scr = screenRect();
   const sel = new Set(store.selection);
   const vis: { el: Element; full: number; fx: number }[] = [];
@@ -191,7 +194,7 @@ export function planReveal(repainted: Set<Element>): boolean {
     if (total > budget && u.fx > 0.05) { if (!lo.has(u.el)) { setLo(u.el, true); total -= u.fx; } }
     else if (lo.has(u.el) && total + u.fx <= budget) { setLo(u.el, false); total += u.fx; }
   }
-  if (lo.size && !panLo) start();
+  if (lo.size) start();
   measureCommit();
   return lo.size > 0;
 }
@@ -226,6 +229,7 @@ export function panStarting() {
     const b = measure(el); if (!b || hits(b, scr)) continue;
     setLo(el, true);
   }
+  start(); // the refinement loop waits for the pan to end, however it ends
 }
 /** The pan paused or ended: effects come back (on screen first). */
 export function panEnded() { if (!panLo) return; panLo = false; if (lo.size) start(); }

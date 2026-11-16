@@ -1,4 +1,5 @@
 import './styles.css';
+import { gpu } from './gpu';
 import { store } from './store';
 import './tools/select';
 import './tools/direct';
@@ -65,3 +66,6 @@ initPerfWatch();
 import * as modelApi from './model';
 import { newEffect as newFx } from './effects';
 (window as any).tpModel = { ...modelApi, newEffect: newFx };
+
+// drawing without graphics acceleration is much slower: say so once per launch, and where to look
+if (gpu.software) setTimeout(() => (window as any).tpToast?.('Graphics acceleration is off, so TurboPaint is drawing on the CPU, which is much slower. Updating or enabling your graphics driver helps most.'), 1500);

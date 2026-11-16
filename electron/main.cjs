@@ -4,6 +4,13 @@ const path = require('path');
 const fs = require('fs');
 
 const isDev = !!process.env.TP_DEV_URL;
+
+// Draw on the GPU whenever there is one. Chromium falls back to drawing on the CPU for graphics drivers on
+// its blocklist, and CPU drawing is many times slower for a drawing app (every layer is blended by the CPU
+// on every frame). If a driver really is broken, Chromium still falls back after the GPU process fails.
+app.commandLine.appendSwitch('ignore-gpu-blocklist');
+app.commandLine.appendSwitch('enable-gpu-rasterization');
+app.commandLine.appendSwitch('enable-zero-copy');
 let win = null;
 
 function fileArg(argv) {

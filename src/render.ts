@@ -4,7 +4,7 @@ import { buildFilter, syncPatterns, customPatterns, builtinBody } from './effect
 import { widthOutlineD } from './width';
 import { parseColor } from './color';
 
-export interface RenderOpts { /** ids that may have changed in a hinted live update; other cached objects are reused without checking */ check?: Set<string> | null; /** canvas only: reuse each object's markup while its data and this context key are unchanged */ cache?: string; /** previews (thumbnails, navigator): skip filter effects, which are invisible at that size and costly */ lite?: boolean; exportMode?: boolean; outline?: boolean; only?: Set<string> | null; hidden?: Set<string>; noSync?: boolean }
+export interface RenderOpts { /** ids that may have changed in a hinted live update; other cached objects are reused without checking */ check?: Set<string> | null; /** canvas only: reuse each object's markup while its data and this context key are unchanged */ cache?: string; /** previews (thumbnails, navigator): skip filter effects, which are invisible at that size and costly */ lite?: boolean; exportMode?: boolean; outline?: boolean; only?: Set<string> | null; hidden?: Set<string>; noSync?: boolean; /** tiles: draw only the objects (with their shading runs) this returns true for */ cull?: (it: Item) => boolean }
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
@@ -218,7 +218,7 @@ class Ctx {
   }
   layer(l: Layer): string {
     if (!l.visible || this.o.hidden?.has(l.id)) return '';
-    return `<g id="el-${l.id}" data-layer="${l.id}"${this.common({ ...l, visible: true })}>${this.list(l.items)}</g>`;
+    return `<g id="el-${l.id}" data-layer="${l.id}"${this.common({ ...l, visible: true })}>${this.list(this.o.cull ? cullRuns(l.items, this.o.cull) : l.items)}</g>`;
   }
   page(p: Page): string {
     return this.list(p.layers, l => this.layer(l));
@@ -307,6 +307,40 @@ export function renderItems(doc: Doc, items: Item[], o: RenderOpts = {}) {
   const c = new Ctx(doc, o);
   const body = c.list(items);
   return { defs: c.defs.join(''), body };
+}
+/** Keeps the objects `keep` accepts, with the clipped shading that belongs to them (kept or dropped as one run). */
+function cullRuns(items: Item[], keep: (it: Item) => boolean): Item[] {
+  const out: Item[] = [];
+  let run: Item[] = [], hit = false;
+  const flush = () => { if (hit) out.push(...run); run = []; hit = false; };
+  for (const it of items) {
+    if (!it.clip) flush();
+    run.push(it);
+    if (!hit && keep(it)) hit = true;
+  }
+  flush();
+  return out;
+}
+/**
+ * One tile of the canvas as a standalone SVG: the objects that touch `box` (world units), drawn with the
+ * canvas's own cached markup, `px` device pixels square. `lite` leaves out effects (a quick first pass).
+ */
+export function tileSVG(doc: Doc, page: Page, box: { x: number; y: number; w: number; h: number }, pxW: number, pxH: number, o: { lite: boolean; cull: (it: Item) => boolean; cacheKey: string; outline: boolean; hidden?: Set<string> }): string {
+  const c = new Ctx(doc, { cache: o.cacheKey, check: new Set(), outline: o.outline, hidden: o.hidden, noSync: true, cull: o.cull });
+  let body = c.page(page);
+  let defs = c.defs.join('');
+  if (o.lite) {
+    body = body.replace(/ filter="url\(#[^)]*\)"/g, '');
+    defs = defs.replace(/<filter\b[\s\S]*?<\/filter>/g, '');
+  }
+  const used = new Set<string>();
+  const visitT = (items: Item[]) => items.forEach(i => { if (i.type === 'text') used.add(i.font); else if (i.type === 'group') visitT(i.children); });
+  page.layers.forEach(l => visitT(l.items));
+  const faces = (doc.fonts || []).filter(f => used.has(f.name)).map(f => `@font-face{font-family:"${f.name.replace(/"/g, '')}";src:url(${doc.assets[f.asset]});}`).join('');
+  // uploaded images are referenced from the canvas's shared asset defs: inline the ones this tile uses
+  let assets = '';
+  for (const m of (body + defs).matchAll(/href="#asset-([^"]+)"/g)) { const url = doc.assets[m[1]]; if (url && !assets.includes(`id="asset-${m[1]}"`)) assets += `<image id="asset-${m[1]}" href="${url}" width="100%" height="100%" preserveAspectRatio="none"/>`; }
+  return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${pxW}" height="${pxH}" viewBox="${box.x} ${box.y} ${box.w} ${box.h}" overflow="hidden"><defs>${faces ? `<style>${faces}</style>` : ''}${assets}${defs}</defs>${body}</svg>`;
 }
 function collectOnly(page: Page, ids: Set<string>): Item[] {
   const out: Item[] = [];
