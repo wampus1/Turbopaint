@@ -3,7 +3,7 @@ import { renderPageBlocks, renderContextKey, RBlock } from './render';
 import { withClipRuns, clipBaseId } from './ops';
 import { splitForDrag, Split } from './split';
 import { whenIdle, settleAfter, cancelSettle } from './idle';
-import { perfOn, noteRepaint, noteAction } from './perfmodel';
+import { perfOn, noteRepaint, noteAction, setStageSize } from './perfmodel';
 import { initReveal, planReveal, revealAll, hiddenBoundsIn, revealId, panStarting, panEnded, measure as unitBox } from './reveal';
 import { initTiles, tilesActive, tilesWanted, enterTiles, exitTiles, tilesDirty, update as tilesUpdate, tilesBackdrop } from './tiles';
 import { nearestAt } from './hit';
@@ -13,6 +13,17 @@ import { Pt, clamp, inv } from './geom';
 import { Item } from './model';
 
 export const stage = document.createElement('div');
+/*
+ * The canvas's position on screen. Pointer handling asks for it several times per event, and each read after
+ * a DOM change forces a layout, so while a pointer/wheel event is being handled it's measured once and reused
+ * (see pinStageRect); everywhere else it's measured fresh, so it can never be stale.
+ */
+let pinnedRect: DOMRect | null = null;
+export function stageRect(): DOMRect { return pinnedRect ?? stage.getBoundingClientRect(); }
+/** Runs an event handler with the canvas position measured once for all of it. */
+function pinStageRect<E>(fn: (e: E) => void): (e: E) => void {
+  return e => { const outer = pinnedRect; pinnedRect = stage.getBoundingClientRect(); try { fn(e); } finally { pinnedRect = outer; } };
+}
 stage.className = 'stage';
 stage.innerHTML = `
 <svg class="assets-svg" width="0" height="0" aria-hidden="true"><defs id="asset-defs"></defs></svg>
@@ -459,7 +470,7 @@ export function setFullFilterRegions(ids: string[] | null) {
 }
 export function clipFilterRegions() {
   const v = committed || store.view;
-  const st = stage.getBoundingClientRect();
+  const st = stageRect();
   // the visible area in page units, with the overscan around the stage
   const ox = tight ? 0 : mx, oy = tight ? 0 : my;
   const vx0 = (-ox - v.x) / v.zoom, vy0 = (-oy - v.y) / v.zoom, vx1 = (st.width + ox - v.x) / v.zoom, vy1 = (st.height + oy - v.y) / v.zoom;
@@ -506,9 +517,11 @@ function placePageShadow() {
   const L = mx + v.x, T = my + v.y;
   Object.assign(pageShadow.style, { left: L + 'px', top: T + 'px', width: p.w * v.zoom + 'px', height: p.h * v.zoom + 'px', transformOrigin: `${mx - L}px ${my - T}px` });
 }
-initReveal(() => chunks.map(c => c.g), () => ({ w: stage.clientWidth, h: stage.clientHeight }));
+const stageSz = () => { const r = stageRect(); return { w: r.width, h: r.height }; };
+setStageSize(stageSz);
+initReveal(() => chunks.map(c => c.g), stageSz);
 initTiles({
-  root: tileRoot, stack: artStack, stage,
+  root: tileRoot, stack: artStack, stage, size: stageSz,
   margins: () => ({ mx, my }),
   chunks: () => chunks,
   hidden: () => hidden,
@@ -523,7 +536,7 @@ initTiles({
 });
 store.beforeMeasure = revealId;
 function sizeArt() {
-  const r = stage.getBoundingClientRect();
+  const r = stageRect();
   mx = Math.round(r.width * 0.25); my = Math.round(r.height * 0.25);
   Object.assign(artStack.style, { left: -mx + 'px', top: -my + 'px', width: r.width + 2 * mx + 'px', height: r.height + 2 * my + 'px', transformOrigin: `${mx}px ${my}px` });
   artStack.style.setProperty('--org', `${mx}px ${my}px`);
@@ -620,7 +633,7 @@ const textEditing = () => document.activeElement === textEditor;
 
 // ---------- view helpers ----------
 export function fit(pad = 40) {
-  const r = stage.getBoundingClientRect();
+  const r = stageRect();
   const p = store.page;
   if (!r.width) return;
   const z = Math.min((r.width - pad * 2) / p.w, (r.height - pad * 2) / p.h);
@@ -628,7 +641,7 @@ export function fit(pad = 40) {
   store.setView({ zoom, x: (r.width - p.w * zoom) / 2, y: (r.height - p.h * zoom) / 2 });
 }
 export function zoomAt(factor: number, sx?: number, sy?: number) {
-  const r = stage.getBoundingClientRect();
+  const r = stageRect();
   sx ??= r.width / 2; sy ??= r.height / 2;
   const v = store.view;
   const nz = clamp(v.zoom * factor, 0.02, 256);
@@ -637,7 +650,7 @@ export function zoomAt(factor: number, sx?: number, sy?: number) {
 }
 export function zoomTo(z: number) { zoomAt(z / store.view.zoom); }
 export function zoomToRect(b: { x: number; y: number; w: number; h: number }, pad = 60) {
-  const r = stage.getBoundingClientRect();
+  const r = stageRect();
   const zoom = clamp(Math.min((r.width - pad * 2) / Math.max(b.w, 1), (r.height - pad * 2) / Math.max(b.h, 1)), 0.02, 64);
   store.setView({ zoom, x: r.width / 2 - (b.x + b.w / 2) * zoom, y: r.height / 2 - (b.y + b.h / 2) * zoom });
 }
@@ -648,7 +661,7 @@ export function zoomToRect(b: { x: number; y: number; w: number; h: number }, pa
 export function hitTest(sx: number, sy: number, opts: { deep?: boolean; includeLocked?: boolean; near?: boolean } = {}): string | null {
   // tiles showing: the live layers are hidden, so pick by geometry (the same shapes the tiles show)
   if (tilesActive()) return nearestAt(store.screenToWorld({ x: sx, y: sy }), opts.near ? (lastPointer?.pointerType === 'mouse' || !lastPointer ? 5 : 10) : 0.75, opts);
-  const r = stage.getBoundingClientRect();
+  const r = stageRect();
   const els = document.elementsFromPoint(r.left + sx, r.top + sy);
   for (const el of els) {
     if (!inDrawing(el)) continue;
@@ -682,7 +695,7 @@ let pressed: { tool: string; pan?: { x: number; y: number; vx: number; vy: numbe
 export let lastPointer: PEvt | null = null;
 
 function mkEvt(e: PointerEvent | MouseEvent): PEvt {
-  const r = stage.getBoundingClientRect();
+  const r = stageRect();
   const sx = e.clientX - r.left, sy = e.clientY - r.top;
   const w = store.screenToWorld({ x: sx, y: sy });
   const pe = e as PointerEvent;
@@ -695,7 +708,7 @@ export function cursorUpdate() {
   stage.style.cursor = pressed?.pan ? 'grabbing' : (t?.cursor || 'default');
 }
 
-stage.addEventListener('pointerdown', e => {
+stage.addEventListener('pointerdown', pinStageRect((e: PointerEvent) => {
   endIsolation(); // isolated (mirrored) objects can't be clicked
   if (e.target === textEditor) return;
   if (textEditing()) { textEditor.blur(); }
@@ -713,8 +726,8 @@ stage.addEventListener('pointerdown', e => {
   pressed = { tool: activeToolId() };
   tools[pressed.tool]?.down?.(ev);
   requestOverlay();
-});
-stage.addEventListener('pointermove', e => {
+}));
+stage.addEventListener('pointermove', pinStageRect((e: PointerEvent) => {
   const ev = mkEvt(e);
   lastPointer = ev;
   posListeners.forEach(f => f(ev));
@@ -729,7 +742,7 @@ stage.addEventListener('pointermove', e => {
     else t?.move?.(ev);
   } else t?.hover?.(ev);
   requestOverlay();
-});
+}));
 const endPointer = (e: PointerEvent) => {
   if (!pressed) return;
   const p = pressed; pressed = null;
@@ -743,7 +756,7 @@ stage.addEventListener('dblclick', e => { tools[activeToolId()]?.dblclick?.(mkEv
 stage.addEventListener('pointerleave', () => { if (!pressed) { lastPointer = null; requestOverlay(); } });
 stage.addEventListener('wheel', e => {
   e.preventDefault();
-  const r = stage.getBoundingClientRect();
+  const r = stageRect();
   const zoomMode = store.prefs.wheel !== 'pan';
   // pixel deltas (trackpads, smooth wheels) are small; line/page deltas get scaled up
   const k = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1;

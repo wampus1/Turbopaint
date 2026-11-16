@@ -8,8 +8,11 @@
 // estimate up (so it reacts even when the model is wrong). Features switch off again with some hysteresis.
 import { store } from './store';
 import { Item, PathItem, Effect } from './model';
-import { itemSub, subBounds, transformSub } from './geom';
+import { itemSub, cachedSubBounds } from './geom';
 
+/** The canvas size (set by the canvas, which caches it: reading it from the DOM can force a layout). */
+let stageSize: () => { w: number; h: number } = () => ({ w: 1200, h: 800 });
+export function setStageSize(f: () => { w: number; h: number }) { stageSize = f; }
 export type PerfFeature = 'zoomPreview' | 'transformPreview' | 'progressive' | 'litePreviews' | 'deferThumbs';
 export const PERF_FEATURES: { k: PerfFeature; label: string }[] = [
   { k: 'zoomPreview', label: 'GPU-scaled zoom preview' },
@@ -59,7 +62,11 @@ function boundsOf(it: Item, M: number[]): { x0: number; y0: number; x1: number; 
   const mul = (a: number[], b: number[]) => [a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1], a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3], a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]];
   const W = mul(M, it.m as number[]);
   let b: { x: number; y: number; w: number; h: number } | null = null;
-  if (it.type === 'path') b = subBounds(transformSub(itemSub(it as PathItem), W as any));
+  if (it.type === 'path') {
+    // local bounds (cached per point list) with their corners transformed: plenty for a cost estimate
+    const lb = cachedSubBounds(itemSub(it as PathItem));
+    if (lb) { const cs = [[lb.x, lb.y], [lb.x + lb.w, lb.y], [lb.x, lb.y + lb.h], [lb.x + lb.w, lb.y + lb.h]].map(([x, y]) => [W[0] * x + W[2] * y + W[4], W[1] * x + W[3] * y + W[5]]); const xs = cs.map(c => c[0]), ys = cs.map(c => c[1]); b = { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) }; }
+  }
   else if (it.type === 'image') { const pts = [[0, 0], [it.w, 0], [0, it.h], [it.w, it.h]].map(([x, y]) => [W[0] * x + W[2] * y + W[4], W[1] * x + W[3] * y + W[5]]); const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]); b = { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) }; }
   else if (it.type === 'text') { const s = it.size * Math.max(1, it.text.length) * 0.6; b = { x: W[4], y: W[5], w: s * Math.abs(W[0]), h: it.size * 1.3 * it.text.split('\n').length * Math.abs(W[3]) }; }
   else if (it.type === 'symbol') { b = { x: W[4], y: W[5], w: 100 * Math.abs(W[0]), h: 100 * Math.abs(W[3]) }; }
@@ -96,8 +103,7 @@ store.on(w => { if (w === 'doc' || w === 'pages') dirty = true; });
 /** Weighted visible megapixels and objects for a view (and optionally only some objects' area). */
 function visibleCost(v = store.view, only?: (s: Stat, i: number) => boolean) {
   if (dirty || statPage !== store.page.id) rebuild();
-  const stage = document.querySelector('.stage') as HTMLElement | null;
-  const W = stage?.clientWidth || 1200, H = stage?.clientHeight || 800, dpr = window.devicePixelRatio || 1;
+  const W = (stageSize().w || 1200), H = (stageSize().h || 800), dpr = window.devicePixelRatio || 1;
   let area = 0, objs = 0;
   stats.forEach((s, i) => {
     if (only && !only(s, i)) return;
@@ -242,8 +248,8 @@ export function perfOn(f: PerfFeature): boolean {
   switch (f) {
     case 'zoomPreview': {
       // look one zoom-out step ahead: zooming out shows more of the page, so get ready before it lags
-      const v = store.view, st = document.querySelector('.stage') as HTMLElement | null;
-      const cx = (st?.clientWidth || 1200) / 2, cy = (st?.clientHeight || 800) / 2, k = 1 / 1.5;
+      const v = store.view;
+      const cx = (stageSize().w || 1200) / 2, cy = (stageSize().h || 800) / 2, k = 1 / 1.5;
       const ahead = { ...v, zoom: v.zoom * k, x: cx - (cx - v.x) * k, y: cy - (cy - v.y) * k };
       return decide(struggling('zoom') ? Infinity : Math.max(predictRepaint(), predictAhead(ahead)), BUDGET);
     }

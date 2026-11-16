@@ -1,8 +1,9 @@
 import { h, iconBtn, menu, MenuItem, numInput, slider, select, segmented, checkbox, popover, closePopover } from './dom';
+import { fastJSON } from '../fastjson';
 import { store } from '../store';
 import { I } from './icons';
 import { tools } from '../tools/tool';
-import { stage, fit, zoomAt, zoomTo, posListeners, overlayExtras, hitTest, isPressed, cursorUpdate, requestOverlay, renderDoc } from '../canvas';
+import { stage, fit, zoomAt, zoomTo, posListeners, overlayExtras, hitTest, isPressed, cursorUpdate, requestOverlay, renderDoc, stageRect } from '../canvas';
 import { commands, run, shortcutFor, keysFor, keyLabel, eventKey, cmdMap, rebuildKeyIndex, applyPaintsToSelection, registerToolCommands, KEYMAP_PRESETS, applyKeymapPreset } from '../commands';
 import { paintCss, paintPicker } from './colorpicker';
 import { toast } from '../ops';
@@ -245,7 +246,7 @@ export function buildApp(root: HTMLElement) {
   let navGen = 0;
   const updateNavImage = () => {
     if (!store.prefs.navigator) return;
-    const svg = pageToSVG(store.doc, store.page, { bg: true, lite: perfOn('litePreviews') });
+    const svg = pageToSVG(store.doc, store.page, { bg: true, lite: perfOn('litePreviews'), decimate: Math.max(store.page.w, store.page.h) / 400 });
     if (navUrl) URL.revokeObjectURL(navUrl);
     navUrl = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
     const img = new Image(), gen = ++navGen, p = store.page, k = navScale(), dpr = window.devicePixelRatio || 1;
@@ -259,7 +260,7 @@ export function buildApp(root: HTMLElement) {
     img.src = navUrl;
   };
   const updateNav = () => {
-    const r = stage.getBoundingClientRect(), p = store.page, v = store.view;
+    const r = stageRect(), p = store.page, v = store.view;
     const tl = store.screenToWorld({ x: 0, y: 0 }), br = store.screenToWorld({ x: r.width, y: r.height });
     const visible = tl.x <= 0 && tl.y <= 0 && br.x >= p.w && br.y >= p.h;
     nav.classList.toggle('on', !visible && store.prefs.navigator);
@@ -274,7 +275,7 @@ export function buildApp(root: HTMLElement) {
   nav.addEventListener('pointerdown', e => {
     e.stopPropagation(); nav.setPointerCapture(e.pointerId);
     const go = (ev: PointerEvent) => {
-      const b = nav.getBoundingClientRect(), k = navScale(), r = stage.getBoundingClientRect();
+      const b = nav.getBoundingClientRect(), k = navScale(), r = stageRect();
       const wx = (ev.clientX - b.left) / k, wy = (ev.clientY - b.top) / k;
       store.setView({ x: r.width / 2 - wx * store.view.zoom, y: r.height / 2 - wy * store.view.zoom });
     };
@@ -291,7 +292,7 @@ export function buildApp(root: HTMLElement) {
   // ---------- pixel grid when zoomed far in ----------
   overlayExtras.push(() => {
     const z = store.view.zoom; if (z < 8 || !store.prefs.pixelGrid) return '';
-    const r = stage.getBoundingClientRect();
+    const r = stageRect();
     const tl = store.screenToWorld({ x: 0, y: 0 }), br = store.screenToWorld({ x: r.width, y: r.height });
     const x0 = Math.floor(tl.x), x1 = Math.ceil(br.x), y0 = Math.floor(tl.y), y1 = Math.ceil(br.y);
     if ((x1 - x0) + (y1 - y0) > 600) return '';
@@ -380,10 +381,10 @@ export function buildApp(root: HTMLElement) {
   };
   const addTile = (p: typeof store.page, i: number, num: number) => {
     {
-      const key = JSON.stringify(p.layers).length + ':' + p.w + 'x' + p.h + (p.bg || '') + hashish(p);
+      const key = p.w + 'x' + p.h + (p.bg || '') + hashish(p);
       let cached = thumbCache.get(p.id);
       if (!cached || cached.key !== key) {
-        const svg = pageToSVG(store.doc, p, { bg: true, lite: perfOn('litePreviews') });
+        const svg = pageToSVG(store.doc, p, { bg: true, lite: perfOn('litePreviews'), decimate: Math.max(p.w, p.h) / 200 });
         if (cached) URL.revokeObjectURL(cached.url);
         cached = { key, url: URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' })) };
         thumbCache.set(p.id, cached);
@@ -638,7 +639,7 @@ export function buildApp(root: HTMLElement) {
   (window as any).tpContext = contextMenu;
   stage.addEventListener('contextmenu', e => {
     e.preventDefault();
-    const r = stage.getBoundingClientRect();
+    const r = stageRect();
     const id = hitTest(e.clientX - r.left, e.clientY - r.top, { near: true });
     if (id && !store.selection.includes(id)) store.select([id]);
     contextMenu(e);
@@ -649,7 +650,7 @@ export function buildApp(root: HTMLElement) {
   stage.addEventListener('dragleave', () => stage.classList.remove('drop'));
   stage.addEventListener('drop', async e => {
     e.preventDefault(); stage.classList.remove('drop');
-    const r = stage.getBoundingClientRect();
+    const r = stageRect();
     const at = store.screenToWorld({ x: e.clientX - r.left, y: e.clientY - r.top });
     for (const f of [...(e.dataTransfer?.files || [])]) await io.importFile(f, at);
   });
@@ -683,7 +684,7 @@ export function buildApp(root: HTMLElement) {
 const applyFill = (p: any) => (i: any) => { if (i.type === 'group') i.children.forEach(applyFill(p)); else if (i.type !== 'image' && i.type !== 'symbol') i.fill = JSON.parse(JSON.stringify(p)); };
 const applyStroke = (p: any) => (i: any) => { if (i.type === 'group') i.children.forEach(applyStroke(p)); else if (i.type !== 'image' && i.type !== 'symbol') { i.stroke = JSON.parse(JSON.stringify(p)); if (p.t !== 'none' && !i.sw) i.sw = store.strokeWidth || 2; } };
 const setSw = (v: number) => (i: any) => { if (i.type === 'group') i.children.forEach(setSw(v)); else if (i.type !== 'image' && i.type !== 'symbol') { i.sw = v; if (v > 0 && i.stroke.t === 'none') i.stroke = JSON.parse(JSON.stringify(store.stroke.t === 'none' ? { t: 'solid', c: '#000000ff' } : store.stroke)); } };
-function hashish(p: any) { const s = JSON.stringify(p.layers); let h2 = 0; for (let i = 0; i < s.length; i += 7) h2 = (h2 * 31 + s.charCodeAt(i)) | 0; return h2; }
+function hashish(p: any) { const s = fastJSON(p.layers); let h2 = 0; for (let i = 0; i < s.length; i += 7) h2 = (h2 * 31 + s.charCodeAt(i)) | 0; return h2; }
 void applyPaintsToSelection; void isPressed; void renderDoc; void popover;
 
 // ---------------- command palette ----------------

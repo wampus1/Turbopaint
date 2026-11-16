@@ -1,4 +1,5 @@
 import { store } from '../store';
+import { fastJSON } from '../fastjson';
 import { Item, cloneItem } from '../model';
 import { Pt, Rect, mul, inv, matStr, ptsBounds, rectCorners } from '../geom';
 import type { Mat } from '../model';
@@ -11,7 +12,7 @@ import { splitForDrag, Split } from '../split';
 /** Remembers original item states so a drag can be re-applied from scratch every frame. */
 export class LiveEdit {
   orig = new Map<string, string>();
-  constructor(public ids: string[]) { ids.forEach(id => { const it = store.get(id); if (it) this.orig.set(id, JSON.stringify(it)); }); }
+  constructor(public ids: string[]) { ids.forEach(id => { const it = store.get(id); if (it) this.orig.set(id, fastJSON(it)); }); }
   reset() {
     for (const [id, json] of this.orig) {
       const f = store.find(id); if (!f) continue;

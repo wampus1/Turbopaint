@@ -5,6 +5,10 @@ export interface Pt { x: number; y: number }
 export interface Rect { x: number; y: number; w: number; h: number }
 
 paper.setup(new paper.Size(1, 1));
+// paper.js is only used for geometry here: its view would otherwise handle every mouse move on the page
+// (measuring the document each time, a forced layout per move)
+paper.view.remove();
+(paper as any).View._focused = null;
 (paper.settings as any).insertItems = false;
 export { paper };
 
@@ -98,6 +102,109 @@ export function subBounds(sub: SubPath[], m?: Mat): Rect | null {
   if (!xs.length) return null;
   const x = Math.min(...xs), y = Math.min(...ys);
   return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+}
+/** Bounds of a point list, cached per list while its points are unchanged (long brush strokes are costly to measure). */
+const boundsCache = new WeakMap<object, { k: string; r: Rect | null }>();
+export function cachedSubBounds(sub: SubPath[]): Rect | null {
+  let n = 0, a = 0;
+  for (const s of sub) for (const p of s.pts) { a += p.x * 1.31 + p.y * 1.73 + (p.ix || 0) + (p.oy || 0) * 0.7; n++; }
+  const k = n + ':' + a;
+  const e = boundsCache.get(sub);
+  if (e && e.k === k) return e.r;
+  const r = subBounds(sub);
+  boundsCache.set(sub, { k, r });
+  return r;
+}
+/**
+ * The same shape with points closer than `tol` to the last kept one dropped (for thumbnails, where a long brush
+ * stroke's hundreds of points are far below a pixel apart).
+ */
+export function decimateSub(sub: SubPath[], tol: number): SubPath[] {
+  const t2 = tol * tol;
+  return sub.map(s => {
+    const pts = s.pts; if (pts.length < 8) return s;
+    const out = [pts[0]];
+    for (let i = 1; i < pts.length - 1; i++) { const q = out[out.length - 1], p = pts[i]; const dx = p.x - q.x, dy = p.y - q.y; if (dx * dx + dy * dy >= t2) out.push(p); }
+    out.push(pts[pts.length - 1]);
+    return { closed: s.closed, pts: out };
+  });
+}
+/**
+ * The part of a shape that can affect a rectangle (for tiles): polygon contours are clipped to it (keeps the
+ * fill inside it exactly, for both fill rules), polylines keep only the stretches that cross it, curved
+ * contours are kept whole, and contours entirely outside are dropped. The rectangle should include room for
+ * outlines and effects; the new edges along it then lie outside what the tile shows.
+ */
+export function clipSubToRect(sub: SubPath[], r: Rect, tol = 0): SubPath[] {
+  const x0 = r.x, y0 = r.y, x1 = r.x + r.w, y1 = r.y + r.h;
+  const out: SubPath[] = [];
+  const node = (x: number, y: number): PNode => ({ x, y, ix: 0, iy: 0, ox: 0, oy: 0 });
+  for (const s of sub) {
+    const pts = s.pts; if (!pts.length) continue;
+    let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity, curved = false;
+    for (const p of pts) { if (p.x < bx0) bx0 = p.x; if (p.y < by0) by0 = p.y; if (p.x > bx1) bx1 = p.x; if (p.y > by1) by1 = p.y; if (p.ix || p.iy || p.ox || p.oy) curved = true; }
+    if (curved) {
+      // handles can bulge past the points a little: compare with some room
+      const m = Math.max(bx1 - bx0, by1 - by0) * 0.3;
+      if (bx1 + m < x0 || bx0 - m > x1 || by1 + m < y0 || by0 - m > y1) continue;
+      if (!tol || (bx0 - m >= x0 && bx1 + m <= x1 && by0 - m >= y0 && by1 + m <= y1)) { out.push(s); continue; }
+      // crosses the edge: as a polyline fine enough not to show (a fraction of a device pixel), then clipped
+      out.push(...clipSubToRect([flattenContour(s, tol)], r));
+      continue;
+    }
+    if (bx1 < x0 || bx0 > x1 || by1 < y0 || by0 > y1) continue;
+    if (bx0 >= x0 && bx1 <= x1 && by0 >= y0 && by1 <= y1) { out.push(s); continue; }
+    if (s.closed) {
+      // Sutherland–Hodgman against the four edges
+      let poly = pts.map(p => [p.x, p.y]);
+      const clipEdge = (inside: (q: number[]) => boolean, cut: (a: number[], b: number[]) => number[]) => {
+        const res: number[][] = [];
+        for (let i = 0; i < poly.length; i++) {
+          const a = poly[i], b = poly[(i + 1) % poly.length];
+          const ia = inside(a), ib = inside(b);
+          if (ia) res.push(a);
+          if (ia !== ib) res.push(cut(a, b));
+        }
+        poly = res;
+      };
+      const atX = (x: number) => (a: number[], b: number[]) => [x, a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0])];
+      const atY = (y: number) => (a: number[], b: number[]) => [a[0] + (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]), y];
+      clipEdge(q => q[0] >= x0, atX(x0)); if (poly.length) clipEdge(q => q[0] <= x1, atX(x1));
+      if (poly.length) clipEdge(q => q[1] >= y0, atY(y0)); if (poly.length) clipEdge(q => q[1] <= y1, atY(y1));
+      if (poly.length >= 3) out.push({ closed: true, pts: poly.map(q => node(q[0], q[1])) });
+    } else {
+      // keep runs of segments that touch the rectangle
+      const segHits = (a: PNode, b: PNode) => !(Math.max(a.x, b.x) < x0 || Math.min(a.x, b.x) > x1 || Math.max(a.y, b.y) < y0 || Math.min(a.y, b.y) > y1);
+      let run: PNode[] = [];
+      for (let i = 0; i < pts.length - 1; i++) {
+        if (segHits(pts[i], pts[i + 1])) { if (!run.length) run.push(pts[i]); run.push(pts[i + 1]); }
+        else if (run.length) { out.push({ closed: false, pts: run }); run = []; }
+      }
+      if (run.length) out.push({ closed: false, pts: run });
+    }
+  }
+  return out;
+}
+/** A curved contour as straight segments, each within `tol` of the curve. */
+export function flattenContour(s: SubPath, tol: number): SubPath {
+  const p = s.pts, out: PNode[] = [];
+  const node = (x: number, y: number): PNode => ({ x, y, ix: 0, iy: 0, ox: 0, oy: 0 });
+  out.push(node(p[0].x, p[0].y));
+  const n = s.closed ? p.length : p.length - 1;
+  for (let i = 0; i < n; i++) {
+    const a = p[i], b = p[(i + 1) % p.length];
+    if (!a.ox && !a.oy && !b.ix && !b.iy) { out.push(node(b.x, b.y)); continue; }
+    const c1x = a.x + a.ox, c1y = a.y + a.oy, c2x = b.x + b.ix, c2y = b.y + b.iy;
+    // segments needed for this flatness (standard bound from the control polygon's second differences)
+    const dd = Math.max(Math.hypot(a.x - 2 * c1x + c2x, a.y - 2 * c1y + c2y), Math.hypot(c1x - 2 * c2x + b.x, c1y - 2 * c2y + b.y));
+    const steps = Math.max(1, Math.min(200, Math.ceil(Math.sqrt((3 * dd) / (4 * tol)))));
+    for (let k = 1; k <= steps; k++) {
+      const t = k / steps, u = 1 - t;
+      out.push(node(u * u * u * a.x + 3 * u * u * t * c1x + 3 * u * t * t * c2x + t * t * t * b.x, u * u * u * a.y + 3 * u * u * t * c1y + 3 * u * t * t * c2y + t * t * t * b.y));
+    }
+  }
+  if (s.closed && out.length > 1) { const f = out[0], l = out[out.length - 1]; if (Math.abs(f.x - l.x) < 1e-9 && Math.abs(f.y - l.y) < 1e-9) out.pop(); }
+  return { closed: s.closed, pts: out };
 }
 export function unionRect(a: Rect | null, b: Rect | null): Rect | null {
   if (!a) return b; if (!b) return a;

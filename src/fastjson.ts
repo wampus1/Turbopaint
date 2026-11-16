@@ -1,0 +1,48 @@
+// JSON of drawing data, fast. Brush strokes carry hundreds of points each, and several parts of the app
+// need an item's (or the whole drawing's) JSON after every change: undo history, the render cache, layer
+// thumbnails, autosave. Stringifying 200k points takes 100–250 ms each time, so one stroke could freeze the
+// app for half a second.
+//
+// Point lists ("sub") are by far the biggest part, so their JSON is cached per array and reused while a cheap
+// numeric checksum of the points is unchanged (the checksum also catches tools that move points in place).
+// Everything else is small and stringified normally. The output is exactly JSON.stringify's.
+import type { SubPath } from './model';
+
+interface SubEntry { a: number; b: number; n: number; json: string }
+const subCache = new WeakMap<object, SubEntry>();
+
+function checksum(sub: SubPath[]): { a: number; b: number; n: number } {
+  let a = 0, b = 0, n = 0;
+  for (let s = 0; s < sub.length; s++) {
+    const pts = sub[s].pts;
+    a += sub[s].closed ? 7.77 : 3.33;
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i] as any;
+      const v = (p.x || 0) * 1.31 + (p.y || 0) * 1.73 + (p.ix || 0) * 2.11 + (p.iy || 0) * 2.39 + (p.ox || 0) * 2.83 + (p.oy || 0) * 3.07 + (p.k ? p.k.length * 0.5 + 0.25 : 0);
+      a += v;
+      b += v * ((n % 97) + 1) + ((p.x || 0) - (p.y || 0)) * ((n % 13) + 1);
+      n++;
+    }
+  }
+  return { a, b, n: n + sub.length * 1e7 };
+}
+/** JSON of a point list, reused while its points are unchanged. */
+export function subJSON(sub: SubPath[]): string {
+  const c = checksum(sub);
+  const e = subCache.get(sub);
+  if (e && e.a === c.a && e.b === c.b && e.n === c.n) return e.json;
+  const json = JSON.stringify(sub);
+  subCache.set(sub, { ...c, json });
+  return json;
+}
+const MARK = '\u0001S';
+/** Same result as JSON.stringify(v), with point lists served from the cache. */
+export function fastJSON(v: unknown): string {
+  const subs: SubPath[][] = [];
+  const s = JSON.stringify(v, function (k, val) {
+    if (k === 'sub' && Array.isArray(val)) { subs.push(val); return MARK + (subs.length - 1); }
+    return val;
+  });
+  if (!subs.length || s === undefined) return s;
+  return s.replace(/"\\u0001S(\d+)"/g, (_m, i) => subJSON(subs[+i]));
+}

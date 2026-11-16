@@ -1,4 +1,5 @@
 import { h, numInput, select, slider, checkbox, iconBtn, popover, menu, segmented, closePopover, inlineRename } from './dom';
+import { fastJSON } from '../fastjson';
 import { store } from '../store';
 import { I } from './icons';
 import { Item, PathItem, TextItem, ImageItem, BLENDS, FONTS, Paint, Layer, Effect, NONE, PatternPaint } from '../model';
@@ -355,7 +356,7 @@ let dragSrc: { kind: 'item' | 'layer'; id: string } | null = null;
 const thumbCache = new Map<string, { key: string; html: string }>();
 function thumb(it: Item): HTMLElement {
   const box = h('span', { class: 'lthumb' });
-  const key = JSON.stringify(it);
+  const key = fastJSON(it);
   const hit = thumbCache.get(it.id);
   if (hit && hit.key === key) { box.innerHTML = hit.html; return box; }
   // not cached: drawn in idle time so building the list (selecting, scrolling) stays instant
@@ -382,11 +383,11 @@ function idleThumbs() {
   if (ric) ric(step, { timeout: 500 }); else setTimeout(() => step(), 16);
 }
 function makeThumb(it: Item): string {
-  const key = JSON.stringify(it);
+  const key = fastJSON(it);
   const box = document.createElement('span');
   const b = store.localBox(it.id);
   if (!b || (!b.w && !b.h)) return '';
-  const { defs, body } = renderItems(store.doc, [{ ...it, m: [1, 0, 0, 1, 0, 0], fx: [], opacity: 1, clip: false, visible: true } as Item], { noSync: true });
+  const { defs, body } = renderItems(store.doc, [{ ...it, m: [1, 0, 0, 1, 0, 0], fx: [], opacity: 1, clip: false, visible: true } as Item], { noSync: true, lite: true, decimate: Math.max(b.w, b.h) / 48 });
   const pad = Math.max(b.w, b.h) * 0.08 + 1;
   box.innerHTML = `<svg viewBox="${b.x - pad} ${b.y - pad} ${b.w + pad * 2} ${b.h + pad * 2}" preserveAspectRatio="xMidYMid meet"><defs>${defs.replace(/id="/g, 'id="t' + it.id).replace(/url\(#/g, 'url(#t' + it.id)}</defs>${body.replace(/ id="el-[^"]+"/g, '').replace(/url\(#/g, 'url(#t' + it.id)}</svg>`;
   if (thumbCache.size > 4000) thumbCache.clear();

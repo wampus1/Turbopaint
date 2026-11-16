@@ -44,6 +44,18 @@ function flatten(sub: SubPath[], M: Mat, tol: number): Outline[] {
   }
   return out;
 }
+/** Flattened outlines, reused per point list while its points, placement and detail are unchanged. */
+const flatCache = new WeakMap<object, { k: string; polys: Outline[] }>();
+function flattenCached(sub: SubPath[], M: Mat, tol: number): Outline[] {
+  let a = 0, n = 0;
+  for (const s of sub) for (const p of s.pts) { a += p.x * 1.31 + p.y * 1.73 + (p.ix || 0) * 2.1 + (p.oy || 0) * 0.7; n++; }
+  const k = `${n}:${a}:${M.join(',')}:${Math.round(Math.log2(tol) * 2)}`;
+  const e = flatCache.get(sub);
+  if (e && e.k === k) return e.polys;
+  const polys = flatten(sub, M, tol);
+  flatCache.set(sub, { k, polys });
+  return polys;
+}
 const boxOf = (polys: Outline[]): Rect => {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const o of polys) for (const p of o.pts) { if (p.x < x0) x0 = p.x; if (p.y < y0) y0 = p.y; if (p.x > x1) x1 = p.x; if (p.y > y1) y1 = p.y; }
@@ -61,7 +73,7 @@ function leafGeom(it: Item, W: Mat): { polys: Outline[]; filled: boolean; half: 
     const stroked = it.stroke.t !== 'none' && it.sw > 0;
     if (!filled && !stroked) return null;
     // flatten finely enough for ~1 screen px accuracy at the zoom it's built for
-    return { polys: flatten(itemSub(it as PathItem), W, Math.max(0.5 / store.view.zoom, 1e-3)), filled, half: stroked ? it.sw * sc / 2 : 0 };
+    return { polys: flattenCached(itemSub(it as PathItem), W, Math.max(0.5 / store.view.zoom, 1e-3)), filled, half: stroked ? it.sw * sc / 2 : 0 };
   }
   // text, images, symbols: their drawn box (measured from the DOM), transformed
   const el = document.getElementById('el-' + it.id) as unknown as SVGGraphicsElement | null;

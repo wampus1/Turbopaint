@@ -1,6 +1,6 @@
 // Rulers along the canvas edges and draggable guides (snap targets).
 import { store } from './store';
-import { stage, overlayExtras, requestOverlay, preDown, posListeners } from './canvas';
+import { stage, overlayExtras, requestOverlay, preDown, posListeners, stageRect } from './canvas';
 import { Guide } from './model';
 import { invalidateSnap } from './snap';
 
@@ -29,7 +29,7 @@ export function drawRulers() {
   [top, left, corner].forEach(el => (el.style.display = on ? '' : 'none'));
   stage.classList.toggle('with-rulers', on);
   if (!on) return;
-  const r = stage.getBoundingClientRect();
+  const r = stageRect();
   const dpr = window.devicePixelRatio || 1;
   const cs = getComputedStyle(document.documentElement);
   const bg = cs.getPropertyValue('--ui-secondary').trim() || '#1e1e1e', fg = cs.getPropertyValue('--text-dim').trim() || '#aaa', acc = cs.getPropertyValue('--accent').trim() || '#f44';
@@ -72,7 +72,7 @@ function startNew(e: PointerEvent, o: 'v' | 'h') {
   drag = { g, isNew: true, page: store.page.id };
   follow(e);
 }
-function worldAt(e: PointerEvent) { const r = stage.getBoundingClientRect(); return store.screenToWorld({ x: e.clientX - r.left, y: e.clientY - r.top }); }
+function worldAt(e: PointerEvent) { const r = stageRect(); return store.screenToWorld({ x: e.clientX - r.left, y: e.clientY - r.top }); }
 function follow(first: PointerEvent) {
   const mv = (e: PointerEvent) => {
     if (!drag) return;
@@ -86,7 +86,7 @@ function follow(first: PointerEvent) {
     window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up);
     if (!drag) return;
     const d = drag; drag = null;
-    const r = stage.getBoundingClientRect();
+    const r = stageRect();
     const overRuler = d.g.o === 'v' ? e.clientX - r.left < RW : e.clientY - r.top < RW;
     const page = store.doc.pages.find(p => p.id === d.page); if (!page) return;
     page.guides = page.guides || [];
@@ -116,7 +116,7 @@ overlayExtras.push(() => {
   const gs = [...(store.page.guides || [])];
   if (drag && drag.isNew && drag.page === store.page.id) gs.push(drag.g);
   if (!gs.length || !visible()) return '';
-  const r = stage.getBoundingClientRect();
+  const r = stageRect();
   return gs.map(g => {
     const s = store.worldToScreen({ x: g.v, y: g.v });
     return g.o === 'v' ? `<line x1="${s.x}" y1="0" x2="${s.x}" y2="${r.height}" class="ov-rguide${drag?.g === g ? ' drag' : ''}"/>` : `<line x1="0" y1="${s.y}" x2="${r.width}" y2="${s.y}" class="ov-rguide${drag?.g === g ? ' drag' : ''}"/>`;

@@ -1,4 +1,5 @@
 import { Doc, Item, Layer, Page, Paint, newDoc, solid, NONE, GroupItem, Mat, IDENTITY, PathItem } from './model';
+import { fastJSON } from './fastjson';
 import { Rect, mul, unionRect, rectCorners, ptsBounds, Pt } from './geom';
 
 type Listener = (what: string) => void;
@@ -221,7 +222,7 @@ class Store {
           layers: layers.map((l, li) => {
             const { items, ...lh } = l;
             const lhs = JSON.stringify(lh), pl = pp?.layers[li];
-            return { head: pl && pl.head === lhs ? pl.head : lhs, items: items.map(it => share(JSON.stringify(it))) };
+            return { head: pl && pl.head === lhs ? pl.head : lhs, items: items.map(it => share(fastJSON(it))) };
           }),
         };
       }),
@@ -258,7 +259,7 @@ class Store {
     const assets = this.doc.assets;
     // objects that are identical in both states are kept as-is (so the canvas can reuse their rendering)
     const live = new Map<string, Item>();
-    for (const pg of this.doc.pages) for (const l of pg.layers) for (const it of l.items) live.set(JSON.stringify(it), it);
+    for (const pg of this.doc.pages) for (const l of pg.layers) for (const it of l.items) live.set(fastJSON(it), it);
     const used = new Set<Item>();
     const item = (str: string): Item => { const o = live.get(str); if (o && !used.has(o)) { used.add(o); return o; } return JSON.parse(str); };
     this.doc = {

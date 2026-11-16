@@ -1,4 +1,5 @@
 import { store } from './store';
+import { fastJSON } from './fastjson';
 import { Doc, Item, newPath, newGroup, newText, newImage, solid, NONE, Paint, uid, PathItem, walkItems, newPage } from './model';
 import { paper, fromPaper, mul, translate, scaleM } from './geom';
 import { pageToSVG } from './render';
@@ -41,7 +42,7 @@ async function askOverwrite(file: string, where?: string): Promise<boolean> {
 }
 export async function saveProject(saveAs = false) {
   const name = safe(store.doc.name) + '.tpaint';
-  const json = JSON.stringify(store.doc);
+  const json = fastJSON(store.doc);
   const d = desktop();
   if (d?.saveInfo) {
     let target: string;
@@ -296,7 +297,7 @@ export async function autosave() {
     const assets = store.doc.assets;
     const aKey = Object.keys(assets).sort().join(',');
     if (aKey !== lastAssetKey) { tx.objectStore(STORE).put(JSON.stringify(assets), 'assets'); lastAssetKey = aKey; }
-    tx.objectStore(STORE).put(JSON.stringify({ ...store.doc, assets: {} }), 'doc');
+    tx.objectStore(STORE).put(fastJSON({ ...store.doc, assets: {} }), 'doc');
     tx.objectStore(STORE).put(Date.now(), 'time');
   } catch { /* storage unavailable */ }
 }

@@ -12,7 +12,7 @@
 // redrawn once the edit pauses. Dragging objects switches back to the live layers.
 import { store } from './store';
 import { tileSVG, renderContextKey } from './render';
-import { perfOn, currentAction, revealBudget } from './perfmodel';
+import { perfOn, currentAction } from './perfmodel';
 import { unitsOf, measure, revealAll } from './reveal';
 import type { Item } from './model';
 import { gpu } from './gpu';
@@ -25,6 +25,16 @@ import type { Rect } from './geom';
  */
 const TARGET = 19, SMOOTH = 17.6;
 /*
+ * Stutter is only felt while something moves: while you're interacting (pointer moving, wheel, keys, a
+ * gesture) the drawing is strict (a few ms per frame, backs off on any missed frame); once you've been idle
+ * for a moment nothing on screen is moving, so it fills in much faster, and drops back to strict the moment
+ * you touch anything.
+ */
+const IDLE_TARGET = 45;
+let lastInput = 0;
+for (const ev of ['pointermove', 'pointerdown', 'wheel', 'keydown']) window.addEventListener(ev, () => { lastInput = performance.now(); }, { capture: true, passive: true });
+const interacting = () => performance.now() - lastInput < 250 || currentAction() !== null;
+/*
  * Tiles are regions of a few bigger canvases ("blocks", about 512 css px square): each canvas is a layer the
  * browser has to update and composite every frame, so hundreds of small canvases would cost more than they
  * save. A tile with nothing to show yet is left transparent, so whatever is under it shows through (the
@@ -36,11 +46,12 @@ interface Tile {
   stage: 0 | 1 | 2; // 0: background only, 1: plain, 2: full detail
   loading: 0 | 1 | 2; img: HTMLImageElement | null; imgStage: 1 | 2; ver: number;
   shown: boolean; dirty: boolean; live: Set<Element>; d: number; vis: boolean; covered: boolean;
+  /** in or next to the view (the rest are kept as a cache for panning back) */ near: boolean; seen: number;
 }
-interface Level { z: number; vx: number; vy: number; dx: number; dy: number; T: number; B: number; el: HTMLDivElement; tiles: Map<string, Tile>; blocks: Map<string, Block> }
+interface Level { z: number; vx: number; vy: number; dx: number; dy: number; T: number; B: number; el: HTMLDivElement; tiles: Map<string, Tile>; blocks: Map<string, Block>; seen: number }
 export interface ChunkRef { svg: SVGSVGElement; g: SVGGElement; lay?: { L: number; T: number; R: number; B: number; vx: number; vy: number; z: number } }
 interface Host {
-  root: HTMLDivElement; stack: HTMLElement; stage: HTMLElement;
+  root: HTMLDivElement; stack: HTMLElement; stage: HTMLElement; size: () => { w: number; h: number };
   margins: () => { mx: number; my: number };
   chunks: () => ChunkRef[];
   hidden: () => Set<string> | undefined;
@@ -54,6 +65,14 @@ let active = false;
 let backdrop = false; // the live chunks still show (frozen) under the first tiles
 let backdropRect: Rect | null = null; // world area the frozen chunks really cover
 let levels: Level[] = []; // [..., previous, current]
+/*
+ * Drawn tiles are kept as still images after they leave the view, and earlier zoom levels are kept (hidden)
+ * when you zoom elsewhere: panning back, or zooming back to a zoom you were at, shows them instantly. A
+ * memory budget throws out the longest-unseen tiles first (hidden zoom levels before the current one).
+ */
+let cached: Level[] = [];
+const MAX_PX = 32e6; // device pixels kept, all levels together (about 128 MB)
+const MAX_CACHED_LEVELS = 4;
 let tileT = 128; // css px per tile side (adapts to measured cost)
 let ver = 0; // content version: bumps on any change of what tiles show
 let ctxKey = '';
@@ -79,8 +98,8 @@ const cur = () => levels[levels.length - 1] || null;
 const tileBox = (L: Level, i: number, j: number): Rect => ({ x: (L.dx + i * L.T) / L.z, y: (L.dy + j * L.T) / L.z, w: L.T / L.z, h: L.T / L.z });
 const hits = (a: Rect, b: Rect) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 function screenWorld(): Rect {
-  const v = store.view, st = host!.stage;
-  return { x: -v.x / v.zoom, y: -v.y / v.zoom, w: st.clientWidth / v.zoom, h: st.clientHeight / v.zoom };
+  const v = store.view, st = host!.size();
+  return { x: -v.x / v.zoom, y: -v.y / v.zoom, w: st.w / v.zoom, h: st.h / v.zoom };
 }
 /** Positions a level for the current view: it was drawn for its own view, the GPU maps it to this one. */
 function placeLevel(L: Level) {
@@ -106,15 +125,15 @@ export function enterTiles() {
   if (active || !host) return;
   active = true;
   revealAll();
-  const v = store.view, { mx, my } = host.margins(), st = host.stage;
+  const v = store.view, { mx, my } = host.margins(), st = host.size();
   backdrop = true; backdropRect = null;
   for (const c of host.chunks()) {
     const ly = c.lay; if (!ly) continue;
     c.svg.dataset.ownTransform = '1';
     // only what was on screen is drawn: don't let the browser draw more of the frozen layers
-    const sx0 = mx, sy0 = my, sx1 = mx + st.clientWidth, sy1 = my + st.clientHeight;
+    const sx0 = mx, sy0 = my, sx1 = mx + st.w, sy1 = my + st.h;
     c.svg.style.clipPath = `inset(${Math.max(0, sy0 - ly.T)}px ${Math.max(0, ly.R - sx1)}px ${Math.max(0, ly.B - sy1)}px ${Math.max(0, sx0 - ly.L)}px)`;
-    const r: Rect = { x: -ly.vx / ly.z, y: -ly.vy / ly.z, w: st.clientWidth / ly.z, h: st.clientHeight / ly.z };
+    const r: Rect = { x: -ly.vx / ly.z, y: -ly.vy / ly.z, w: st.w / ly.z, h: st.h / ly.z };
     backdropRect = r;
   }
   void v;
@@ -135,7 +154,7 @@ export function exitTiles() {
   for (const c of host.chunks()) { delete c.svg.dataset.ownTransform; c.svg.style.clipPath = ''; c.svg.style.transform = ''; }
   void wasBackdrop;
   host.onExit();
-  const old = levels; levels = [];
+  const old = [...levels, ...cached]; levels = []; cached = [];
   // the tiles stay on top for one more frame while the live layers are drawn again
   requestAnimationFrame(() => old.forEach(L => L.el.remove()));
 }
@@ -155,16 +174,60 @@ function newLevel() {
   if (per(tileT) > 4 && tileT > 64) tileT /= 2;
   else if (per(tileT * 2) < 2 && tileT < 256) tileT *= 2;
   const v = store.view, { mx, my } = host!.margins(), d = dpr();
+  // been at this zoom before? its tiles are still there
+  const ci = cached.findIndex(c => Math.abs(c.z / v.zoom - 1) < 1e-6);
+  if (ci >= 0) {
+    const L = cached.splice(ci, 1)[0];
+    // nudge the view (by under half a device pixel) so the cached tiles land on whole pixels
+    v.x = L.vx + Math.round((v.x - L.vx) * d) / d; v.y = L.vy + Math.round((v.y - L.vy) * d) / d;
+    L.el.style.display = ''; L.seen = performance.now();
+    host!.root.appendChild(L.el); // on top
+    levels.push(L);
+    while (levels.length > 2) cacheLevel(levels.shift()!);
+    return;
+  }
   const el = document.createElement('div');
   el.className = 'tile-level';
   // whole device pixels, so tiles are as sharp as the live layers
   const left = Math.round((mx + v.x) * d) / d, top = Math.round((my + v.y) * d) / d;
   Object.assign(el.style, { left: left + 'px', top: top + 'px' });
-  const L: Level = { z: v.zoom, vx: v.x, vy: v.y, dx: left - mx - v.x, dy: top - my - v.y, T: tileT, B: Math.max(1, Math.round(512 / tileT)), el, tiles: new Map(), blocks: new Map() };
+  const L: Level = { z: v.zoom, vx: v.x, vy: v.y, dx: left - mx - v.x, dy: top - my - v.y, T: tileT, B: Math.max(1, Math.round(512 / tileT)), el, tiles: new Map(), blocks: new Map(), seen: performance.now() };
   host!.root.appendChild(el);
   levels.push(L);
   // keep at most one older level as the backdrop
-  while (levels.length > 2) levels.shift()!.el.remove();
+  while (levels.length > 2) cacheLevel(levels.shift()!);
+}
+/** A level leaves the screen: kept hidden for coming back to this zoom. */
+function cacheLevel(L: Level) {
+  L.el.style.display = 'none';
+  L.tiles.forEach(t => { t.vis = false; t.near = false; t.covered = false; });
+  // only finished tiles are worth keeping
+  for (const [k, t] of L.tiles) if (t.stage < 2 || t.dirty || t.ver !== ver) dropTile(L, k, t);
+  if (!L.tiles.size) { L.el.remove(); return; }
+  cached = cached.filter(c => c !== L && Math.abs(c.z / L.z - 1) >= 1e-6);
+  cached.push(L);
+  while (cached.length > MAX_CACHED_LEVELS) cached.shift()!.el.remove();
+  enforceBudget();
+}
+/** Keeps the cached tiles within the memory budget, longest-unseen first (hidden levels before the current one). */
+function enforceBudget() {
+  let total = 0;
+  const all: { L: Level; k: string; t: Tile; rank: number }[] = [];
+  const C = cur();
+  for (const L of [...cached, ...levels]) for (const [k, t] of L.tiles) {
+    total += t.px * t.px;
+    if (L === C && (t.near || t.dirty)) continue; // what's on screen (and next to it) stays
+    if (levels.includes(L) && L !== C) continue; // the backdrop stays while it's needed
+    all.push({ L, k, t, rank: (cached.includes(L) ? 0 : 1e12) + t.seen });
+  }
+  if (total <= MAX_PX) return;
+  all.sort((a, b) => a.rank - b.rank);
+  for (const x of all) {
+    if (total <= MAX_PX * 0.85) break;
+    total -= x.t.px * x.t.px;
+    dropTile(x.L, x.k, x.t);
+  }
+  cached = cached.filter(L => { if (L.tiles.size) return true; L.el.remove(); return false; });
 }
 function makeTile(L: Level, i: number, j: number): Tile {
   const d = dpr(), px = Math.round(L.T * d);
@@ -182,7 +245,7 @@ function makeTile(L: Level, i: number, j: number): Tile {
     L.el.appendChild(cv);
   }
   blk.n++;
-  return { i, j, blk, ox: (i - bi * L.B) * px, oy: (j - bj * L.B) * px, px, stage: 0, loading: 0, img: null, imgStage: 1, ver: -1, shown: false, dirty: false, live: new Set(), d: 0, vis: false, covered: false };
+  return { i, j, blk, ox: (i - bi * L.B) * px, oy: (j - bj * L.B) * px, px, stage: 0, loading: 0, img: null, imgStage: 1, ver: -1, shown: false, dirty: false, live: new Set(), d: 0, vis: false, covered: false, near: true, seen: performance.now() };
 }
 function dropTile(L: Level, key: string, t: Tile) {
   clearRegion(t);
@@ -281,6 +344,9 @@ export function update() {
   const tw = L.T / L.z;
   const i0 = Math.floor((scr.x * L.z - L.dx) / L.T) - 1, i1 = Math.floor(((scr.x + scr.w) * L.z - L.dx) / L.T) + 1;
   const j0 = Math.floor((scr.y * L.z - L.dy) / L.T) - 1, j1 = Math.floor(((scr.y + scr.h) * L.z - L.dy) / L.T) + 1;
+  const now = performance.now();
+  L.seen = now;
+  for (const t of L.tiles.values()) { t.near = false; t.vis = false; }
   for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
     const key = i + ',' + j;
     let t = L.tiles.get(key);
@@ -293,16 +359,17 @@ export function update() {
       if (!t.covered) drawBackground(L, t);
     }
     t.vis = hits(box, scr);
+    t.near = true; t.seen = now;
     t.d = Math.hypot(box.x + tw / 2 - cx, box.y + tw / 2 - cy);
   }
-  // forget tiles far away (memory)
-  for (const [k, t] of L.tiles) if (t.i < i0 - 3 || t.i > i1 + 3 || t.j < j0 - 3 || t.j > j1 + 3) { if (!t.dirty) dropTile(L, k, t); }
+  // tiles further away stay as still images (cache) until the memory budget needs the room
+  enforceBudget();
   kick();
 }
 function kick() { if (!running) { running = true; lastStep = 0; requestAnimationFrame(step); } }
 /** What to do next: the most important tile not yet at its target detail. */
 function nextTasks(L: Level): Tile[] {
-  const arr = [...L.tiles.values()].filter(t => t.stage < 2 || t.ver !== ver);
+  const arr = [...L.tiles.values()].filter(t => t.near && (t.stage < 2 || t.ver !== ver));
   const pri = (t: Tile) => {
     const needPlain = t.stage < 1 || t.ver !== ver;
     if (t.vis && t.dirty) return 0;
@@ -323,7 +390,7 @@ function step() {
     // a late frame only counts against us if we did something that could have caused it (drew tiles, or an
     // image finished decoding); otherwise it's the rest of the app or the machine, and backing off won't help
     const ours = lastWork > 0.5 || decodedSince > 0;
-    if (dt > TARGET && ours) { gain = Math.max(0.05, gain * 0.5); cool = dt > 40 ? 3 : 2; credit = 0; smoothRun = 0; }
+    if (dt > (interacting() ? TARGET : IDLE_TARGET) && ours) { gain = Math.max(0.05, gain * 0.5); cool = dt > 40 ? 3 : 2; credit = 0; smoothRun = 0; }
     else if (dt < SMOOTH) { smoothRun++; if (smoothRun > 4) gain = Math.min(3, gain * 1.08 + 0.01); }
   }
   if (cool > 0) { cool--; requestAnimationFrame(step); return; }
@@ -333,7 +400,8 @@ function step() {
   if (zooming && currentAction() !== 'zoom') { update(); requestAnimationFrame(step); return; }
   // a gesture in progress gets a smaller share of the frame, but tiles keep filling in
   // never more than part of a frame, however well things are going (the app needs the rest)
-  const budget = Math.min(currentAction() ? 4 : 10, Math.max(1.5, (currentAction() ? 3 : 8) * gain * (revealBudget() > 6 ? 1 : 0.8)));
+  const busy = interacting();
+  const budget = busy ? Math.min(4, Math.max(1.5, 3 * gain)) : Math.min(24, Math.max(6, 12 * gain));
   // credit builds up over frames, so one costly tile waits a few frames and is then drawn alone
   credit = Math.min(credit + budget, Math.max(budget * 2.5, ewma[2] * (L.T * L.T) / (128 * 128) * 1.05));
   const editing = now - lastDirty < 150;
@@ -360,7 +428,7 @@ function step() {
     }
     if (t.loading) continue;
     // decoding happens between frames: more of them in flight while frames stay smooth, one when they don't
-    const maxInflight = gain >= 1 ? Math.min(6, 1 + Math.floor(smoothRun / 6)) : 1;
+    const maxInflight = !busy ? 4 : gain >= 1 ? Math.min(6, 1 + Math.floor(smoothRun / 6)) : 1;
     if (inflight >= maxInflight || startedThisFrame >= (maxInflight > 2 ? 2 : 1)) continue;
     startedThisFrame++;
     // start building the next image for this tile: plain first, unless full detail fits right away
@@ -376,20 +444,44 @@ function step() {
   // the backdrop and older levels go once the screen is covered by current tiles
   const visT = [...L.tiles.values()].filter(t => t.vis);
   if (!zooming && visT.length && visT.every(t => t.shown && t.stage >= 1)) {
-    if (levels.length > 1) { levels.slice(0, -1).forEach(o => o.el.remove()); levels = [L]; L.tiles.forEach(t => { t.covered = false; }); }
+    if (levels.length > 1) { levels.slice(0, -1).forEach(cacheLevel); levels = [L]; L.tiles.forEach(t => { t.covered = false; }); }
     if (backdrop && visT.every(t => t.stage === 2)) endBackdrop();
   }
   progressChanged();
-  const pending = [...L.tiles.values()].some(t => t.stage < 2 || t.ver !== ver || t.loading);
+  const pending = [...L.tiles.values()].some(t => t.near && (t.stage < 2 || t.ver !== ver || t.loading));
   if (pending || zooming || backdrop || levels.length > 1) requestAnimationFrame(step);
   else running = false;
+}
+/** Point thinning for tiles at this zoom: a third of a device pixel, in steps (each step has its own markup cache). */
+function decimateFor(z: number): number | undefined {
+  const tol = 0.33 / (z * dpr());
+  if (tol < 0.25) return undefined; // zoomed in: points are already further apart than that
+  return 2 ** Math.floor(Math.log2(tol));
+}
+/**
+ * The tile's area in an object's own coordinates, grown by room for its outline and effects (and those of the
+ * groups holding it), so clipping its geometry to it can't change anything the tile shows.
+ */
+function clipRectFor(it: Item, box: Rect): (Rect & { tol: number }) | null {
+  const f = store.find(it.id); if (!f) return null;
+  const fxReach = (x: Item) => x.fx.some(e => e.on) ? (x.fx.some(e => e.on && (e.type === 'distort' || e.type === 'longShadow' || e.type === 'motionBlur')) ? 160 : 64) : 0;
+  let m = 4 + ('sw' in it ? ((it as any).sw || 0) * 2 : 0) + fxReach(it);
+  for (const g of f.path) m += fxReach(g);
+  const W = store.worldMatrix(it.id);
+  const det = W[0] * W[3] - W[1] * W[2]; if (Math.abs(det) < 1e-12) return null;
+  const I = [W[3] / det, -W[1] / det, -W[2] / det, W[0] / det, (W[2] * W[5] - W[3] * W[4]) / det, (W[1] * W[4] - W[0] * W[5]) / det];
+  const xs: number[] = [], ys: number[] = [];
+  for (const [x, y] of [[box.x - m, box.y - m], [box.x + box.w + m, box.y - m], [box.x - m, box.y + box.h + m], [box.x + box.w + m, box.y + box.h + m]]) { xs.push(I[0] * x + I[2] * y + I[4]); ys.push(I[1] * x + I[3] * y + I[5]); }
+  // curves crossing the tile edge become segments within a quarter device pixel (in the object's own units)
+  const tol = 0.25 / (store.view.zoom * dpr()) / Math.sqrt(Math.abs(det));
+  return { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys), tol };
 }
 function load(L: Level, t: Tile, stage: 1 | 2) {
   t.loading = 1; t.imgStage = stage; inflight++;
   itemBoxes();
   const box = tileBox(L, t.i, t.j);
   const px = t.px;
-  const svg = tileSVG(store.doc, store.page, box, px, px, { lite: stage === 1, cull: (it: Item) => { const b = ibox.get(it.id); return !b || hits(b, box); }, cacheKey: ctxKey, outline: store.prefs.outlineView, hidden: host!.hidden() });
+  const svg = tileSVG(store.doc, store.page, box, px, px, { lite: stage === 1, cull: (it: Item) => { const b = ibox.get(it.id); return !b || hits(b, box); }, cacheKey: ctxKey, outline: store.prefs.outlineView, hidden: host!.hidden(), decimate: decimateFor(L.z), clipTo: (it: Item) => clipRectFor(it, box) });
   const v0 = ver;
   const img = new Image();
   const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
@@ -444,6 +536,10 @@ export function tilesDirty(rects: Rect[], all = false) {
   if (all) { exitTiles(); return; }
   const L = cur(); if (!L) return;
   if (levels.length > 1) { levels.slice(0, -1).forEach(o => o.el.remove()); levels = [L]; }
+  // hidden zoom levels would show the old picture: forget them; cached tiles away from the view that the
+  // change touches are dropped (redrawn if you come back), the rest stay valid
+  cached.forEach(c => c.el.remove()); cached = [];
+  for (const [k, t] of [...L.tiles]) if (!t.near && rects.some(r => hits(tileBox(L, t.i, t.j), r))) dropTile(L, k, t);
   const units: { el: Element; b: Rect }[] = [];
   for (const c of host.chunks()) for (const el of unitsOf(c.g)) { const b = measure(el); if (b) units.push({ el, b }); }
   // the tiles over the change are hidden; the objects touching them are drawn live, clipped to exactly those
@@ -469,5 +565,6 @@ export function tileProgress(): { done: number; total: number } | null {
   return { done: vis.filter(t => t.stage === 2 && t.shown).length, total: vis.length };
 }
 function progressChanged() { const now = performance.now(); if (now - lastProgress > 250) { lastProgress = now; store.emit('tiles'); } }
-(window as any).tpTiles = () => { const L = cur(); return { active, backdrop, levels: levels.length, T: tileT, tiles: L ? L.tiles.size : 0, blocks: L ? L.blocks.size : 0, progress: tileProgress(), ewma, gain: +gain.toFixed(2), live: live.size }; };
-(window as any).tpTileSVG = (lite: boolean) => { const L = cur(); if (!L) return ''; itemBoxes(); const t = [...L.tiles.values()].sort((a, b) => a.d - b.d)[0]; const box = tileBox(L, t.i, t.j); return tileSVG(store.doc, store.page, box, 64, 64, { lite, cull: (it: Item) => { const b = ibox.get(it.id); return !b || hits(b, box); }, cacheKey: ctxKey, outline: store.prefs.outlineView, hidden: host!.hidden() }); };
+(window as any).tpTiles = () => { const L = cur(); return { active, backdrop, levels: levels.length, cachedLevels: cached.length, cachedTiles: cached.reduce((a, c) => a + c.tiles.size, 0), T: tileT, tiles: L ? L.tiles.size : 0, blocks: L ? L.blocks.size : 0, progress: tileProgress(), ewma, gain: +gain.toFixed(2), live: live.size }; };
+(window as any).tpTileSVG = (lite: boolean, k = 0, px = 64) => { const L = cur(); if (!L) return ''; itemBoxes(); const t = [...L.tiles.values()].sort((a, b) => a.d - b.d)[k]; const box = tileBox(L, t.i, t.j); return tileSVG(store.doc, store.page, box, px, px, { lite, cull: (it: Item) => { const b = ibox.get(it.id); return !b || hits(b, box); }, cacheKey: ctxKey, outline: store.prefs.outlineView, hidden: host!.hidden(), clipTo: (it: Item) => clipRectFor(it, box) }); };
+(window as any).tpTilesStuck = () => { const L = cur(); if (!L) return null; const v = [...L.tiles.values()].filter(t => t.vis && !(t.stage === 2 && t.shown)); return { n: v.length, running, inflight, gain, cool, credit, ver, sample: v.slice(0, 6).map(t => ({ i: t.i, j: t.j, stage: t.stage, loading: t.loading, ver: t.ver, shown: t.shown, dirty: t.dirty, covered: t.covered, near: t.near, img: !!t.img })) }; };

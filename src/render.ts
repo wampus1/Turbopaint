@@ -1,26 +1,62 @@
 import { Doc, Item, Layer, Page, Paint, fontCss, Effect, PatternPaint, CustomPattern } from './model';
-import { itemSub, matStr, subToD, isIdentity, subBounds } from './geom';
+import { fastJSON } from './fastjson';
+import { itemSub, matStr, subToD, isIdentity, subBounds, decimateSub, clipSubToRect } from './geom';
 import { buildFilter, syncPatterns, customPatterns, builtinBody } from './effects';
 import { widthOutlineD } from './width';
 import { parseColor } from './color';
+import { HEAVY, patternBitmap } from './patternraster';
 
-export interface RenderOpts { /** ids that may have changed in a hinted live update; other cached objects are reused without checking */ check?: Set<string> | null; /** canvas only: reuse each object's markup while its data and this context key are unchanged */ cache?: string; /** previews (thumbnails, navigator): skip filter effects, which are invisible at that size and costly */ lite?: boolean; exportMode?: boolean; outline?: boolean; only?: Set<string> | null; hidden?: Set<string>; noSync?: boolean; /** tiles: draw only the objects (with their shading runs) this returns true for */ cull?: (it: Item) => boolean }
+export interface RenderOpts { /** ids that may have changed in a hinted live update; other cached objects are reused without checking */ check?: Set<string> | null; /** canvas only: reuse each object's markup while its data and this context key are unchanged */ cache?: string; /** previews (thumbnails, navigator): skip filter effects, which are invisible at that size and costly */ lite?: boolean; exportMode?: boolean; outline?: boolean; only?: Set<string> | null; hidden?: Set<string>; noSync?: boolean; /** thumbnails: drop path points closer than this (world units) */ decimate?: number; /** tiles: the rectangle (in an item's own coordinates) its geometry can be clipped to, or null */ clipTo?: (it: Item) => { x: number; y: number; w: number; h: number; tol?: number } | null; /** tiles: draw only the objects (with their shading runs) this returns true for */ cull?: (it: Item) => boolean }
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 interface CacheEntry { key: string; ctx: string; s: string; defs: string[] }
-const itemCache = new WeakMap<object, CacheEntry>();
-const maskCache = new WeakMap<object, CacheEntry>();
-const overCache = new WeakMap<object, CacheEntry>();
-const mdefCache = new WeakMap<object, CacheEntry>();
+/**
+ * Each object's markup, kept for a few render styles at once (the canvas, thumbnails/navigator, exports),
+ * so drawing a thumbnail doesn't throw away the canvas's cached markup and vice versa.
+ */
+class StyleCache {
+  private m = new WeakMap<object, CacheEntry[]>();
+  get(o: object, ctx: string): CacheEntry | undefined { return this.m.get(o)?.find(e => e.ctx === ctx); }
+  set(o: object, e: CacheEntry) {
+    const list = (this.m.get(o) || []).filter(x => x.ctx !== e.ctx);
+    list.unshift(e); if (list.length > 3) list.length = 3;
+    this.m.set(o, list);
+  }
+}
+const itemCache = new StyleCache();
+const maskCache = new StyleCache();
+const overCache = new StyleCache();
+const mdefCache = new StyleCache();
 /** Everything outside an object that can change how it renders (pattern tiles, symbols, brushes, fonts, assets). */
 export function renderContextKey(doc: Doc, outline: boolean): string {
   const lib = doc.pages.filter(p => p.pattern || p.symbol || p.brush);
-  const k = `${outline ? 1 : 0}|${JSON.stringify(doc.patterns || [])}|${JSON.stringify(lib)}|${JSON.stringify(doc.fonts || [])}|${Object.keys(doc.assets).length}`;
+  const k = `${outline ? 1 : 0}|${JSON.stringify(doc.patterns || [])}|${fastJSON(lib)}|${JSON.stringify(doc.fonts || [])}|${Object.keys(doc.assets).length}`;
   // short hash so per-object checks compare a few characters, not the whole library
   let h1 = 0x811c9dc5, h2 = 0x01000193;
   for (let i = 0; i < k.length; i++) { const c = k.charCodeAt(i); h1 = Math.imul(h1 ^ c, 16777619); h2 = Math.imul(h2 ^ c, 2246822507); }
   return (h1 >>> 0).toString(36) + (h2 >>> 0).toString(36) + k.length.toString(36);
+}
+/** A short content hash (for ids and keys; samples long strings). */
+function shortHash(str: string): string {
+  let h1 = 0x811c9dc5, h2 = 0x01000193;
+  const step = str.length > 4000 ? Math.floor(str.length / 4000) : 1;
+  for (let i = 0; i < str.length; i += step) { const ch = str.charCodeAt(i); h1 = Math.imul(h1 ^ ch, 16777619); h2 = Math.imul(h2 ^ ch, 2246822507); }
+  return (h1 >>> 0).toString(36) + (h2 >>> 0).toString(36) + str.length.toString(36);
+}
+/** Heavy pattern contents by placeholder id (see patternDef). */
+const PH = '\u0002PTB:';
+const heavyDefs = new Map<string, { pid: string; key: string; vb: number[]; body: string; src: string; worldW: number }>();
+/** Each shared definition once (heavy pattern content is pushed by every object that uses it), with heavy pattern placeholders filled in. */
+function uniq(defs: string[], exportMode = false): string[] {
+  const u = defs.length < 2 ? defs : [...new Set(defs)];
+  if (!u.some(d => d.startsWith(PH))) return u;
+  return u.map(d => {
+    if (!d.startsWith(PH)) return d;
+    const sid = d.slice(PH.length), h = heavyDefs.get(sid); if (!h) return '';
+    const bm = exportMode ? null : patternBitmap(h.pid, h.key, h.vb, h.src, h.worldW);
+    return bm ? `<image id="${sid}" href="${bm.url}" x="${h.vb[0]}" y="${h.vb[1]}" width="${h.vb[2]}" height="${h.vb[3]}" preserveAspectRatio="none"/>` : `<g id="${sid}">${h.body}</g>`;
+  });
 }
 class Ctx {
   defs: string[] = [];
@@ -57,7 +93,20 @@ class Ctx {
     const s = Math.max(0.5, p.s), sh = s * (r.vb[3] / (r.vb[2] || 1));
     const c = parseColor(p.c || '#000000ff');
     const tr = `translate(${+p.x.toFixed(3)} ${+p.y.toFixed(3)})${p.a ? ` rotate(${+p.a.toFixed(3)})` : ''}`;
-    this.defs.push(`<pattern id="${id}" patternUnits="userSpaceOnUse" width="${s}" height="${sh}" patternTransform="${tr}"><svg width="${s}" height="${sh}" viewBox="${r.vb.join(' ')}" preserveAspectRatio="none" overflow="hidden" color="rgba(${c.r | 0},${c.g | 0},${c.b | 0},${c.a.toFixed(3)})">${r.body}</svg></pattern>`);
+    const color = `rgba(${c.r | 0},${c.g | 0},${c.b | 0},${c.a.toFixed(3)})`;
+    let inner = r.body;
+    if (r.body.length >= HEAVY) {
+      // heavy pattern (a page made into a pattern, effects inside): its content is defined once and shared by
+      // every object using it, and drawn from a bitmap as soon as one is ready (see patternraster.ts)
+      const key = (r.colored ? '' : color) + '|' + shortHash(r.body);
+      const sid = 'ptb' + shortHash(p.id + key);
+      // a placeholder, filled in when the defs are put together (bitmap or vectors): a new bitmap then
+      // changes only this one definition, not the cached markup of every object that uses the pattern
+      heavyDefs.set(sid, { pid: p.id + (r.colored ? '' : color), key, vb: r.vb, body: r.body, src: r.colored ? r.body : `<g color="${color}">${r.body}</g>`, worldW: s });
+      this.defs.push(PH + sid);
+      inner = `<use href="#${sid}"/>`;
+    }
+    this.defs.push(`<pattern id="${id}" patternUnits="userSpaceOnUse" width="${s}" height="${sh}" patternTransform="${tr}"><svg width="${s}" height="${sh}" viewBox="${r.vb.join(' ')}" preserveAspectRatio="none" overflow="hidden" color="${color}">${inner}</svg></pattern>`);
     return id;
   }
   common(it: { id: string; opacity: number; blend: string; fx: Effect[]; visible: boolean }, extra = ''): string {
@@ -92,12 +141,13 @@ class Ctx {
   }
   /** Per-render memo of each object's JSON (its cache key). */
   private keys = new Map<object, string>();
-  private keyOf(it: object) { let k = this.keys.get(it); if (k === undefined) { k = JSON.stringify(it); this.keys.set(it, k); } return k; }
+  private keyOf(it: object) { let k = this.keys.get(it); if (k === undefined) { k = fastJSON(it); this.keys.set(it, k); } return k; }
   /** Set while rendering something that must not be cached (symbols put shared defs in <defs>). */
   private noCache = false;
   item(it: Item): string {
+    if (this.o.clipTo && (it.type === 'path' || it.type === 'group')) return this.itemRaw(it); // clipped per tile: not cacheable
     if (!this.o.cache || this.o.hidden?.size || it.type === 'symbol') { if (it.type === 'symbol') this.noCache = true; return this.itemRaw(it); }
-    const e = itemCache.get(it);
+    const e = itemCache.get(it, this.o.cache);
     if (e && e.ctx === this.o.cache && this.o.check && !this.o.check.has(it.id)) { for (const d of e.defs) this.defs.push(d); return e.s; }
     const key = this.keyOf(it);
     if (e && e.key === key && e.ctx === this.o.cache) { for (const d of e.defs) this.defs.push(d); return e.s; }
@@ -111,7 +161,7 @@ class Ctx {
   private memo(kind: 'mask' | 'over' | 'mdef', it: any, fn: () => string): string {
     if (!this.o.cache || this.o.hidden?.size || it.items || it.type === 'symbol' || it.type === 'group') return fn();
     const map = kind === 'mask' ? maskCache : kind === 'mdef' ? mdefCache : overCache;
-    const e = map.get(it);
+    const e = map.get(it, this.o.cache);
     if (e && e.ctx === this.o.cache && this.o.check && !this.o.check.has(it.id)) return e.s;
     const key = this.keyOf(it);
     if (e && e.key === key && e.ctx === this.o.cache) return e.s;
@@ -125,7 +175,13 @@ class Ctx {
     const idA = ` id="el-${it.id}" data-id="${it.id}"`;
     switch (it.type) {
       case 'path': {
-        const d = subToD(itemSub(it));
+        let sub = itemSub(it);
+        // tiles: only the part of a long path that can show in this tile (gradients and width profiles
+        // depend on the whole shape, so those stay whole)
+        const cr = this.o.clipTo && !it.wp?.length && it.fill.t !== 'linear' && it.fill.t !== 'radial' && it.stroke.t !== 'linear' && it.stroke.t !== 'radial' ? this.o.clipTo(it) : null;
+        if (cr) sub = clipSubToRect(sub, cr, cr.tol || 0);
+        if (this.o.decimate) sub = decimateSub(sub, this.o.decimate);
+        const d = subToD(sub);
         if (it.wp?.length && it.stroke.t !== 'none' && it.sw > 0 && !this.o.outline) {
           // variable-width stroke: draw the stroke as a filled outline
           const sp = this.paint(it.stroke, 'gs-' + it.id);
@@ -250,7 +306,7 @@ function layerBlock(open: string, kids: string[]): RBlock {
 export function renderPageBlocks(doc: Doc, page: Page, o: RenderOpts = {}): { defs: string[]; blocks: RBlock[] } {
   const c = new Ctx(doc, o);
   const blocks = c.pageBlocks(page);
-  return { defs: c.defs, blocks };
+  return { defs: uniq(c.defs, !!o.exportMode), blocks };
 }
 
 /** Bounds of an item in its parent's space (with outline), or null when unknown (text, layers…). */
@@ -298,15 +354,20 @@ function localOrigin(it: Item): { x: number; y: number } {
   if (it.type === 'text') return { x: 0, y: 0 };
   return { x: 0, y: 0 };
 }
+/** Thumbnails, the navigator and exports reuse each object's markup too (under their own style key). */
+const styled = (doc: Doc, o: RenderOpts): RenderOpts => (o.cache ? o : { ...o, cache: `${o.lite ? 'L' : 'F'}${o.exportMode ? 'E' : ''}${o.outline ? 'O' : ''}${o.decimate ? 'D' + o.decimate.toPrecision(2) : ''}|` + renderContextKey(doc, !!o.outline) });
 export function renderPage(doc: Doc, page: Page, o: RenderOpts = {}): { defs: string; body: string } {
+  o = styled(doc, o);
   const c = new Ctx(doc, o);
   const body = o.only ? c.list(collectOnly(page, o.only)) : c.page(page);
-  return { defs: c.defs.join(''), body };
+  // thumbnails and the navigator (lite) can use pattern bitmaps; real exports keep vectors
+  return { defs: uniq(c.defs, !!o.exportMode && !o.lite).join(''), body };
 }
 export function renderItems(doc: Doc, items: Item[], o: RenderOpts = {}) {
+  o = styled(doc, o);
   const c = new Ctx(doc, o);
   const body = c.list(items);
-  return { defs: c.defs.join(''), body };
+  return { defs: uniq(c.defs, !!o.exportMode).join(''), body };
 }
 /** Keeps the objects `keep` accepts, with the clipped shading that belongs to them (kept or dropped as one run). */
 function cullRuns(items: Item[], keep: (it: Item) => boolean): Item[] {
@@ -325,10 +386,14 @@ function cullRuns(items: Item[], keep: (it: Item) => boolean): Item[] {
  * One tile of the canvas as a standalone SVG: the objects that touch `box` (world units), drawn with the
  * canvas's own cached markup, `px` device pixels square. `lite` leaves out effects (a quick first pass).
  */
-export function tileSVG(doc: Doc, page: Page, box: { x: number; y: number; w: number; h: number }, pxW: number, pxH: number, o: { lite: boolean; cull: (it: Item) => boolean; cacheKey: string; outline: boolean; hidden?: Set<string> }): string {
-  const c = new Ctx(doc, { cache: o.cacheKey, check: new Set(), outline: o.outline, hidden: o.hidden, noSync: true, cull: o.cull });
+export function tileSVG(doc: Doc, page: Page, box: { x: number; y: number; w: number; h: number }, pxW: number, pxH: number, o: { lite: boolean; cull: (it: Item) => boolean; cacheKey: string; outline: boolean; hidden?: Set<string>; decimate?: number; clipTo?: RenderOpts['clipTo'] }): string {
+  // zoomed out, long paths are thinned to well under a device pixel (looks the same, much less to parse
+  // and draw); that markup has its own cache entries, checked against each object's data
+  const c = o.decimate
+    ? new Ctx(doc, { cache: o.cacheKey + '|D' + o.decimate, outline: o.outline, hidden: o.hidden, noSync: true, cull: o.cull, decimate: o.decimate, clipTo: o.clipTo })
+    : new Ctx(doc, { cache: o.cacheKey, check: new Set(), outline: o.outline, hidden: o.hidden, noSync: true, cull: o.cull, clipTo: o.clipTo });
   let body = c.page(page);
-  let defs = c.defs.join('');
+  let defs = uniq(c.defs).join('');
   if (o.lite) {
     body = body.replace(/ filter="url\(#[^)]*\)"/g, '');
     defs = defs.replace(/<filter\b[\s\S]*?<\/filter>/g, '');
@@ -350,8 +415,8 @@ function collectOnly(page: Page, ids: Set<string>): Item[] {
 }
 
 /** A complete standalone SVG document string. */
-export function pageToSVG(doc: Doc, page: Page, opts: { bg?: boolean; only?: Set<string> | null; box?: { x: number; y: number; w: number; h: number }; lite?: boolean; /** output size multiplier for width/height (viewBox unchanged) */ outScale?: number } = {}): string {
-  const { defs, body } = renderPage(doc, page, { exportMode: true, only: opts.only, lite: opts.lite });
+export function pageToSVG(doc: Doc, page: Page, opts: { bg?: boolean; only?: Set<string> | null; box?: { x: number; y: number; w: number; h: number }; lite?: boolean; decimate?: number; /** output size multiplier for width/height (viewBox unchanged) */ outScale?: number } = {}): string {
+  const { defs, body } = renderPage(doc, page, { exportMode: true, only: opts.only, lite: opts.lite, decimate: opts.decimate });
   // embed uploaded fonts used on this page so exports render them
   const used = new Set<string>();
   const visitT = (items: Item[]) => items.forEach(i => { if (i.type === 'text') used.add(i.font); else if (i.type === 'group') visitT(i.children); });
@@ -377,7 +442,7 @@ const pageTileCache = new Map<string, { key: string; vb: [number, number, number
 /** Renders a page as a seamless tile: art that crosses an edge wraps to the opposite side. */
 export function pageTile(doc: Doc, page: Page): { vb: [number, number, number, number]; body: string } {
   const repeat = page.pattern?.repeat || 'grid';
-  const key = JSON.stringify(page.layers) + `|${page.w}x${page.h}|${page.bg}|${repeat}|${Object.keys(doc.assets).length}`;
+  const key = fastJSON(page.layers) + `|${page.w}x${page.h}|${page.bg}|${repeat}|${Object.keys(doc.assets).length}`;
   const hit = pageTileCache.get(page.id);
   if (hit && hit.key === key) return hit;
   const { defs, body } = renderPage(doc, page, { exportMode: true, noSync: true });

@@ -1,5 +1,6 @@
 // Variable-width strokes (like Illustrator's Width tool / Inkscape's Power Stroke).
 import { SubPath } from './model';
+import { subJSON } from './fastjson';
 import { paper, toPaper, simplifyTo } from './geom';
 
 export interface WidthPt { t: number; w: number }
@@ -31,7 +32,7 @@ export function widthAt(wp: WidthPt[], t: number): number {
 const cache = new Map<string, string>();
 /** Path data for the filled outline of a variable-width stroke (use fill-rule evenodd). */
 export function widthOutlineD(sub: SubPath[], sw: number, wp: WidthPt[], cap: string): string {
-  const key = JSON.stringify(sub) + '|' + sw + '|' + JSON.stringify(wp) + '|' + cap;
+  const key = subJSON(sub) + '|' + sw + '|' + JSON.stringify(wp) + '|' + cap;
   const hit = cache.get(key); if (hit !== undefined) return hit;
   let d = '';
   for (const s of sub) {
