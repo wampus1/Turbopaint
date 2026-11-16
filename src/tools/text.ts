@@ -86,7 +86,7 @@ registerTool({
     // the canvas finishes an active edit on pointerdown, just before this runs
     const wasEditing = !!editing || Date.now() - lastFinish < 400;
     if (editing) finishText();
-    const id = hitTest(e.sx, e.sy, { deep: true });
+    const id = hitTest(e.sx, e.sy, { deep: true, near: true });
     const hit = id ? store.get(id) : null;
     if (hit && hit.type === 'text') { editText(hit.id); return; }
     if (wasEditing) { if (store.prefs.returnToSelect) { store.deselect(); backToSelect(); } return; }

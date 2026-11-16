@@ -10,9 +10,10 @@ import { store } from './store';
 import { Item, PathItem, Effect } from './model';
 import { itemSub, subBounds, transformSub } from './geom';
 
-export type PerfFeature = 'zoomPreview' | 'transformPreview' | 'litePreviews' | 'deferThumbs';
+export type PerfFeature = 'zoomPreview' | 'transformPreview' | 'progressive' | 'litePreviews' | 'deferThumbs';
 export const PERF_FEATURES: { k: PerfFeature; label: string }[] = [
   { k: 'zoomPreview', label: 'GPU-scaled zoom preview' },
+  { k: 'progressive', label: 'Progressive drawing (newly shown areas fill in over a few frames, effects last)' },
   { k: 'transformPreview', label: 'GPU-scaled scale/rotate preview' },
   { k: 'litePreviews', label: 'Simplified thumbnails & navigator' },
   { k: 'deferThumbs', label: 'Thumbnails drawn when idle' },
@@ -26,7 +27,7 @@ const FX_W: Record<string, number> = {
 };
 interface Stat { x0: number; y0: number; x1: number; y1: number; w: number; fx: number }
 let stats: Stat[] = [];
-let dirty = true, statPage = '';
+let dirty = true, statPage = '', lastTotal = 0;
 let lastKey = '', lastCost = { area: 0, objs: 0 };
 
 /** ms ≈ scale × (A × weighted visible megapixels + B × weighted visible objects) */
@@ -39,7 +40,7 @@ const decayP = () => { const t = performance.now(); pressureV *= Math.pow(0.5, (
 const BUDGET = 10; // ms we allow a repaint to take before using GPU previews (leaves headroom in a 16.7 ms frame)
 const HOLD = 5000; // keep an optimisation on this long after the last time it was needed
 
-function weightOf(it: Item): { w: number; fx: number } {
+export function weightOf(it: Item): { w: number; fx: number } {
   let w = 1, fx = 0;
   const addFx = (list: Effect[]) => list.forEach(e => { if (e.on) { w += FX_W[e.type] ?? 2; fx++; } });
   addFx(it.fx);
@@ -84,6 +85,10 @@ function rebuild() {
     }
   };
   for (const l of store.page.layers) if (l.visible) visit(l.items, [1, 0, 0, 1, 0, 0]);
+  // a very different drawing (another page, a big paste or delete): what was measured no longer applies
+  const total = stats.reduce((t, st) => t + st.w * (1 + st.fx), 0);
+  if (statPage !== store.page.id || total > lastTotal * 2 + 20 || total < lastTotal * 0.5 - 20) { astats.clear(); pressureV = 0; }
+  lastTotal = total;
   dirty = false; statPage = store.page.id; lastKey = '';
 }
 store.on(w => { if (w === 'doc' || w === 'pages') dirty = true; });
@@ -130,13 +135,26 @@ export function predictSelectionRepaint(): number {
 // ---------- learning from what actually happens ----------
 /** Called right after a full repaint was triggered: measures how long the frame took and calibrates. */
 let pendingMeasure = false;
-export function noteRepaint() {
-  if (store.prefs.perfMode !== 'dynamic' || pendingMeasure) return;
+/*
+ * Stalls seen right after a view repaint (the frame that shows the redrawn view). The browser already draws
+ * big repaints in tiles over several frames, so deferring detail only pays off once a real stall was seen.
+ */
+let stallUntil = 0;
+export const repaintsStall = () => store.prefs.perfMode !== 'quality' && performance.now() < stallUntil;
+export function noteRepaint(calibrate = true) {
+  if (store.prefs.perfMode === 'quality' || pendingMeasure) return;
+  if (!calibrate) {
+    pendingMeasure = true;
+    requestAnimationFrame(t1 => requestAnimationFrame(t2 => { pendingMeasure = false; if (t2 - t1 > 45 && t2 - t1 < 2000) stallUntil = performance.now() + 20000; }));
+    return;
+  }
+  if (store.prefs.perfMode !== 'dynamic') return;
   const predicted = msFor(visibleCost());
   pendingMeasure = true;
   // the repaint lands in the next frame: its cost shows up as that frame running past one vsync
   requestAnimationFrame(t1 => requestAnimationFrame(t2 => {
     pendingMeasure = false;
+    if (t2 - t1 > 45 && t2 - t1 < 2000) stallUntil = performance.now() + 20000;
     const measured = Math.max(0, t2 - t1 - 16.7);
     if (t2 - t1 > 2000) return;
     if (predicted < 3 && measured < 3) return; // both tiny: nothing to learn
@@ -145,12 +163,66 @@ export function noteRepaint() {
   }));
 }
 /** Called with measured frame times during interactions: slow frames push the estimate up. */
-export function noteFrame(ms: number) {
+export function noteFrame(ms: number, a: PerfAction | null) {
+  lastDt = ms;
   if (store.prefs.perfMode !== 'dynamic' || ms > 500) return; // a one-off stall isn't a frame rate
+  if (a) noteActionFrame(a, ms);
   // only frames slower than the model expects say it's wrong
   const p = decayP();
-  if (ms > 20 && ms - 16.7 > msFor(lastCost) * 1.25) pressureV = Math.min(60, p + (ms - 20) * 0.5);
+  // (only view actions say something about view repaints; slow drawing or editing has its own causes)
+  if ((a === 'pan' || a === 'zoom' || !a) && ms > 20 && ms - 16.7 > msFor(lastCost) * 1.25) pressureV = Math.min(60, p + (ms - 20) * 0.5);
 }
+
+// ---------- what the user is doing, and how it feels ----------
+/*
+ * Frame times are attributed to the action in progress, so each action is judged on its own: panning can
+ * be struggling while drawing is fine. "How it feels" is the frame interval the user actually sees
+ * (smoothed) and how often a frame is visibly late (jank).
+ */
+export type PerfAction = 'pan' | 'zoom' | 'move' | 'transform' | 'draw' | 'edit';
+export const ACTION_LABEL: Record<PerfAction, string> = { pan: 'panning', zoom: 'zooming', move: 'moving', transform: 'scaling/rotating', draw: 'drawing', edit: 'editing' };
+let action: PerfAction | null = null, actionT = 0;
+export function noteAction(a: PerfAction) { action = a; actionT = performance.now(); }
+export const currentAction = (): PerfAction | null => (performance.now() - actionT < 350 ? action : null);
+interface AStat { ms: number; jank: number; n: number; t: number }
+const astats = new Map<PerfAction, AStat>();
+function noteActionFrame(a: PerfAction, ms: number) {
+  const st = astats.get(a) || { ms: 16.7, jank: 0, n: 0, t: 0 };
+  const k = st.n < 10 ? 0.3 : 0.12;
+  st.ms = st.ms * (1 - k) + Math.min(ms, 250) * k;
+  st.jank = st.jank * 0.94 + (ms > 25 ? 0.06 : 0);
+  st.n++; st.t = performance.now();
+  astats.set(a, st);
+}
+/** Is this action visibly struggling (recently, with enough frames seen to judge)? */
+function struggling(a: PerfAction): boolean {
+  const st = astats.get(a);
+  if (!st || st.n < 6 || performance.now() - st.t > 20000) return false;
+  return st.ms > 21 || st.jank > 0.18;
+}
+/** How each action has felt recently (frames per second as seen, share of late frames). */
+export function perceived(): { a: PerfAction; fps: number; late: number }[] {
+  const now = performance.now();
+  return [...astats.entries()].filter(([, s]) => s.n >= 6 && now - s.t < 60000).map(([a, s]) => ({ a, fps: Math.round(1000 / Math.max(s.ms, 16.7)), late: Math.round(s.jank * 100) }));
+}
+/*
+ * How many ms of drawing to allow in one frame for progressive drawing: little while an action is in
+ * progress (the gesture comes first), more when idle, and less again if frames are coming in late.
+ */
+let lastDt = 16.7;
+export function revealBudget(): number {
+  const a = currentAction();
+  let b = a ? 4 : 9;
+  if (lastDt > 24) b *= 0.5; else if (lastDt < 18) b *= 1.2;
+  return b;
+}
+/** Predicted ms for drawing one object covering `devicePx` device pixels (full, or without its effects). */
+export function unitCost(it: Item, devicePx: number, withFx = true): number {
+  const { w, fx } = weightOf(it);
+  const ww = withFx ? w : Math.max(1, w - fxWeight(it));
+  return scale * (A * (devicePx / 1e6) * ww + B * (1 + (withFx ? fx * 3 : 0)));
+}
+function fxWeight(it: Item): number { let w = 0; it.fx.forEach(e => { if (e.on) w += FX_W[e.type] ?? 2; }); return w; }
 
 // ---------- decisions ----------
 const on = new Set<PerfFeature>();
@@ -173,22 +245,27 @@ export function perfOn(f: PerfFeature): boolean {
       const v = store.view, st = document.querySelector('.stage') as HTMLElement | null;
       const cx = (st?.clientWidth || 1200) / 2, cy = (st?.clientHeight || 800) / 2, k = 1 / 1.5;
       const ahead = { ...v, zoom: v.zoom * k, x: cx - (cx - v.x) * k, y: cy - (cy - v.y) * k };
-      return decide(Math.max(predictRepaint(), predictAhead(ahead)), BUDGET);
+      return decide(struggling('zoom') ? Infinity : Math.max(predictRepaint(), predictAhead(ahead)), BUDGET);
     }
-    case 'transformPreview': return decide(predictSelectionRepaint() * 1.3, BUDGET); // a scaled-up selection costs more
+    case 'transformPreview': return decide(struggling('transform') ? Infinity : predictSelectionRepaint() * 1.3, BUDGET); // a scaled-up selection costs more
+    case 'progressive':
+      // a repaint of the view (after a pan reaches undrawn area, or a zoom) would be slow: spread it out
+      return decide(struggling('pan') || struggling('zoom') ? Infinity : predictRepaint(), BUDGET);
     case 'litePreviews': {
       // a thumbnail repaints the whole page at once: lots of effects make that slow
       if (dirty || statPage !== store.page.id) rebuild();
       const fx = stats.reduce((a, s) => a + s.fx, 0);
-      return decide(fx * 1.5 + stats.length * 0.05, 30);
+      return decide(struggling('draw') || struggling('move') || struggling('edit') ? Infinity : fx * 1.5 + stats.length * 0.05, 30);
     }
     case 'deferThumbs': {
       if (dirty || statPage !== store.page.id) rebuild();
-      return decide(stats.length + stats.reduce((a, s) => a + s.fx, 0) * 4, 300);
+      return decide(struggling('draw') || struggling('edit') ? Infinity : stats.length + stats.reduce((a, s) => a + s.fx, 0) * 4, 300);
     }
   }
 }
 /** Which optimisations Dynamic mode currently has switched on (for the status bar). */
 export function activePerf(): PerfFeature[] { return PERF_FEATURES.map(x => x.k).filter(k => perfOn(k)); }
-export const perfDebug = () => ({ scale, pressure: decayP(), predict: predictRepaint(), selection: predictSelectionRepaint(), on: [...on], cost: visibleCost() });
+export const perfDebug = () => ({ actions: perceived(), action: currentAction(), scale, pressure: decayP(), predict: predictRepaint(), selection: predictSelectionRepaint(), on: activePerf(), cost: visibleCost() });
 (window as any).tpPerf = perfDebug;
+(window as any).tpPerfStall = () => { stallUntil = performance.now() + 20000; };
+(window as any).tpPerfFrame = noteFrame;

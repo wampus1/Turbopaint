@@ -4,7 +4,7 @@ import { store } from './store';
 import { stage } from './canvas';
 import { h } from './ui/dom';
 import { modal } from './ui/dialogs';
-import { noteFrame } from './perfmodel';
+import { noteFrame, currentAction } from './perfmodel';
 
 const LOW_FPS = 30;
 /** Seconds of busy, slow frames needed before asking (so one hiccup doesn't trigger it). */
@@ -26,7 +26,8 @@ function tick(now: number) {
     if (!spanStart) spanStart = last;
     frames++;
     // judge in ~0.5 s windows: only time spent actively working counts
-    noteFrame(dt);
+    // whatever the pointer is doing on the canvas without a more specific action counts as drawing
+    noteFrame(dt, currentAction() ?? (pointerDown ? 'draw' : null));
     if (now - spanStart >= 500 && !offering()) { frames = 0; spanStart = now; }
     else if (now - spanStart >= 500) {
       const fps = (frames * 1000) / (now - spanStart);

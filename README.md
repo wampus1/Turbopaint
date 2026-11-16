@@ -103,6 +103,7 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 - *Interactive layer split*: when you drag, scale, rotate or reshape, or make a live edit (colour picker, Properties), the objects involved move into their own layer. Only their chunk is divided, so starting a drag is cheap. Moving is pure compositing, scaling and rotating are GPU-transformed and redrawn sharp when you pause, and live edits redraw only the edited objects.
 - *Incremental canvas*: each object's markup is cached. Hinted live edits re-check only the objects they touch. Unhinted live edits check the selection every frame plus a rotating slice of everything else, and run a full check as soon as the edit pauses or is committed. Added or removed objects always show at once.
 - *Pan & zoom on the GPU*, settling sharp after several quiet frames.
+- *Pans that don't repaint*: each chunk's layer holds all of its content when that's a sensible size (up to 3× the screen each way; bigger content is clipped with slack around the screen). When a pan settles, a layer that still covers the screen is only moved, so nothing is drawn again; the browser draws just the tiles that scroll into view. Effect regions also keep some slack and only change when a pan goes past it. Panning a 1,000-object scene zoomed 3× in: 65% less raster work, 45% less main-thread work, worst frame 133 → 50 ms, and no frame drop when the pan settles (was 33–100 ms). The picture is pixel-identical to drawing the same view from scratch.
 - *Cheap page shadow*: the page's drop shadow is a screen-space box-shadow. It used to be a CSS blur on the page rectangle, which re-blurred the whole zoom-scaled page every frame and was the biggest cost when zoomed in. That took panning at 4× zoom from 5 to 48 fps.
 - *Effects only where visible*: each effect's filter region is clipped to the visible area, plus how far the effect reaches. Filters whose output depends on the region size (tiled images, stitched noise) are left whole. Dragged objects get their full region back while they move. Drop Shadow uses the browser's native `feDropShadow`, which gives the same result as the old five-step chain in one optimised step.
 - *Unoptimized mode*:
@@ -118,7 +119,18 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
     - GPU scale/rotate preview: when repainting the selection (with a margin for it growing) is predicted to take over ~10 ms.
     - Simplified thumbnails and navigator: when the page has many effects.
     - Deferred thumbnails: on very large pages.
+    - Progressive detail (see below): when a repaint of the view is predicted slow.
     Features switch off again only once the prediction has stayed below half the threshold for 5 seconds, for example after zooming into a small area or switching to a lighter page. The status bar shows "⚡ Dynamic · N" while N optimisations are active; click it to open the settings.
+  - *It watches each action separately.* Frame times are attributed to what you're doing (panning, zooming, moving, scaling/rotating, drawing, editing). The measure is what you actually see: the smoothed frame interval and the share of visibly late frames. If an action is struggling, the optimisations that help *that* action switch on even when the prediction says the drawing is light:
+    - slow panning or zooming: zoom preview and progressive detail;
+    - slow scaling/rotating: the GPU scale/rotate preview;
+    - slow drawing, moving or editing: simplified and deferred thumbnails.
+    A very different drawing (another page, a big paste or delete) clears what was measured. The status bar tooltip shows how each action has felt recently (for example "panning 45 fps (30% late frames)").
+  - *Progressive detail* spreads slow repaints over several frames instead of stalling:
+    - While panning a heavy drawing, objects not yet on screen switch to their plain look (no effects), so the strips that scroll into view are quick to draw. The browser hasn't drawn them yet, so switching costs next to nothing. Their effects come back once the pan pauses.
+    - After a zoom, if repaints were actually seen to stall (a frame over ~45 ms right after one), the costliest objects on screen are first drawn without their effects and refined over the next frames. The browser already draws big repaints tile by tile, so this only kicks in when that isn't enough.
+    - Effects come back nearest the middle of the screen first, in screen-space cells of a couple of browser tiles. Finishing an area at once means each tile is drawn about once instead of once per object. The per-frame budget is small during a gesture and larger when idle, and the refinement watches its own frames and does less per frame when they come in late.
+    - Selecting something shows it in full detail immediately.
   - *Optimized* keeps all of those on all the time.
   - *Unoptimized* draws everything at full quality every frame. In this mode, TurboPaint watches the frame rate while you work; if it stays below 30 fps for about two seconds, it asks **once** whether to switch to Optimized.
   - Optimisations that never change the picture stay on in every mode. An existing install that never explicitly picked a mode moves to Dynamic; an explicit choice is kept.
@@ -147,6 +159,7 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
   - Outlines are thinned to within a fraction of a screen pixel instead of being curve-fitted with a fixed tolerance in page units. paper.js treats its simplify tolerance as a *squared* distance, so the old values were far looser than intended.
   - Plain strokes are kept exactly as drawn, using the nonzero rule.
   - Self-crossing clean-up for merges and erasing is checked against the original stroke and discarded if it went wrong.
+- **Precise picking**: hovering and clicking follow each object's real shape, not its bounding box. The hover highlight traces the object's outline (a group traces each member). If nothing is exactly under the cursor, the nearest object within 5 screen pixels (10 for pen or touch) is picked, so hairlines, outline-only shapes, tiny dots and edges are easy to grab; ties go to the one on top. Box selection and lasso select only objects whose drawn shape they actually touch. Fill, eyedropper and painting tools still use exact hits.
 - **Selecting**: clicking a shape always selects the shape, even when it has a pattern layer or shading on top. **Ctrl+click** reaches the pattern layer or shading under the cursor.
 - **Groups**:
   - Recolouring a group updates live, without needing to move it first.

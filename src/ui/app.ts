@@ -10,7 +10,7 @@ import { paintButton, propsEl, layersEl, historyEl, renderProps, renderLayers, r
 import { modal } from './dialogs';
 import { pageToSVG } from '../render';
 import { whenIdle } from '../idle';
-import { perfOn, activePerf, PERF_FEATURES } from '../perfmodel';
+import { perfOn, activePerf, PERF_FEATURES, perceived, ACTION_LABEL } from '../perfmodel';
 import { vpSel, setVpSel, removeVanishingPoint } from '../tools/detail';
 import { EFFECTS } from '../effects';
 import { fontSelect } from './fonts';
@@ -177,7 +177,7 @@ export function buildApp(root: HTMLElement) {
     const act = mode === 'dynamic' ? activePerf() : mode === 'optimized' ? PERF_FEATURES.map(f => f.k) : [];
     perfBadge.textContent = mode === 'dynamic' ? (act.length ? `⚡ Dynamic · ${act.length}` : 'Dynamic') : mode === 'optimized' ? 'Optimized' : 'Full quality';
     perfBadge.classList.toggle('on', act.length > 0);
-    perfBadge.dataset.tip = (mode === 'dynamic' ? 'Dynamic performance mode' : mode === 'optimized' ? 'Optimized mode' : 'Unoptimized mode') + (act.length ? ': ' + PERF_FEATURES.filter(f => act.includes(f.k)).map(f => f.label).join(', ') : ': everything drawn at full quality') + ' · click for Preferences';
+    perfBadge.dataset.tip = (mode === 'dynamic' ? 'Dynamic performance mode' : mode === 'optimized' ? 'Optimized mode' : 'Unoptimized mode') + (act.length ? ': ' + PERF_FEATURES.filter(f => act.includes(f.k)).map(f => f.label).join(', ') : ': everything drawn at full quality') + (mode === 'dynamic' && perceived().length ? ' · Recently: ' + perceived().map(p => `${ACTION_LABEL[p.a]} ${p.fps} fps${p.late ? ` (${p.late}% late frames)` : ''}`).join(', ') : '') + ' · click for Preferences';
   };
   store.on(w => { if ((w === 'view' || w === 'doc' || w === 'prefs' || w === 'selection') && !perfQueued) { perfQueued = true; requestAnimationFrame(syncPerf); } });
   requestAnimationFrame(syncPerf);
@@ -635,7 +635,7 @@ export function buildApp(root: HTMLElement) {
   stage.addEventListener('contextmenu', e => {
     e.preventDefault();
     const r = stage.getBoundingClientRect();
-    const id = hitTest(e.clientX - r.left, e.clientY - r.top);
+    const id = hitTest(e.clientX - r.left, e.clientY - r.top, { near: true });
     if (id && !store.selection.includes(id)) store.select([id]);
     contextMenu(e);
   });

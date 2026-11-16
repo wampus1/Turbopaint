@@ -3,7 +3,9 @@ import { renderPageBlocks, renderContextKey, RBlock } from './render';
 import { withClipRuns, clipBaseId } from './ops';
 import { splitForDrag, Split } from './split';
 import { whenIdle, settleAfter, cancelSettle } from './idle';
-import { perfOn, noteRepaint } from './perfmodel';
+import { perfOn, noteRepaint, noteAction } from './perfmodel';
+import { initReveal, planReveal, revealAll, hiddenBoundsIn, revealId, panStarting, panEnded } from './reveal';
+import { nearestAt } from './hit';
 import { patchBlocks, Slot } from './patch';
 import { tools, PEvt } from './tools/tool';
 import { Pt, clamp, inv } from './geom';
@@ -68,7 +70,7 @@ let lastFrame = '', lastOnion = '', lastGhosts = '', lastGrid = '';
  * other layers clip to) stay whole, and everything up to the last object with a blend mode stays in the
  * first chunk, so blending sees the same backdrop.
  */
-export interface Chunk { id: string; svg: SVGSVGElement; g: SVGGElement; slots: Slot[]; box?: { x: number; y: number; w: number; h: number } }
+export interface Chunk { id: string; svg: SVGSVGElement; g: SVGGElement; slots: Slot[]; box?: { x: number; y: number; w: number; h: number }; lay?: { L: number; T: number; R: number; B: number; vx: number; vy: number; z: number } }
 interface Unit { key: string; open?: string; layer?: string; html: string; whole?: RBlock; attach: boolean; blend: boolean }
 let chunks: Chunk[] = [];
 let lastUnits: Unit[] = [];
@@ -161,7 +163,7 @@ function patchChunks(units: Unit[]) {
   chunks.forEach((c, i) => {
     const before = c.slots;
     c.slots = patchBlocks(c.g, c.slots, chunkBlocks(per[i], seen));
-    if (c.slots !== before || !c.box) layoutChunk(c, false);
+    if (c.slots !== before || !c.box) layoutChunk(c, 'edit');
   });
   lastUnits = units;
 }
@@ -170,26 +172,60 @@ function patchChunks(units: Unit[]) {
  * whole stage: less to composite while zooming and less GPU memory. It is re-fitted when the view is
  * committed, or when edits make its objects reach outside it.
  */
-function layoutChunk(c: Chunk, force: boolean) {
+/**
+ * `edit`: the chunk's objects changed (refit only if they reach outside the layer).
+ * `view`: the view was committed. A pan at the same zoom just moves a layer that still covers the screen
+ * (nothing is repainted); otherwise it's laid out again, with some slack around the stack so the next
+ * pans can reuse it. Returns true if the layer's contents get repainted.
+ */
+function layoutChunk(c: Chunk, mode: 'edit' | 'view'): boolean {
   const v = committed || store.view;
-  let b: { x: number; y: number; width: number; height: number };
-  try { b = c.g.getBBox(); } catch { b = { x: 0, y: 0, width: 0, height: 0 }; }
   const pad = 90 * (store.doc.res || 1);
-  const want = { x: b.x - pad, y: b.y - pad, w: b.width + 2 * pad, h: b.height + 2 * pad };
-  const box = c.box;
-  // keep the current layer if it still contains everything (and isn't far too big): no re-raster needed
-  if (!force && box && want.x >= box.x && want.y >= box.y && want.x + want.w <= box.x + box.w && want.y + want.h <= box.y + box.h && box.w * box.h < want.w * want.h * 4 + 1e6) return;
-  const grow = force ? 0 : pad; // leave some slack so small edits don't resize it again
-  c.box = { x: want.x - grow, y: want.y - grow, w: want.w + 2 * grow, h: want.h + 2 * grow };
+  if (mode === 'edit' || !c.box) {
+    let b: { x: number; y: number; width: number; height: number };
+    try { b = c.g.getBBox(); } catch { b = { x: 0, y: 0, width: 0, height: 0 }; }
+    // objects not drawn yet (progressive drawing) still need room in the layer
+    const hb = hiddenBoundsIn(c.g);
+    if (hb) { const x = Math.min(b.x, hb.x), y = Math.min(b.y, hb.y); b = { x, y, width: Math.max(b.x + b.width, hb.x + hb.w) - x, height: Math.max(b.y + b.height, hb.y + hb.h) - y }; }
+    const want = { x: b.x - pad, y: b.y - pad, w: b.width + 2 * pad, h: b.height + 2 * pad };
+    const box = c.box;
+    // keep the current layer if it still contains everything (and isn't far too big): no re-raster needed
+    if (mode === 'edit' && box && c.lay && want.x >= box.x && want.y >= box.y && want.x + want.w <= box.x + box.w && want.y + want.h <= box.y + box.h && box.w * box.h < want.w * want.h * 4 + 1e6) return false;
+    const grow = mode === 'edit' ? pad : 0; // leave some slack so small edits don't resize it again
+    c.box = { x: want.x - grow, y: want.y - grow, w: want.w + 2 * grow, h: want.h + 2 * grow };
+    if (mode === 'edit') c.lay = undefined;
+  }
   const W = artStack.clientWidth, H = artStack.clientHeight;
-  // layer rect in stack coordinates, clipped to the stack, or to just the stage while zooming (tight)
+  // what must be covered: the stack (stage + pan margin), or just the stage while zooming (tight)
   const lo = tight ? { x: mx, y: my } : { x: 0, y: 0 }, hi = tight ? { x: W - mx, y: H - my } : { x: W, y: H };
-  let L = mx + v.x + v.zoom * c.box.x, T = my + v.y + v.zoom * c.box.y;
-  let R = L + v.zoom * c.box.w, B = T + v.zoom * c.box.h;
-  L = Math.max(lo.x, Math.floor(L)); T = Math.max(lo.y, Math.floor(T)); R = Math.min(hi.x, Math.ceil(R)); B = Math.min(hi.y, Math.ceil(B));
+  const CL = mx + v.x + v.zoom * c.box.x, CT = my + v.y + v.zoom * c.box.y;
+  const CR = CL + v.zoom * c.box.w, CB = CT + v.zoom * c.box.h;
+  const NL = Math.max(lo.x, CL), NT = Math.max(lo.y, CT), NR = Math.min(hi.x, CR), NB = Math.min(hi.y, CB);
+  const ly = c.lay;
+  if (mode === 'view' && ly && ly.z === v.zoom) {
+    const dpr = window.devicePixelRatio || 1;
+    const sx = v.x - ly.vx, sy = v.y - ly.vy;
+    const L = ly.L + sx, T = ly.T + sy, R = ly.R + sx, B = ly.B + sy;
+    const whole = Math.abs(sx * dpr - Math.round(sx * dpr)) < 1e-3 && Math.abs(sy * dpr - Math.round(sy * dpr)) < 1e-3;
+    if (whole && (NR <= NL || NB <= NT || (L <= NL + 0.01 && T <= NT + 0.01 && R >= NR - 0.01 && B >= NB - 0.01))) {
+      // same picture, new place: the layer moves, its contents (and their raster) stay as they are
+      Object.assign(c.svg.style, { left: L + 'px', top: T + 'px', transformOrigin: `${mx - L}px ${my - T}px` });
+      c.lay = { L, T, R, B, vx: v.x, vy: v.y, z: v.zoom };
+      return false;
+    }
+  }
+  // a layer that holds all of the chunk's content (when that's a sensible size) never needs laying out
+  // again for a pan: the browser only draws the tiles that come into view. Bigger content is clipped to
+  // the stack with half a stack of slack each side, so a few pans can still reuse it
+  const whole = !tight && CR - CL <= W * 3 && CB - CT <= H * 3;
+  const slack = tight ? 0 : Math.round(Math.min(W, H) * 0.25);
+  let L = whole ? Math.floor(CL) : Math.max(lo.x - slack, Math.floor(CL)), T = whole ? Math.floor(CT) : Math.max(lo.y - slack, Math.floor(CT));
+  let R = whole ? Math.ceil(CR) : Math.min(hi.x + slack, Math.ceil(CR)), B = whole ? Math.ceil(CB) : Math.min(hi.y + slack, Math.ceil(CB));
   if (R <= L || B <= T) { L = 0; T = 0; R = 1; B = 1; }
   Object.assign(c.svg.style, { left: L + 'px', top: T + 'px', width: R - L + 'px', height: B - T + 'px', transformOrigin: `${mx - L}px ${my - T}px` });
   (c.svg.firstChild as Element).setAttribute('transform', `translate(${v.x + mx - L} ${v.y + my - T}) scale(${v.zoom})`);
+  c.lay = { L, T, R, B, vx: v.x, vy: v.y, z: v.zoom };
+  return true;
 }
 /** Nothing but the isolated objects changed since the last render (same objects, same order, same markup). */
 function sameStructure(units: Unit[], prev: Unit[], ids: string[]): boolean {
@@ -269,6 +305,7 @@ function isolate(ids: string[]) {
 }
 export function renderDoc() {
   const p = store.page;
+  if (store.liveHint || store.liveUnhinted) noteAction(pressed && !pressed.pan ? 'draw' : 'edit');
   if (!store.liveHint) endIsolation();
   // hinted live update (e.g. recolouring the selection): only those objects, their shading and the groups holding them can have changed
   let check: Set<string> | null = null;
@@ -410,7 +447,18 @@ export function clipFilterRegions() {
         for (const [px, py] of [[vx0, vy0], [vx1, vy0], [vx0, vy1], [vx1, vy1]]) { xs.push(Wi[0] * px + Wi[2] * py + Wi[4]); ys.push(Wi[1] * px + Wi[3] * py + Wi[5]); }
         const lx0 = Math.min(...xs) - m, ly0 = Math.min(...ys) - m, lx1 = Math.max(...xs) + m, ly1 = Math.max(...ys) + m;
         const cx0 = Math.max(x, lx0), cy0 = Math.max(y, ly0), cx1 = Math.min(x + w, lx1), cy1 = Math.min(y + h, ly1);
-        if (cx1 > cx0 && cy1 > cy0) { x = cx0; y = cy0; w = cx1 - cx0; h = cy1 - cy0; }
+        if (cx1 > cx0 && cy1 > cy0) {
+          // keep the current region while it still covers what's needed (changing it repaints the object):
+          // when it must change, clip with half a view of slack so the next few pans don't change it again
+          const cur = ['x', 'y', 'width', 'height'].map(a => parseFloat(f.getAttribute(a) || 'NaN'));
+          const ex = (lx1 - lx0) * 0.5, ey = (ly1 - ly0) * 0.5;
+          const gx0 = Math.max(x, lx0 - ex), gy0 = Math.max(y, ly0 - ey), gx1 = Math.min(x + w, lx1 + ex), gy1 = Math.min(y + h, ly1 + ey);
+          const covers = cur.every(isFinite) && cur[0] <= cx0 + 1e-6 && cur[1] <= cy0 + 1e-6 && cur[0] + cur[2] >= cx1 - 1e-6 && cur[1] + cur[3] >= cy1 - 1e-6;
+          const tooBig = covers && cur[2] * cur[3] > (gx1 - gx0) * (gy1 - gy0) * 4;
+          if (covers && !tooBig && !tight) { x = cur[0]; y = cur[1]; w = cur[2]; h = cur[3]; }
+          else if (tight) { x = cx0; y = cy0; w = cx1 - cx0; h = cy1 - cy0; }
+          else { x = gx0; y = gy0; w = gx1 - gx0; h = gy1 - gy0; }
+        }
         else { w = 0.01; h = 0.01; } // entirely off screen
       }
     }
@@ -426,6 +474,8 @@ function placePageShadow() {
   const L = mx + v.x, T = my + v.y;
   Object.assign(pageShadow.style, { left: L + 'px', top: T + 'px', width: p.w * v.zoom + 'px', height: p.h * v.zoom + 'px', transformOrigin: `${mx - L}px ${my - T}px` });
 }
+initReveal(() => chunks.map(c => c.g), () => ({ w: stage.clientWidth, h: stage.clientHeight }));
+store.beforeMeasure = revealId;
 function sizeArt() {
   const r = stage.getBoundingClientRect();
   mx = Math.round(r.width * 0.25); my = Math.round(r.height * 0.25);
@@ -451,12 +501,16 @@ export function commitView() {
   artStack.querySelectorAll(':scope > svg:not(.chunk) > .vp').forEach(g => g.setAttribute('transform', t));
   placePageShadow();
   clipFilterRegions();
-  chunks.forEach(c => layoutChunk(c, true));
-  noteRepaint();
+  const repainted = new Set<Element>();
+  chunks.forEach(c => { if (layoutChunk(c, 'view')) repainted.add(c.g); });
+  // progressive drawing (when a repaint would be slow) spreads it over frames; else learn from its cost
+  const deferred = planReveal(repainted);
+  if (repainted.size) noteRepaint(!deferred);
 }
 function applyView() {
   endIsolation();
   const v = store.view, c = committed;
+  if (c) noteAction(Math.abs(v.zoom - c.zoom) > 1e-12 ? 'zoom' : 'pan');
   if (!c) commitView();
   else if (!(store.prefs.perfMode === 'optimized' || (Math.abs(v.zoom - c.zoom) > 1e-12 && perfOn('zoomPreview')))) {
     // Unoptimized (and Dynamic while repaints are cheap) never shows a scaled or resampled picture. A pan by
@@ -470,12 +524,12 @@ function applyView() {
       const dpr = window.devicePixelRatio || 1;
       const dx = Math.round((v.x - c.x) * dpr) / dpr, dy = Math.round((v.y - c.y) * dpr) / dpr;
       v.x = c.x + dx; v.y = c.y + dy; // keep the view on the device-pixel grid of the painted layers
+      // heavy drawing: what scrolls into view arrives without its effects until the pan pauses
+      panStarting();
+      const settle = () => { if (pressed?.pan) { settleAfter('view', settle); return; } commitView(); panEnded(); };
       if (Math.abs(dx) > mx * 0.75 || Math.abs(dy) > my * 0.75) commitView();
-      else {
-        setStackTransform(dx || dy ? `translate(${dx}px, ${dy}px)` : '');
-        const settle = () => { if (pressed?.pan) { settleAfter('view', settle); return; } commitView(); };
-        settleAfter('view', settle, 250);
-      }
+      else setStackTransform(dx || dy ? `translate(${dx}px, ${dy}px)` : '');
+      settleAfter('view', settle, 250);
     }
   } else {
     if (tight) { tight = false; }
@@ -483,8 +537,9 @@ function applyView() {
     // keep the GPU-scaled picture from getting too blurry or too far off before repainting
     if (k > 4 || k < 0.25) commitView();
     else {
+      if (k === 1) panStarting();
       setStackTransform(`translate(${v.x - k * c.x}px, ${v.y - k * c.y}px) scale(${k})`);
-      const settle = () => { if (pressed?.pan) { settleAfter('view', settle); return; } commitView(); };
+      const settle = () => { if (pressed?.pan) { settleAfter('view', settle); return; } commitView(); panEnded(); };
       settleAfter('view', settle, 160);
     }
   }
@@ -532,7 +587,8 @@ export function zoomToRect(b: { x: number; y: number; w: number; h: number }, pa
 
 // ---------- hit testing ----------
 /** Returns the id of the topmost item at a screen point, resolved to the current scope. */
-export function hitTest(sx: number, sy: number, opts: { deep?: boolean; includeLocked?: boolean } = {}): string | null {
+/** `near`: if nothing is exactly under the point, pick the closest object within a few screen pixels (for selecting). */
+export function hitTest(sx: number, sy: number, opts: { deep?: boolean; includeLocked?: boolean; near?: boolean } = {}): string | null {
   const r = stage.getBoundingClientRect();
   const els = document.elementsFromPoint(r.left + sx, r.top + sy);
   for (const el of els) {
@@ -547,6 +603,7 @@ export function hitTest(sx: number, sy: number, opts: { deep?: boolean; includeL
     if (!opts.includeLocked && (f.item.locked || f.layer.locked || isAncestorLocked(f.path))) continue;
     return resolved;
   }
+  if (opts.near) return nearestAt(store.screenToWorld({ x: sx, y: sy }), lastPointer?.pointerType === 'mouse' || !lastPointer ? 5 : 10, opts);
   return null;
 }
 const isAncestorLocked = (path: Item[]) => path.some(g => g.locked);
@@ -675,6 +732,7 @@ export function screenPt(p: Pt) { return store.worldToScreen(p); }
 export { art, overlay };
 /** Debug/test helper: true when the incrementally patched canvas matches a full re-render. */
 (window as any).tpCanvasCheck = () => {
+  revealAll();
   const { defs, blocks } = renderPageBlocks(store.doc, store.page, { outline: store.prefs.outlineView, hidden });
   const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
   g.innerHTML = blocks.map(b => b.s).join('');

@@ -140,7 +140,10 @@ class Store {
   }
 
   /** World bounds of an item, measured from the rendered DOM. */
+  /** Set by the canvas: makes sure an object is drawn before its DOM bounds are read. */
+  beforeMeasure?: (id: string) => void;
   bounds(id: string): Rect | null {
+    this.beforeMeasure?.(id);
     const el = document.getElementById('el-' + id) as unknown as SVGGraphicsElement | null;
     if (!el || !el.getBBox) return null;
     let b: DOMRect;

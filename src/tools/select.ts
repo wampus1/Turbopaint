@@ -1,3 +1,4 @@
+import { outlinesOf, touching } from '../hit';
 import { registerTool, PEvt, Tool } from './tool';
 import { store } from '../store';
 import { I } from '../ui/icons';
@@ -31,6 +32,18 @@ const cursorFor = (h: string) => ({ n: 'ns-resize', s: 'ns-resize', e: 'ew-resiz
 
 let mode: Mode = null;
 let hover: string | null = null;
+const scopeIds = () => new Set(store.scopeContainer().filter(i => i.visible && !i.locked).map(i => i.id));
+/** Screen-space SVG path of an object's outline (capped so huge drawings stay cheap to highlight). */
+function outlineD(id: string): string {
+  const polys = outlinesOf(id);
+  let n = 0, d = '';
+  for (const o of polys) {
+    if (n > 6000) return '';
+    const q = o.pts; if (!q.length) continue; n += q.length;
+    d += 'M' + q.map(p => { const v = sp(p); return `${v.x.toFixed(1)} ${v.y.toFixed(1)}`; }).join('L') + (o.closed ? 'Z' : '');
+  }
+  return d;
+}
 let info = '';
 
 function hitHandle(e: PEvt): { k: 'scale'; h: string } | { k: 'rotate' } | null {
@@ -138,7 +151,7 @@ export const selectTool: Tool = {
       else { const c = currentPivot(b0); mode = { k: 'rotate', start: e, live, b0, c, ang: 0 }; }
       return;
     }
-    let id = pickTarget(hitTest(e.sx, e.sy), e.ctrl);
+    let id = pickTarget(hitTest(e.sx, e.sy, { near: true }), e.ctrl);
     if (e.ctrl && id) id = clipLayerAt(id, e) || id;
     if (id) {
       if (e.shift) { store.toggle(id); if (!store.selection.includes(id)) { mode = null; return; } }
@@ -233,13 +246,12 @@ export const selectTool: Tool = {
       if (r.w * store.view.zoom < 3 && r.h * store.view.zoom < 3) { if (!m.add && store.scope) { store.scope = null; store.emit('selection'); } return; }
       if (m.lasso && m.lasso.length > 2) {
         // lasso: pick objects whose centre (or any corner) falls inside the drawn loop
-        const poly = m.lasso;
-        const hits = store.scopeContainer().filter(i => i.visible && !i.locked).filter(i => { const b = store.bounds(i.id); if (!b) return false; return [{ x: b.x + b.w / 2, y: b.y + b.h / 2 }, ...rectCorners(b)].some(p => inPoly(p, poly)); }).map(i => i.id);
-        store.select(hits, m.add);
+        // lasso: objects whose drawn shape the loop touches
+        store.select(touching(m.lasso, scopeIds()), m.add);
         return;
       }
-      const ids = store.scopeContainer().filter(i => i.visible && !i.locked).filter(i => { const b = store.bounds(i.id); return b && rectsIntersect(b, r); }).map(i => i.id);
-      store.select(ids, m.add);
+      // marquee: objects whose drawn shape the rectangle touches (not just their bounding boxes)
+      store.select(touching(rectCorners(r), scopeIds()), m.add);
       return;
     }
     const moved = Math.hypot(e.sx - (sp(m.start).x), e.sy - (sp(m.start).y)) > 1;
@@ -247,7 +259,7 @@ export const selectTool: Tool = {
       if (!moved && !m.dup) {
         m.live.reset();
         // plain click on an already-selected item inside a multi selection selects just it
-        const id = hitTest(e.sx, e.sy);
+        const id = hitTest(e.sx, e.sy, { near: true });
         if (id && !e.shift && store.selection.length > 1) store.select([id]);
         return;
       }
@@ -264,17 +276,17 @@ export const selectTool: Tool = {
     if (hitPivot(e)) { setCursor(selectTool, 'move'); return; }
     const hh = hitHandle(e);
     if (hh) { setCursor(selectTool, hh.k === 'rotate' ? 'grab' : cursorFor(hh.h)); hover = null; return; }
-    const id = hitTest(e.sx, e.sy);
+    const id = hitTest(e.sx, e.sy, { near: true });
     setCursor(selectTool, id ? 'move' : 'default');
     if (id !== hover) { hover = id; requestOverlay(); }
   },
   dblclick(e) {
-    const id = hitTest(e.sx, e.sy);
+    const id = hitTest(e.sx, e.sy, { near: true });
     if (!id) { if (store.scope) { store.scope = null; store.deselect(); store.emit('selection'); } return; }
     const it = store.get(id)!;
     if (it.type === 'group') {
       store.scope = id;
-      const inner = hitTest(e.sx, e.sy);
+      const inner = hitTest(e.sx, e.sy, { near: true });
       store.select(inner ? [inner] : []);
     } else if (it.type === 'text') editText(it.id);
     else if (it.type === 'symbol') editSymbol(it.id);
@@ -293,8 +305,10 @@ export const selectTool: Tool = {
       if (b) { const r = rectScreen(b); s += `<rect x="${r.x - 4}" y="${r.y - 4}" width="${r.w + 8}" height="${r.h + 8}" class="ov-scope"/>`; }
     }
     if (hover && !store.selection.includes(hover) && !mode) {
-      const b = store.bounds(hover);
-      if (b) { const r = rectScreen(b); s += `<rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" class="ov-hover"/>`; }
+      // the object's real outline (falls back to its box when it has none, e.g. still rendering)
+      const d = outlineD(hover);
+      if (d) s += `<path d="${d}" class="ov-hover"/>`;
+      else { const b = store.bounds(hover); if (b) { const r = rectScreen(b); s += `<rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" class="ov-hover"/>`; } }
     }
     s += selectionOverlay(mode?.k === 'rotate' ? mode : null, true, mode && 'live' in mode ? mode.live.W : undefined);
     // rotation pivot crosshair

@@ -4,7 +4,7 @@ import { Pt, Rect, mul, inv, matStr, ptsBounds, rectCorners } from '../geom';
 import type { Mat } from '../model';
 import { cursorUpdate, setFullFilterRegions } from '../canvas';
 import { settleAfter, cancelSettle } from '../idle';
-import { perfOn } from '../perfmodel';
+import { perfOn, noteAction } from '../perfmodel';
 import { clipRun, withClipRuns, transformSelection } from '../ops';
 import { splitForDrag, Split } from '../split';
 
@@ -90,6 +90,7 @@ export class TransformPreview {
     if (!this.started) this.start();
     this.W = W;
     const pure = Math.abs(W[0] - 1) + Math.abs(W[1]) + Math.abs(W[2]) + Math.abs(W[3] - 1) < 1e-9;
+    noteAction(pure ? 'move' : 'transform');
     if (this.split && store.prefs.perfMode !== 'optimized' && pure) {
       // unoptimized: a plain move shifts the dragged layer by whole device pixels (no resampling, no blur);
       // the exact position is drawn on release

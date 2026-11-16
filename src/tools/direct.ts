@@ -163,7 +163,7 @@ export const directTool: Tool = {
       drag = { k: 'segment', id: seg.id, s: seg.s, i: seg.i, t: seg.t, start: e, live: new LiveEdit([seg.id]) };
       return;
     }
-    const id = hitTest(e.sx, e.sy, { deep: true });
+    const id = hitTest(e.sx, e.sy, { deep: true, near: true });
     const it = id ? store.get(id) : null;
     if (it && it.type === 'path') {
       if (e.shift) { store.select([id!], true); return; }
@@ -239,7 +239,7 @@ export const directTool: Tool = {
         it.sub.forEach((s, si) => s.pts.forEach((n, i) => { const p = ap(W, n.x, n.y); if (lasso ? inPoly(p, lasso) : p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h) found.push({ id: it.id, s: si, i }); }));
       }
       if (!found.length && r.w * store.view.zoom < 3 && r.h * store.view.zoom < 3 && !d.add) {
-        if (!hitTest(e.sx, e.sy, { deep: true })) { store.deselect(); sel = []; backToSelect(); return; }
+        if (!hitTest(e.sx, e.sy, { deep: true, near: true })) { store.deselect(); sel = []; backToSelect(); return; }
       }
       sel = d.add ? [...sel, ...found.filter(f => !isSel(f))] : found;
       return;
@@ -264,7 +264,7 @@ export const directTool: Tool = {
     if (hitHandle(e) || hitNode(e)) { setCursor(directTool, 'pointer'); }
     else {
       hoverSeg = hitSegment(e);
-      const body = !hoverSeg && hitTest(e.sx, e.sy, { deep: true });
+      const body = !hoverSeg && hitTest(e.sx, e.sy, { deep: true, near: true });
       setCursor(directTool, hoverSeg ? 'copy' : body && store.selection.includes(body) ? 'move' : 'default');
     }
     if (prev !== hoverSeg) requestOverlay();
@@ -275,7 +275,7 @@ export const directTool: Tool = {
     if (n) { toggleSmooth(n); store.commit('Point type'); return; }
     const seg = hitSegment(e);
     if (seg) { const r = insertNode(seg.id, seg.s, seg.i, seg.t); if (r) sel = [r]; store.commit('Add point'); return; }
-    if (!hitTest(e.sx, e.sy, { deep: true })) store.setTool('select');
+    if (!hitTest(e.sx, e.sy, { deep: true, near: true })) store.setTool('select');
   },
   keydown(e) {
     if ((e.key === 'Delete' || e.key === 'Backspace') && sel.length) return deleteSelectedNodes();
