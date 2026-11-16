@@ -34,9 +34,10 @@ let lastKey = '', lastCost = { area: 0, objs: 0 };
 // rendering); real GPUs are faster, which the calibration below learns
 const A = 2.5, B = 0.007;
 let scale = 1; // learned from measurements
-let pressureV = 0, pressureT = 0; // extra ms added after measured frame drops (halves every second)
-const decayP = () => { const t = performance.now(); pressureV *= Math.pow(0.5, (t - pressureT) / 1000); pressureT = t; if (pressureV < 0.05) pressureV = 0; return pressureV; };
-const BUDGET = 14; // ms we allow a repaint to take before using GPU previews
+let pressureV = 0, pressureT = 0; // extra ms added after measured frame drops (halves every 3 s)
+const decayP = () => { const t = performance.now(); pressureV *= Math.pow(0.5, (t - pressureT) / 3000); pressureT = t; if (pressureV < 0.05) pressureV = 0; return pressureV; };
+const BUDGET = 10; // ms we allow a repaint to take before using GPU previews (leaves headroom in a 16.7 ms frame)
+const HOLD = 5000; // keep an optimisation on this long after the last time it was needed
 
 function weightOf(it: Item): { w: number; fx: number } {
   let w = 1, fx = 0;
@@ -111,6 +112,12 @@ export function predictRepaint(v = store.view): number {
   if (key !== lastKey) { lastCost = visibleCost(v); lastKey = key; }
   return msFor(lastCost) + decayP();
 }
+let aheadKey = '', aheadMs = 0;
+function predictAhead(v: typeof store.view): number {
+  const key = `${v.zoom.toFixed(4)}|${Math.round(v.x)}|${Math.round(v.y)}|${dirty}|${store.page.id}`;
+  if (key !== aheadKey) { aheadMs = msFor(visibleCost(v)); aheadKey = key; }
+  return aheadMs + decayP();
+}
 /** Predicted time to repaint only the selected objects (what a scale/rotate preview repaints). */
 export function predictSelectionRepaint(): number {
   if (dirty || statPage !== store.page.id) rebuild();
@@ -142,33 +149,42 @@ export function noteFrame(ms: number) {
   if (store.prefs.perfMode !== 'dynamic' || ms > 500) return; // a one-off stall isn't a frame rate
   // only frames slower than the model expects say it's wrong
   const p = decayP();
-  if (ms > 24 && ms - 16.7 > msFor(lastCost) * 1.5) pressureV = Math.min(60, p + (ms - 24) * 0.3);
+  if (ms > 20 && ms - 16.7 > msFor(lastCost) * 1.25) pressureV = Math.min(60, p + (ms - 20) * 0.5);
 }
 
 // ---------- decisions ----------
 const on = new Set<PerfFeature>();
+const lastNeeded = new Map<PerfFeature, number>();
 /** Should this visual-affecting optimisation be on right now? */
 export function perfOn(f: PerfFeature): boolean {
   const mode = store.prefs.perfMode;
   if (mode === 'optimized') return true;
   if (mode !== 'dynamic') return false;
-  // hysteresis: turn on above the budget, off only well below it
+  // hysteresis: turn on above the budget; off only once it has stayed well below it for HOLD ms
   const decide = (cost: number, budget: number) => {
-    if (cost > budget) on.add(f); else if (cost < budget * 0.6) on.delete(f);
+    const now = performance.now();
+    if (cost > budget) { on.add(f); lastNeeded.set(f, now); }
+    else if (cost < budget * 0.5 && now - (lastNeeded.get(f) ?? 0) > HOLD) on.delete(f);
     return on.has(f);
   };
   switch (f) {
-    case 'zoomPreview': return decide(predictRepaint(), BUDGET);
-    case 'transformPreview': return decide(predictSelectionRepaint(), BUDGET);
+    case 'zoomPreview': {
+      // look one zoom-out step ahead: zooming out shows more of the page, so get ready before it lags
+      const v = store.view, st = document.querySelector('.stage') as HTMLElement | null;
+      const cx = (st?.clientWidth || 1200) / 2, cy = (st?.clientHeight || 800) / 2, k = 1 / 1.5;
+      const ahead = { ...v, zoom: v.zoom * k, x: cx - (cx - v.x) * k, y: cy - (cy - v.y) * k };
+      return decide(Math.max(predictRepaint(), predictAhead(ahead)), BUDGET);
+    }
+    case 'transformPreview': return decide(predictSelectionRepaint() * 1.3, BUDGET); // a scaled-up selection costs more
     case 'litePreviews': {
       // a thumbnail repaints the whole page at once: lots of effects make that slow
       if (dirty || statPage !== store.page.id) rebuild();
       const fx = stats.reduce((a, s) => a + s.fx, 0);
-      return decide(fx * 1.5 + stats.length * 0.05, 40);
+      return decide(fx * 1.5 + stats.length * 0.05, 30);
     }
     case 'deferThumbs': {
       if (dirty || statPage !== store.page.id) rebuild();
-      return decide(stats.length + stats.reduce((a, s) => a + s.fx, 0) * 4, 400);
+      return decide(stats.length + stats.reduce((a, s) => a + s.fx, 0) * 4, 300);
     }
   }
 }

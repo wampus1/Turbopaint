@@ -113,12 +113,12 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 - *Panels*: a virtualised Layers list, idle-time thumbnails, a bitmap navigator and an overlay on its own layer.
 - *Undo history* is stored per object, and undo reuses unchanged objects.
 - **Dynamic / Optimized / Unoptimized** (Preferences → Performance). **Dynamic is the default.**
-  - *Dynamic* predicts how long a full repaint of the current page at the current view will take, and switches each visual-affecting optimisation on only when it's needed. The prediction is a cost model of what's on screen: each visible object's on-screen area, weighted by how expensive it is to paint (effects, patterns, masks, outlines, point count), plus a per-object overhead. The model is calibrated against measured repaint times as you work, and frames that come in slower than predicted push the estimate up (that extra fades within seconds). Each optimisation has its own trigger:
-    - GPU zoom preview: when a repaint of the view is predicted to take over ~14 ms.
-    - GPU scale/rotate preview: when repainting the selection is predicted to take over ~14 ms.
+  - *Dynamic* predicts how long a full repaint of the current page at the current view will take, and switches each visual-affecting optimisation on only when it's needed. The prediction is a cost model of what's on screen: each visible object's on-screen area, weighted by how expensive it is to paint (effects, patterns, masks, outlines, point count), plus a per-object overhead. The model is calibrated against measured repaint times as you work, and frames that come in slower than predicted push the estimate up (that extra halves every 3 seconds). It also plans ahead: the zoom preview considers the view one zoom-out step away, and scale/rotate assumes the selection may grow, so optimisations are ready before the lag starts. Each optimisation has its own trigger:
+    - GPU zoom preview: when a repaint of the current view, or of the view one zoom-out step away, is predicted to take over ~10 ms.
+    - GPU scale/rotate preview: when repainting the selection (with a margin for it growing) is predicted to take over ~10 ms.
     - Simplified thumbnails and navigator: when the page has many effects.
     - Deferred thumbnails: on very large pages.
-    Features switch off again once the prediction drops well below the threshold, for example after zooming into a small area or switching to a lighter page. The status bar shows "⚡ Dynamic · N" while N optimisations are active; click it to open the settings.
+    Features switch off again only once the prediction has stayed below half the threshold for 5 seconds, for example after zooming into a small area or switching to a lighter page. The status bar shows "⚡ Dynamic · N" while N optimisations are active; click it to open the settings.
   - *Optimized* keeps all of those on all the time.
   - *Unoptimized* draws everything at full quality every frame. In this mode, TurboPaint watches the frame rate while you work; if it stays below 30 fps for about two seconds, it asks **once** whether to switch to Optimized.
   - Optimisations that never change the picture stay on in every mode. An existing install that never explicitly picked a mode moves to Dynamic; an explicit choice is kept.
