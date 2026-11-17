@@ -87,7 +87,9 @@ let cached: Level[] = [];
  * a signature of its content: switching back shows it instantly if nothing changed. A few costumes are kept.
  */
 const parked = new Map<string, { levels: Level[]; sig: string; ctx: string; /** data version its tiles are known to match (kept up to date through edits while parked) */ epoch: number }>();
-const MAX_PARKED = 3;
+// how much finished drawing is kept for coming back to: more on machines with more memory
+const MEM = Math.max(1, Math.min(16, ((navigator as any).deviceMemory as number) || 4));
+const MAX_PARKED = MEM >= 8 ? 6 : MEM >= 4 ? 3 : 2;
 function pageSig(pg: { layers: unknown; w: number; h: number; bg?: string | null } | undefined): string {
   if (!pg) return '';
   const s = fastJSON(pg.layers);
@@ -130,8 +132,8 @@ export function tilesAfterPageSwitch() {
   if (!active && tilesWanted()) enterTiles();
   freshPage = false;
 }
-const MAX_PX = 32e6; // device pixels kept, all levels together (about 128 MB)
-const MAX_CACHED_LEVELS = 4;
+const MAX_PX = MEM >= 8 ? 64e6 : MEM >= 4 ? 32e6 : 16e6; // device pixels kept, all levels together (32e6 is about 128 MB)
+const MAX_CACHED_LEVELS = MEM >= 8 ? 6 : 4;
 let tileT = 128; // css px per tile side (adapts to measured cost)
 let ver = 0; // content version: bumps on any change of what tiles show
 let ctxKey = '';

@@ -5,6 +5,7 @@
 // (the same picture, at a fraction of the cost). When you zoom in far enough that the bitmap would look
 // soft, a sharper one is made in the background and swapped in.
 import { store } from './store';
+import { noteBackgroundWork } from './perfmodel';
 
 /** Patterns whose tile markup is at least this long (characters) are drawn from a bitmap. */
 export const HEAVY = 20000;
@@ -46,6 +47,7 @@ function request(id: string, key: string, vb: number[], body: string, px: number
   if (pending.has(tag)) return;
   pending.add(tag);
   const run = async () => {
+    noteBackgroundWork();
     try {
       const w = px, h = Math.max(1, Math.round(px * (vb[3] / (vb[2] || 1))));
       const svg = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${w}" height="${h}" viewBox="${vb.join(' ')}" preserveAspectRatio="none">${body}</svg>`;

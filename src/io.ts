@@ -1,4 +1,5 @@
 import { store } from './store';
+import { noteBackgroundWork } from './perfmodel';
 import { fastJSON } from './fastjson';
 import { Doc, Item, newPath, newGroup, newText, newImage, solid, NONE, Paint, uid, PathItem, walkItems, newPage } from './model';
 import { paper, fromPaper, mul, translate, scaleM } from './geom';
@@ -312,7 +313,7 @@ export async function autosave(now = false) {
     let dl = now ? null : await idle();
     for (const p of doc.pages) for (const l of p.layers) for (const it of l.items) {
       if (dl && dl.timeRemaining() < 3) {
-        dl = await idle();
+        dl = await idle(); noteBackgroundWork();
         // edited meanwhile, or a newer save started: that one will save it
         if (run !== saveRun) return;
         if (store.doc !== doc || store.dataEpoch !== epoch) { scheduleRetry(); return; }

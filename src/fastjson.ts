@@ -71,8 +71,10 @@ export function fastJSON(v: unknown): string {
  * comparisons and lookups pointer-fast.
  */
 const itemCache = new WeakMap<object, { sig: string; json: string }>();
+/** A short string that changes whenever the object (points included) changes. */
+export function itemSig(it: object): string { return JSON.stringify(it, (k, v) => (k === 'sub' && Array.isArray(v) ? subJSONKey(v) : v)); }
 export function itemJSON(it: object): string {
-  const sig = JSON.stringify(it, (k, v) => (k === 'sub' && Array.isArray(v) ? subJSONKey(v) : v));
+  const sig = itemSig(it);
   const c = itemCache.get(it);
   if (c && c.sig === sig) return c.json;
   const json = fastJSON(it);

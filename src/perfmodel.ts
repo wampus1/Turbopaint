@@ -168,6 +168,14 @@ export function noteRepaint(calibrate = true) {
     scale = Math.max(0.02, Math.min(20, scale * Math.pow(ratio, 0.35)));
   }));
 }
+/*
+ * The app's own background jobs (thumbnails, autosave, warm-up, pattern bitmaps) run in idle time but can
+ * still make the next frame late. Those frames say nothing about how the current action performs, so they're
+ * left out (otherwise a thumbnail update could switch on visual shortcuts for panning).
+ */
+let bgAt = 0;
+export function noteBackgroundWork() { bgAt = performance.now(); }
+export const backgroundSince = (t: number) => bgAt >= t;
 /** Called with measured frame times during interactions: slow frames push the estimate up. */
 export function noteFrame(ms: number, a: PerfAction | null) {
   lastDt = ms;

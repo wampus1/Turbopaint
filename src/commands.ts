@@ -3,7 +3,8 @@ import * as ops from './ops';
 import * as io from './io';
 import * as dlg from './ui/dialogs';
 import * as pat from './ui/patterns';
-import * as art from './ui/artops';
+// image trace, recolor and warp dialogs are loaded the first time they're used (not at startup)
+const art = () => import('./ui/artops');
 import * as sym from './ui/symbols';
 import * as anim from './ui/anim';
 import { fit, zoomAt, zoomTo, zoomToRect, isTyping, requestOverlay } from './canvas';
@@ -103,9 +104,9 @@ add('path.outline', 'Outline stroke', 'Path', ['mod+shift+o'], () => ops.outline
 add('path.offset', 'Offset path…', 'Path', ['mod+alt+o'], () => dlg.offsetDialog(), hasPaths);
 add('path.simplify', 'Simplify…', 'Path', ['alt+shift+s'], () => dlg.simplifyDialog(), hasPaths);
 add('path.smooth', 'Smooth', 'Path', ['alt+shift+m'], () => ops.smooth(), hasPaths);
-add('obj.trace', 'Image trace (bitmap to vector)…', 'Object', ['mod+alt+t'], () => art.traceDialog(), () => store.selected().some(i => i.type === 'image'));
-add('color.recolor', 'Recolor artwork…', 'Colour', ['mod+shift+r'], () => art.recolorDialog());
-add('obj.warp', 'Warp / envelope…', 'Object', ['mod+alt+w'], () => art.warpDialog(), has);
+add('obj.trace', 'Image trace (bitmap to vector)…', 'Object', ['mod+alt+t'], () => { void art().then(m => m.traceDialog()); }, () => store.selected().some(i => i.type === 'image'));
+add('color.recolor', 'Recolor artwork…', 'Colour', ['mod+shift+r'], () => { void art().then(m => m.recolorDialog()); });
+add('obj.warp', 'Warp / envelope…', 'Object', ['mod+alt+w'], () => { void art().then(m => m.warpDialog()); }, has);
 add('symbol.make', 'Make symbol from selection', 'Symbols', ['mod+alt+k'], () => sym.makeSymbol(), has);
 add('symbol.edit', 'Edit symbol', 'Symbols', [], () => sym.editSymbol(), () => store.selected()[0]?.type === 'symbol');
 add('symbol.detach', 'Detach instance (make editable copy)', 'Symbols', [], () => sym.detachSymbol(), () => store.selected().some(i => i.type === 'symbol'));

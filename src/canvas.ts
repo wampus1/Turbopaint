@@ -4,7 +4,7 @@ setDataEpoch(() => store.dataEpoch);
 import { withClipRuns, clipBaseId } from './ops';
 import { splitForDrag, Split } from './split';
 import { whenIdle, settleAfter, cancelSettle } from './idle';
-import { perfOn, noteRepaint, noteAction, setStageSize } from './perfmodel';
+import { perfOn, noteRepaint, noteAction, setStageSize, noteBackgroundWork } from './perfmodel';
 import { initReveal, planReveal, revealAll, hiddenBoundsIn, revealId, panStarting, panEnded, measure as unitBox } from './reveal';
 import { initTiles, tilesParkedHere, tilesParkedDirty, tilesAppend, tilesPaintOver, tilesOverlay, tilesActive, tilesWanted, enterTiles, exitTiles, tilesDirty, update as tilesUpdate, tilesBackdrop, tilesPageChanged, tilesAfterPageSwitch, previewDecimateFor } from './tiles';
 import { nearestAt } from './hit';
@@ -315,6 +315,7 @@ function unitEl(key: string): Element | null | undefined {
  */
 let warmJob: { epoch: number; it: Generator<void>; pages: string[] } | null = null;
 function warmStep(dl: { timeRemaining(): number }) {
+  noteBackgroundWork();
   if (!warmJob || warmJob.epoch !== store.dataEpoch) { warmJob = null; return; }
   while (dl.timeRemaining() > 3) {
     const r = warmJob.it.next();

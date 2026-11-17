@@ -1,4 +1,5 @@
 import { isPressed } from './canvas';
+import { noteBackgroundWork } from './perfmodel';
 
 /**
  * Runs `fn` once things have been quiet for `delay` ms (no new calls with the same key, no pointer held),
@@ -11,7 +12,8 @@ export function whenIdle(key: string, fn: () => void, delay = 1000) {
     timers.delete(key);
     if (isPressed()) { whenIdle(key, fn, delay); return; }
     const ric = (window as any).requestIdleCallback as ((cb: () => void, o?: { timeout: number }) => number) | undefined;
-    if (ric) ric(fn, { timeout: 1500 }); else fn();
+    const run = () => { noteBackgroundWork(); fn(); };
+    if (ric) ric(run, { timeout: 1500 }); else run();
   }, delay));
 }
 export function cancelIdle(key: string) { clearTimeout(timers.get(key)); timers.delete(key); }

@@ -5,6 +5,7 @@
 //   - the hover highlight follows the object's real outline,
 //   - marquee and lasso select only what they actually touch.
 import { store } from './store';
+import { itemSig } from './fastjson';
 import { Item, Mat, PathItem, SubPath } from './model';
 import { Pt, Rect, itemSub, mul, rectCorners, inPoly } from './geom';
 
@@ -82,8 +83,11 @@ function leafGeom(it: Item, W: Mat): { polys: Outline[]; filled: boolean; half: 
   if (!b || (!b.width && !b.height)) return null;
   return { polys: [{ closed: true, pts: rectCorners({ x: b.x, y: b.y, w: b.width, h: b.height }, W) }], filled: true, half: 0 };
 }
+/** Each top-level object's leaves, reused while the object (and the detail they were built for) is unchanged. */
+const topCache = new WeakMap<object, { key: string; leaves: Leaf[] }>();
 function rebuild() {
   leaves = [];
+  const zb = Math.round(Math.log2(store.view.zoom) * 2);
   const visit = (items: Item[], M: Mat, path: string[], layerLocked: boolean, locked: boolean) => {
     for (const it of items) {
       if (!it.visible) continue;
@@ -95,7 +99,18 @@ function rebuild() {
       leaves.push({ id: it.id, path, layerLocked, locked: locked || it.locked, ...g, box: { x: box.x - g.half, y: box.y - g.half, w: box.w + g.half * 2, h: box.h + g.half * 2 } });
     }
   };
-  for (const l of store.page.layers) if (l.visible) visit(l.items, [1, 0, 0, 1, 0, 0], [], l.locked, false);
+  for (const l of store.page.layers) {
+    if (!l.visible) continue;
+    for (const it of l.items) {
+      // after an edit, only the objects that changed are flattened again
+      const key = itemSig(it) + '|' + l.locked + '|' + zb;
+      const c = topCache.get(it);
+      if (c && c.key === key) { for (const lf of c.leaves) leaves.push(lf); continue; }
+      const start = leaves.length;
+      visit([it], [1, 0, 0, 1, 0, 0], [], l.locked, false);
+      topCache.set(it, { key, leaves: leaves.slice(start) });
+    }
+  }
   dirty = false; builtPage = store.page.id; builtZoom = store.view.zoom;
 }
 function ensure() {

@@ -117,7 +117,7 @@ export function splitForDrag(ids: string[], opts: { multi?: boolean } = {}): Spl
      * Loose objects picked from different places in the stack: every run of dragged objects gets its own
      * layer and so does every run of objects between them, stacked in paint order, so the drag stays exact.
      * Only the dragged layers are promoted for the GPU; the in-between ones are plain (they share whatever
-     * layer the browser gives them). Past a few dozen runs it isn't worth it (the drag then repaints instead).
+     * layer the browser gives them). Past 160 runs the drag repaints instead.
      */
     const segs: { drag: boolean; list: typeof order }[] = [];
     for (const o of order.slice(first, lastDragged + 1)) {
@@ -147,7 +147,7 @@ export function splitForDrag(ids: string[], opts: { multi?: boolean } = {}): Spl
         } else i++;
       }
     }
-    if (nDrag() > 48) return fail('r15');
+    if (nDrag() > 160) return fail('r15');
     const made: SVGSVGElement[] = [], lives: SVGSVGElement[] = [];
     const fill = (svg: SVGSVGElement, list: typeof order) => {
       let pl: Element | null = null, w: Element | null = null;

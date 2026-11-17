@@ -13,7 +13,7 @@ import { pageToSVG } from '../render';
 import { patternRasterVersion } from '../patternraster';
 import { tilesSnapshot, tilesActive } from '../tiles';
 import { whenIdle } from '../idle';
-import { perfOn, activePerf, PERF_FEATURES, perceived, ACTION_LABEL } from '../perfmodel';
+import { perfOn, activePerf, PERF_FEATURES, perceived, ACTION_LABEL, noteBackgroundWork } from '../perfmodel';
 import { gpu } from '../gpu';
 import { tileProgress } from '../tiles';
 import { vpSel, setVpSel, removeVanishingPoint } from '../tools/detail';
@@ -414,6 +414,7 @@ export function buildApp(root: HTMLElement) {
     const next = () => {
       const ric = (window as any).requestIdleCallback;
       const run = () => {
+        noteBackgroundWork();
         if (isPressed()) { setTimeout(next, 300); return; }
         const it = thumbJobs.entries().next();
         if (it.done) { thumbRunning = false; return; }
@@ -744,6 +745,7 @@ function hashish(p: any) {
  */
 function bitmapThumb(pageId: string, entry: { key: string; url: string }, thumbCache: Map<string, { key: string; url: string }>) {
   const run = async () => {
+    noteBackgroundWork();
     try {
       const img = new Image(); img.src = entry.url; await img.decode();
       if (thumbCache.get(pageId) !== entry) return;
