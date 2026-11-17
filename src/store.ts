@@ -151,15 +151,25 @@ class Store {
   /** World bounds of an item, measured from the rendered DOM. */
   /** Set by the canvas: makes sure an object is drawn before its DOM bounds are read. */
   beforeMeasure?: (id: string) => void;
+  /*
+   * Measured bounds, reused while the drawing (data version) and the measured element are unchanged.
+   * getBBox forces style and layout and walks the whole subtree; the selection overlay asks for every
+   * selected object's bounds on every frame of a drag (hundreds of calls with many loose objects selected).
+   */
+  private boundsMemo = new Map<string, { ep: number; el: Element; r: Rect | null }>();
   bounds(id: string): Rect | null {
-    this.beforeMeasure?.(id);
     const el = document.getElementById('el-' + id) as unknown as SVGGraphicsElement | null;
+    const hit = this.boundsMemo.get(id);
+    if (hit && el && hit.el === el && hit.ep === this.dataEpoch) return hit.r && { ...hit.r };
+    this.beforeMeasure?.(id);
     if (!el || !el.getBBox) return null;
     let b: DOMRect;
     try { b = el.getBBox(); } catch { return null; }
-    if (!b.width && !b.height && el.tagName === 'g') return null;
-    const m = this.worldMatrix(id);
-    return ptsBounds(rectCorners({ x: b.x, y: b.y, w: b.width, h: b.height }, m));
+    let r: Rect | null = null;
+    if (b.width || b.height || el.tagName !== 'g') r = ptsBounds(rectCorners({ x: b.x, y: b.y, w: b.width, h: b.height }, this.worldMatrix(id)));
+    if (this.boundsMemo.size > 20000) this.boundsMemo.clear();
+    this.boundsMemo.set(id, { ep: this.dataEpoch, el, r });
+    return r && { ...r };
   }
   localBox(id: string): Rect | null {
     const el = document.getElementById('el-' + id) as unknown as SVGGraphicsElement | null;

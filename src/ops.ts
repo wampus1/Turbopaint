@@ -2,6 +2,8 @@ import { store } from './store';
 import { Item, PathItem, Mat, Effect, IDENTITY, SubPath, GroupItem, newGroup, cloneItem, newPath, solid, NONE, Paint, newLayer, Layer, uid, newImage } from './model';
 import { mul, inv, translate, scaleM, rotateM, decompose, transformSub, itemSub, toPaper, fromPaper, paper, apv, Rect, shapeToSub, subBounds, simplifyTo } from './geom';
 import { PaperOffset } from 'paperjs-offset';
+import { uniteInWorkers, inWorker, toGeo, fromGeo, workersAvailable } from './boolpool';
+import { busy } from './busy';
 import { shade, parseColor, normHex, mix } from './color';
 import { newEffect } from './effects';
 import { pageToSVG } from './render';
@@ -289,7 +291,11 @@ function selectedPathsOrdered(): { item: PathItem; parent: Item[] }[] {
 }
 export function canBoolean() { return selectedPathsOrdered().length >= 2; }
 type BoolOp = 'unite' | 'subtract' | 'intersect' | 'exclude' | 'divide';
-export function booleanOp(op: BoolOp) {
+/**
+ * `united`: the union of the operands, already computed (in the background workers): the operation is then
+ * finished right away. Big unions start that background work and return; the result is applied when it's in.
+ */
+export function booleanOp(op: BoolOp, united?: { g: paper.PathItem; pieces: Map<Item, paper.PathItem | null> }, onAsync?: (p: Promise<boolean>) => void) {
   const fs = selectedPathsOrdered();
   if (fs.length < 2) { toast('Select two or more shapes'); return; }
   const parent = fs[0].parent;
@@ -301,14 +307,41 @@ export function booleanOp(op: BoolOp) {
     return toPaper(itemSub(f.item), local, f.item.rule);
   });
   const baseIdx = parent.indexOf(fs[0].item);
-  // gather the clipped shading of every operand so it survives the operation
-  const shading: { item: Item; g: paper.PathItem | null }[] = [];
-  for (const f of fs) {
-    for (const c of clipRun(f.parent, f.parent.indexOf(f.item))) {
-      const local = mul(inv(P0), store.worldMatrix(c.id));
-      shading.push({ item: c, g: c.type === 'path' ? toPaper(itemSub(c), local, c.rule) : null });
+  if (op === 'unite' && !united && workersAvailable()) {
+    // a big union (many detailed shapes) is computed by background workers, several at once, while the
+    // app stays responsive; nothing is changed until it's done
+    let segs = 0; for (const f of fs) for (const s of itemSub(f.item)) segs += s.pts.length;
+    if (segs > 3000) {
+      const sel = store.selection.slice(), ep = store.dataEpoch;
+      const ui = busy(`Merging ${fs.length} shapes…`);
+      const job = (async () => {
+        try {
+          const u = await uniteInWorkers(geoms.map(toGeo), f => ui.set(f * 0.85));
+          const g = fuseGeoms(geoms, undefined, fromGeo(u));
+          // each shading piece clipped to the merged shape, in parallel too
+          const pieces = new Map<Item, paper.PathItem | null>();
+          await Promise.all(shadingOf(fs, P0).map(async sh => {
+            if (!sh.g) return;
+            const near = nearPart(g, sh.g);
+            pieces.set(sh.item, near ? fromGeo(await inWorker('intersect', toGeo(sh.g), toGeo(near))) : null);
+          }));
+          ui.done();
+          if (store.dataEpoch !== ep || store.selection.join() !== sel.join()) return false;
+          booleanOp('unite', { g, pieces });
+          return true;
+        } catch {
+          ui.done();
+          if (store.dataEpoch !== ep || store.selection.join() !== sel.join()) return false;
+          booleanOp('unite', { g: uniteAll(geoms), pieces: new Map() });
+          return true;
+        }
+      })();
+      onAsync?.(job);
+      return;
     }
   }
+  // gather the clipped shading of every operand so it survives the operation
+  const shading = shadingOf(fs, P0);
   shading.forEach(sh => store.remove(sh.item.id));
   let results: { g: paper.PathItem; style: PathItem }[] = [];
   if (op === 'divide') {
@@ -332,7 +365,7 @@ export function booleanOp(op: BoolOp) {
   } else {
     let g = geoms[0];
     if (op === 'subtract') { for (let i = 1; i < geoms.length; i++) g = g.subtract(geoms[i]); }
-    else if (op === 'unite') g = fuseGeoms(geoms);
+    else if (op === 'unite') g = united ? united.g : fuseGeoms(geoms);
     else for (let i = 1; i < geoms.length; i++) g = (g as any)[op](geoms[i]);
     results = [{ g, style: op === 'unite' ? mergedStyle(fs.map(f => f.item), fs[0].item) : op === 'intersect' || op === 'exclude' ? fs[fs.length - 1].item : fs[0].item }];
   }
@@ -351,7 +384,9 @@ export function booleanOp(op: BoolOp) {
     const merged = new Map<string, PathItem>();
     for (const sh of shading) {
       if (!sh.g) { if (ri === 0) { const c = cloneItem(sh.item); c.clip = true; parent.splice(at++, 0, c); } continue; }
-      const piece = sh.g.intersect(r.g);
+      let piece: paper.PathItem;
+      if (united && united.pieces.has(sh.item)) { const pc = united.pieces.get(sh.item); if (!pc) continue; piece = pc; }
+      else { const near = nearPart(r.g, sh.g); if (!near) continue; piece = sh.g.intersect(near); }
       if (Math.abs((piece as any).area || 0) < 0.5) continue;
       const src = sh.item as PathItem;
       const key = JSON.stringify([src.fill, src.stroke, src.sw, src.blend, src.opacity, src.fx.map(e => [e.type, e.on, e.p])]);
@@ -365,6 +400,28 @@ export function booleanOp(op: BoolOp) {
   store.selection = ids;
   store.commit({ unite: 'Union', subtract: 'Subtract', intersect: 'Intersect', exclude: 'Exclude', divide: 'Divide' }[op]);
   store.emit('selection');
+}
+/** The clipped shading of the operands, in the first operand's parent space. */
+function shadingOf(fs: { item: Item; parent: Item[] }[], P0: Mat): { item: Item; g: paper.PathItem | null }[] {
+  const out: { item: Item; g: paper.PathItem | null }[] = [];
+  for (const f of fs) {
+    for (const c of clipRun(f.parent, f.parent.indexOf(f.item))) {
+      const local = mul(inv(P0), store.worldMatrix(c.id));
+      out.push({ item: c, g: c.type === 'path' ? toPaper(itemSub(c), local, c.rule) : null });
+    }
+  }
+  return out;
+}
+/** The pieces of shape `g` near `of` (a merged costume can have hundreds of curves), or null if none. */
+function nearPart(g: paper.PathItem, of: paper.PathItem): paper.PathItem | null {
+  if (!of.bounds.intersects(g.bounds)) return null;
+  if (!(g instanceof paper.CompoundPath) || g.children.length <= 4) return g;
+  const sb = of.bounds, kids = (g.children as paper.Path[]).filter(c => c.bounds.intersects(sb));
+  if (!kids.length) return null;
+  if (kids.length === g.children.length) return g;
+  const c = new paper.CompoundPath({ children: kids.map(k => k.clone({ insert: false })), insert: false } as any) as paper.PathItem;
+  c.fillRule = g.fillRule;
+  return c;
 }
 const clonePaint = (p: Paint): Paint => JSON.parse(JSON.stringify(p));
 
@@ -928,19 +985,87 @@ export function reblend(groupId: string, steps: number): string | null {
 const absArea = (g: paper.PathItem | null) => Math.abs((g as any)?.area || 0);
 const childCount = (g: paper.PathItem) => (g instanceof paper.CompoundPath ? g.children.length : 1);
 /**
+ * Union of many shapes, pairwise like a tournament (each union only meets shapes of similar size, instead
+ * of every shape being merged into one ever-growing outline). Shapes that don't overlap anything are just
+ * collected as extra pieces.
+ */
+export function uniteAll(gs: paper.PathItem[]): paper.PathItem {
+  let list = gs.filter(Boolean);
+  if (list.length <= 1) return list[0];
+  while (list.length > 1) {
+    const next: paper.PathItem[] = [];
+    for (let i = 0; i < list.length; i += 2) next.push(i + 1 < list.length ? list[i].unite(list[i + 1]) : list[i]);
+    list = next;
+  }
+  return list[0];
+}
+/**
+ * Groups of a shape's pieces (outlines and holes) that come within 2·tol of each other, each with the pieces
+ * lying inside them (their holes): only these can change when gaps up to tol are closed.
+ */
+function nearClusters(g: paper.PathItem, tol: number): paper.Path[][] {
+  const kids = (g instanceof paper.CompoundPath ? g.children : []) as paper.Path[];
+  if (kids.length < 2) return [];
+  const reach = tol * 2, cell = reach;
+  const bounds = kids.map(k => k.bounds);
+  // candidate pairs by expanded bounds first (cheap)
+  const near = (i: number, j: number) => bounds[i].expand(reach).intersects(bounds[j]);
+  let any = false;
+  for (let i = 0; i < kids.length && !any; i++) for (let j = i + 1; j < kids.length; j++) if (near(i, j)) { any = true; break; }
+  if (!any) return [];
+  // points along every piece, about tol apart, in a grid
+  let total = 0; for (const k of kids) total += k.length;
+  const step = Math.max(tol, total / 300000);
+  const grid = new Map<string, { k: number; x: number; y: number }[]>();
+  const pts: { k: number; x: number; y: number }[] = [];
+  kids.forEach((k, ki) => {
+    const fl = k.clone({ insert: false }) as paper.Path; fl.flatten(Math.max(tol / 2, step / 4));
+    const sg = fl.segments, n = sg.length;
+    for (let i = 0; i < n; i++) {
+      const a = sg[i].point, b = sg[(i + 1) % n].point;
+      const d = Math.hypot(b.x - a.x, b.y - a.y), m = Math.max(1, Math.ceil(d / step));
+      for (let t = 0; t < m; t++) { const p = { k: ki, x: a.x + (b.x - a.x) * t / m, y: a.y + (b.y - a.y) * t / m }; pts.push(p); const key = Math.floor(p.x / cell) + ',' + Math.floor(p.y / cell); (grid.get(key) || grid.set(key, []).get(key)!).push(p); }
+    }
+  });
+  const par = kids.map((_, i) => i);
+  const find = (i: number): number => (par[i] === i ? i : (par[i] = find(par[i])));
+  const r2 = reach * reach;
+  for (const p of pts) {
+    const cx = Math.floor(p.x / cell), cy = Math.floor(p.y / cell);
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+      const c = grid.get((cx + dx) + ',' + (cy + dy)); if (!c) continue;
+      for (const q of c) if (q.k !== p.k && find(q.k) !== find(p.k) && (q.x - p.x) ** 2 + (q.y - p.y) ** 2 <= r2) par[find(q.k)] = find(p.k);
+    }
+  }
+  const groups = new Map<number, number[]>();
+  kids.forEach((_, i) => { const r = find(i); (groups.get(r) || groups.set(r, []).get(r)!).push(i); });
+  const out: paper.Path[][] = [];
+  for (const idx of groups.values()) {
+    if (idx.length < 2) continue;
+    // with the pieces inside them (holes, islands in holes), so closing doesn't fill those in
+    const inSet = new Set(idx);
+    for (let j = 0; j < kids.length; j++) if (!inSet.has(j) && idx.some(i => bounds[i].contains(bounds[j]))) inSet.add(j);
+    out.push([...inSet].sort((x, y) => x - y).map(i => kids[i]));
+  }
+  return out;
+}
+/**
  * Unites shapes into one, fusing pieces that touch or nearly touch (gaps up to `tol`) and removing hairline
  * slivers along shared edges, so the result has one continuous outline instead of seams.
  * Geometry is only reshaped where that actually fuses something.
  */
-export function fuseGeoms(gs: paper.PathItem[], tol = Math.max(0.02, 0.6 / store.view.zoom)): paper.PathItem {
-  let u = gs[0];
-  for (let i = 1; i < gs.length; i++) u = u.unite(gs[i]);
-  const a0 = absArea(u);
-  const n0 = childCount(u);
-  if (n0 > 1 && a0 > 0) {
+export function fuseGeoms(gs: paper.PathItem[], tol = Math.max(0.02, 0.6 / store.view.zoom), united?: paper.PathItem): paper.PathItem {
+  const u0 = united ?? uniteAll(gs);
+  let u = u0;
+  // morphological closing (grow by tol, shrink back), only on the pieces that come within reach of each
+  // other: offsetting a big detailed outline is by far the slowest step, and far apart pieces can't fuse
+  for (const cl of nearClusters(u0, tol)) {
     try {
-      // morphological closing: grow by tol, shrink back by tol (convex corners stay sharp)
-      const grown = PaperOffset.offset(u as any, tol, { join: 'round', insert: false } as any) as any as paper.PathItem;
+      const part = new paper.CompoundPath({ children: cl.map(c => c.clone({ insert: false })), insert: false } as any) as paper.PathItem;
+      part.fillRule = u0.fillRule;
+      const a0 = absArea(part), n0 = cl.length;
+      if (!(a0 > 0)) continue;
+      const grown = PaperOffset.offset(part as any, tol, { join: 'round', insert: false } as any) as any as paper.PathItem;
       const back = PaperOffset.offset(grown as any, -tol, { join: 'round', insert: false } as any) as any as paper.PathItem;
       const a1 = absArea(back);
       // accept only if it fused pieces or closed slivers, and only added the thin bits in between
@@ -1005,6 +1130,9 @@ export function mergeShapes() {
     const snapshotSel = store.selection.slice();
     flattenSelectedGroups();
     if (selectedPathsOrdered().length < 2) { store.revert(); store.selection = snapshotSel; store.emit('selection'); toast('Nothing to merge: the group needs at least two shapes'); return; }
+    // merged in the background: if the drawing changed meanwhile, put the groups back
+    booleanOp('unite', undefined, job => job.then(ok => { if (!ok) { store.revert(); store.selection = snapshotSel; store.emit('selection'); toast('Merge cancelled'); } }));
+    return;
   }
   booleanOp('unite');
 }

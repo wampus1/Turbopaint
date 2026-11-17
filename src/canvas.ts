@@ -694,6 +694,7 @@ export function zoomToRect(b: { x: number; y: number; w: number; h: number }, pa
 // ---------- hit testing ----------
 /** Returns the id of the topmost item at a screen point, resolved to the current scope. */
 /** `near`: if nothing is exactly under the point, pick the closest object within a few screen pixels (for selecting). */
+(window as any).tpHitTest = (sx: number, sy: number) => hitTest(sx, sy);
 export function hitTest(sx: number, sy: number, opts: { deep?: boolean; includeLocked?: boolean; near?: boolean } = {}): string | null {
   // tiles showing: the live layers are hidden, so pick by geometry (the same shapes the tiles show)
   if (tilesActive()) return nearestAt(store.screenToWorld({ x: sx, y: sy }), opts.near ? (lastPointer?.pointerType === 'mouse' || !lastPointer ? 5 : 10) : 0.75, opts);

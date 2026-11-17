@@ -384,13 +384,10 @@ export function buildApp(root: HTMLElement) {
     {
       const key = p.w + 'x' + p.h + (p.bg || '') + hashish(p) + '|' + patternRasterVersion();
       let cached = thumbCache.get(p.id);
-      if (!cached || cached.key !== key) {
-        const svg = pageToSVG(store.doc, p, { bg: true, lite: perfOn('litePreviews'), preview: true, decimate: Math.max(p.w, p.h) / 200 });
-        if (cached) URL.revokeObjectURL(cached.url);
-        cached = { key, url: URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' })) };
-        thumbCache.set(p.id, cached);
-        bitmapThumb(p.id, cached, thumbCache);
-      }
+      // out of date: keep showing the old picture and redraw it in idle time, one page per idle slot (a
+      // detailed costume takes 50–150 ms to draw; several at once would be a visible hitch)
+      if (!cached || cached.key !== key) queueThumb(p, key);
+      if (!cached) { cached = { key: '', url: 'data:image/gif;base64,R0lGODlhAQABAAAAACw=' }; }
       const tile = h('div', { class: 'page-tile' + (i === store.pageIdx ? ' sel' : ''), draggable: 'true', onclick: () => { if (i !== store.pageIdx) store.setPage(i); } },
         num ? h('span', { class: 'page-num' }, String(num)) : null,
         h('div', { class: 'page-img' }, h('img', { src: cached.url, alt: '', 'data-thumb': p.id })),
@@ -406,6 +403,35 @@ export function buildApp(root: HTMLElement) {
       tile.addEventListener('drop', e => { const from = +e.dataTransfer!.getData('text/tp-page'); if (isNaN(from) || from === i) return; const [pg] = store.doc.pages.splice(from, 1); store.doc.pages.splice(i, 0, pg); store.commit('Reorder pages'); store.setPage(i); });
       pagesList.append(tile);
     }
+  };
+  const thumbJobs = new Map<string, { p: typeof store.page; key: string }>();
+  let thumbRunning = false;
+  const queueThumb = (p: typeof store.page, key: string) => {
+    thumbJobs.set(p.id, { p, key });
+    if (thumbRunning) return;
+    thumbRunning = true;
+    const next = () => {
+      const ric = (window as any).requestIdleCallback;
+      const run = () => {
+        if (isPressed()) { setTimeout(next, 300); return; }
+        const it = thumbJobs.entries().next();
+        if (it.done) { thumbRunning = false; return; }
+        const [id, job] = it.value; thumbJobs.delete(id);
+        if (store.doc.pages.includes(job.p)) {
+          const old = thumbCache.get(id);
+          if (!old || old.key !== job.key) {
+            const svg = pageToSVG(store.doc, job.p, { bg: true, lite: perfOn('litePreviews'), preview: true, decimate: Math.max(job.p.w, job.p.h) / 200 });
+            if (old) URL.revokeObjectURL(old.url);
+            const entry = { key: job.key, url: URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' })) };
+            thumbCache.set(id, entry);
+            bitmapThumb(id, entry, thumbCache);
+          }
+        }
+        next();
+      };
+      if (ric) ric(run, { timeout: 3000 }); else setTimeout(run, 50);
+    };
+    next();
   };
   const schedulePages = (delay = 1200) => { if (delay === 0) { clearTimeout(pagesTimer); pagesTimer = window.setTimeout(renderPages, 0); return; } whenIdle('pages', renderPages, delay); };
   store.on(w => { if (w === 'doc') schedulePages(); if (w === 'pages') schedulePages(0); });

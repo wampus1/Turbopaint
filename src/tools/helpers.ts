@@ -76,7 +76,7 @@ export class TransformPreview {
     // moving objects can bring effect areas into view that were clipped off: give them their full region
     setFullFilterRegions(all);
     // dragged objects get their own layer: the rest of the drawing isn't repainted during the drag
-    this.split = splitForDrag(all);
+    this.split = splitForDrag(all, { multi: true });
     for (const id of all) {
       const it = store.get(id); if (!it) continue;
       const own = this.split ? [...(this.split.clones.get(id) || []).slice(0, 1), ...(this.split.clones.get('ov:' + id) || [])]
@@ -97,7 +97,7 @@ export class TransformPreview {
       // the exact position is drawn on release
       const z = store.view.zoom, dpr = window.devicePixelRatio || 1;
       const tx = Math.round(W[4] * z * dpr) / dpr, ty = Math.round(W[5] * z * dpr) / dpr;
-      this.split.live.style.transform = `translate(${tx}px, ${ty}px)`;
+      this.setT(`translate(${tx}px, ${ty}px)`);
       return;
     }
     if (this.split && (store.prefs.perfMode === 'optimized' || (!pure && perfOn('transformPreview')))) {
@@ -106,16 +106,17 @@ export class TransformPreview {
       const D = mul(W, inv(this.shown)), z = store.view.zoom, v = store.view;
       const V: Mat = [z, 0, 0, z, v.x, v.y];
       const S = mul(mul(V, D), inv(V));
-      this.split.live.style.transform = `matrix(${S.map(n => +n.toFixed(6)).join(',')})`;
+      this.setT(`matrix(${S.map(n => +n.toFixed(6)).join(',')})`);
       if (!pure) settleAfter('drag-preview', () => this.settle(), 140); else cancelSettle('drag-preview');
       return;
     }
     this.settle();
   }
+  private setT(t: string) { for (const l of this.split!.lives) l.style.transform = t; }
   /** Draws the previewed transform for real (sharp), instead of as a GPU-transformed picture. */
   private settle() {
     const W = this.W;
-    if (this.split) { this.split.live.style.transform = ''; this.shown = W; }
+    if (this.split) { this.setT(''); this.shown = W; }
     for (const mk of this.masks) {
       const [x, y, w, h] = mk.orig.map(Number);
       if (!isFinite(x) || w > 100000) continue;
