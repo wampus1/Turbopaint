@@ -7,7 +7,7 @@ import { widthOutlineD } from './width';
 import { parseColor } from './color';
 import { HEAVY, patternBitmap } from './patternraster';
 
-export interface RenderOpts { /** ids that may have changed in a hinted live update; other cached objects are reused without checking */ check?: Set<string> | null; /** canvas only: reuse each object's markup while its data and this context key are unchanged */ cache?: string; /** previews (thumbnails, navigator): skip filter effects, which are invisible at that size and costly */ lite?: boolean; exportMode?: boolean; outline?: boolean; only?: Set<string> | null; hidden?: Set<string>; noSync?: boolean; /** thumbnails: drop path points closer than this (world units) */ decimate?: number; /** tiles: the rectangle (in an item's own coordinates) its geometry can be clipped to, or null */ clipTo?: (it: Item) => { x: number; y: number; w: number; h: number; tol?: number } | null; /** tiles: draw only the objects (with their shading runs) this returns true for */ cull?: (it: Item) => boolean }
+export interface RenderOpts { /** ids that may have changed in a hinted live update; other cached objects are reused without checking */ check?: Set<string> | null; /** canvas only: reuse each object's markup while its data and this context key are unchanged */ cache?: string; /** previews (thumbnails, navigator): skip filter effects, which are invisible at that size and costly */ lite?: boolean; exportMode?: boolean; outline?: boolean; only?: Set<string> | null; hidden?: Set<string>; noSync?: boolean; /** thumbnails: drop path points closer than this (world units) */ decimate?: number; /** tiles: the rectangle (in an item's own coordinates) its geometry can be clipped to, or null */ clipTo?: (it: Item) => { x: number; y: number; w: number; h: number; tol?: number } | null; /** tiles: draw only the objects (with their shading runs) this returns true for */ cull?: (it: Item) => boolean; /** thumbnails/navigator: draw heavy patterns from their bitmaps even in export markup */ preview?: boolean }
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
@@ -383,7 +383,10 @@ function layerBlock(open: string, kids: string[]): RBlock {
 /** Builds (and caches) each object's canvas markup for a page, one object per step (for idle-time warm-up). */
 export function* warmPage(doc: Doc, page: Page, cacheKey: string, outline: boolean, decimate?: number): Generator<void> {
   const c = new Ctx(doc, decimate ? { cache: cacheKey + '|D' + decimate, outline, noSync: true, decimate } : { cache: cacheKey, outline, noSync: true });
-  for (const l of page.layers) for (const it of l.items) { c.item(it); yield; }
+  // shapes inside groups first, one per step (a whole group of brush strokes is too much for one idle slice);
+  // the group itself is then put together from their cached markup
+  function* each(it: Item): Generator<void> { if (it.type === 'group') for (const ch of it.children) yield* each(ch); c.item(it); yield; }
+  for (const l of page.layers) for (const it of l.items) yield* each(it);
 }
 export function renderPageBlocks(doc: Doc, page: Page, o: RenderOpts = {}): { defs: string[]; blocks: RBlock[] } {
   const c = new Ctx(doc, o);
@@ -443,7 +446,7 @@ export function renderPage(doc: Doc, page: Page, o: RenderOpts = {}): { defs: st
   const c = new Ctx(doc, o);
   const body = o.only ? c.list(collectOnly(page, o.only)) : c.page(page);
   // thumbnails and the navigator (lite) can use pattern bitmaps; real exports keep vectors
-  return { defs: uniq(c.defs, !!o.exportMode && !o.lite).join(''), body };
+  return { defs: uniq(c.defs, !!o.exportMode && !o.lite && !o.preview).join(''), body };
 }
 export function renderItems(doc: Doc, items: Item[], o: RenderOpts = {}) {
   o = styled(doc, o);
@@ -497,8 +500,8 @@ function collectOnly(page: Page, ids: Set<string>): Item[] {
 }
 
 /** A complete standalone SVG document string. */
-export function pageToSVG(doc: Doc, page: Page, opts: { bg?: boolean; only?: Set<string> | null; box?: { x: number; y: number; w: number; h: number }; lite?: boolean; decimate?: number; /** output size multiplier for width/height (viewBox unchanged) */ outScale?: number } = {}): string {
-  const { defs, body } = renderPage(doc, page, { exportMode: true, only: opts.only, lite: opts.lite, decimate: opts.decimate });
+export function pageToSVG(doc: Doc, page: Page, opts: { bg?: boolean; only?: Set<string> | null; box?: { x: number; y: number; w: number; h: number }; lite?: boolean; decimate?: number; /** a small preview: heavy patterns come from their bitmaps */ preview?: boolean; /** output size multiplier for width/height (viewBox unchanged) */ outScale?: number } = {}): string {
+  const { defs, body } = renderPage(doc, page, { exportMode: true, only: opts.only, lite: opts.lite, decimate: opts.decimate, preview: opts.preview });
   // embed uploaded fonts used on this page so exports render them
   const used = new Set<string>();
   const visitT = (items: Item[]) => items.forEach(i => { if (i.type === 'text') used.add(i.font); else if (i.type === 'group') visitT(i.children); });

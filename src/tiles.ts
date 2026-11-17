@@ -52,7 +52,7 @@ interface Block { cv: HTMLCanvasElement; ctx: CanvasRenderingContext2D; n: numbe
 interface Tile {
   i: number; j: number; blk: Block; ox: number; oy: number; px: number;
   stage: 0 | 1 | 2; // 0: background only, 1: plain, 2: full detail
-  loading: 0 | 1 | 2; img: HTMLImageElement | null; imgStage: 1 | 2; ver: number;
+  loading: 0 | 1 | 2; img: HTMLImageElement | null; imgStage: 1 | 2; ver: number; loadAt?: number;
   shown: boolean; dirty: boolean; live: Set<Element>; d: number; vis: boolean; covered: boolean;
   /** in or next to the view (the rest are kept as a cache for panning back) */ near: boolean; seen: number;
 }
@@ -531,6 +531,8 @@ function step() {
   if (cool > 0) { cool--; requestAnimationFrame(step); return; }
   startedThisFrame = 0;
   decodedSince = 0;
+  // a tile image that never finished decoding (it happens) mustn't keep the loop, and an inflight slot, forever
+  for (const t of L.tiles.values()) if (t.loading === 1 && t.loadAt && now - t.loadAt > 5000) { t.loading = 0; t.loadAt = undefined; inflight = Math.max(0, inflight - 1); }
   const zooming = Math.abs(store.view.zoom - L.z) > 1e-9;
   if (zooming && currentAction() !== 'zoom') { update(); requestAnimationFrame(step); return; }
   // a gesture in progress gets a smaller share of the frame, but tiles keep filling in
@@ -658,7 +660,7 @@ function clipFilters(svg: string, box: Rect): string {
   });
 }
 function load(L: Level, t: Tile, stage: 1 | 2) {
-  t.loading = 1; t.imgStage = stage; inflight++;
+  t.loading = 1; t.imgStage = stage; inflight++; t.loadAt = performance.now();
   itemBoxes();
   const box = tileBox(L, t.i, t.j);
   // the quick pass is drawn at a fraction of the resolution (much cheaper) and scaled up; full detail replaces it
@@ -668,13 +670,16 @@ function load(L: Level, t: Tile, stage: 1 | 2) {
   const img = new Image();
   const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
   img.src = url;
+  const myLoad = t.loadAt;
   img.decode().then(() => {
-    inflight--; URL.revokeObjectURL(url);
+    URL.revokeObjectURL(url);
+    if (t.loadAt !== myLoad) return; // given up on (and retried) by the watchdog meanwhile
+    inflight--; t.loadAt = undefined;
     if (!active || cur() !== L || !L.tiles.has(t.i + ',' + t.j)) return;
     if (v0 !== ver && !t.dirty) { t.loading = 0; kick(); return; } // content changed meanwhile: start again
     t.img = img; t.loading = 2; t.ver = v0; decodedSince++;
     kick();
-  }, () => { inflight--; URL.revokeObjectURL(url); t.loading = 0; t.stage = 2; t.ver = ver; if (!t.shown) drawBackground(L, t); });
+  }, () => { URL.revokeObjectURL(url); if (t.loadAt !== myLoad) return; inflight--; t.loadAt = undefined; t.loading = 0; t.stage = 2; t.ver = ver; if (!t.shown) drawBackground(L, t); });
 }
 
 // ---------- edits while tiles are showing ----------
@@ -746,7 +751,15 @@ export function tileProgress(): { done: number; total: number; quick?: number } 
   const vis = [...L.tiles.values()].filter(t => t.vis);
   return { done: vis.filter(t => t.stage === 2 && t.shown).length, total: vis.length, quick: vis.filter(t => (t.stage >= 1 && t.shown) || (L.previewRect && hits(tileBox(L, t.i, t.j), L.previewRect))).length } as { done: number; total: number; quick?: number };
 }
-function progressChanged() { const now = performance.now(); if (now - lastProgress > 250) { lastProgress = now; store.emit('tiles'); } }
+let lastProgressKey = '';
+function progressChanged() {
+  // only when the numbers actually change (every listener, like the status bar, does work on each one)
+  const now = performance.now(); if (now - lastProgress < 250) return;
+  const pr = tileProgress(); const k = pr ? `${pr.done}/${pr.total}/${pr.quick}` : '';
+  if (k === lastProgressKey) return;
+  lastProgress = now; lastProgressKey = k; store.emit('tiles');
+}
 (window as any).tpTiles = () => { const L = cur(); return { active, backdrop, levels: levels.length, cachedLevels: cached.length, cachedTiles: cached.reduce((a, c) => a + c.tiles.size, 0), T: tileT, tiles: L ? L.tiles.size : 0, blocks: L ? L.blocks.size : 0, progress: tileProgress(), ewma, gain: +gain.toFixed(2), live: live.size }; };
 (window as any).tpTileSVG = (lite: boolean, k = 0, px = 64) => { const L = cur(); if (!L) return ''; itemBoxes(); const t = [...L.tiles.values()].sort((a, b) => a.d - b.d)[k]; const box = tileBox(L, t.i, t.j); return clipFilters(tileSVG(store.doc, store.page, box, px, px, { lite, cull: (it: Item) => { const b = ibox.get(it.id); return !b || hits(b, box); }, cacheKey: ctxKey, outline: store.prefs.outlineView, hidden: host!.hidden(), clipTo: (it: Item) => clipRectFor(it, box) }), box); };
 (window as any).tpTilesStuck = () => { const L = cur(); if (!L) return null; const v = [...L.tiles.values()].filter(t => t.vis && !(t.stage === 2 && t.shown)); return { n: v.length, running, inflight, gain, cool, credit, ver, sample: v.slice(0, 6).map(t => ({ i: t.i, j: t.j, stage: t.stage, loading: t.loading, ver: t.ver, shown: t.shown, dirty: t.dirty, covered: t.covered, near: t.near, img: !!t.img })) }; };
+(window as any).tpTilesPending = () => { const L = cur(); if (!L) return null; const pend = [...L.tiles.values()].filter(t => t.near && (t.stage < 2 || t.ver !== ver || t.loading)); return { running, ver, n: pend.length, levels: levels.length, backdrop, sample: pend.slice(0, 5).map(t => ({ i: t.i, j: t.j, stage: t.stage, ver: t.ver, loading: t.loading, vis: t.vis, dirty: t.dirty, covered: t.covered, shown: t.shown })) }; };

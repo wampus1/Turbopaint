@@ -355,7 +355,7 @@ let dragSrc: { kind: 'item' | 'layer'; id: string } | null = null;
 /** Thumbnail markup cached per object, keyed by its content, so the layer list doesn't re-render every icon on each change. */
 const thumbCache = new Map<string, { key: string; html: string }>();
 function thumb(it: Item): HTMLElement {
-  const box = h('span', { class: 'lthumb' });
+  const box = h('span', { class: 'lthumb', 'data-th': it.id });
   const key = fastJSON(it);
   const hit = thumbCache.get(it.id);
   if (hit && hit.key === key) { box.innerHTML = hit.html; return box; }
@@ -382,6 +382,30 @@ function idleThumbs() {
   };
   if (ric) ric(step, { timeout: 500 }); else setTimeout(() => step(), 16);
 }
+/*
+ * Layer thumbnails start as inline SVG, then become a small bitmap: an inline SVG is drawn again whenever its
+ * row repaints (hovering, selecting), which for a group of long brush strokes is a lot of work each time.
+ */
+const thumbUrls = new Map<string, string>();
+function toBitmapThumb(id: string, key: string, svgHtml: string) {
+  const run = async () => {
+    try {
+      const svg = svgHtml.replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" ');
+      const img = new Image(); const u = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' })); img.src = u;
+      await img.decode(); URL.revokeObjectURL(u);
+      const e = thumbCache.get(id); if (!e || e.key !== key) return;
+      const c = document.createElement('canvas'); c.width = c.height = 64;
+      c.getContext('2d')!.drawImage(img, 0, 0, 64, 64);
+      const blob: Blob | null = await new Promise(res => c.toBlob(res, 'image/png'));
+      const e2 = thumbCache.get(id); if (!blob || !e2 || e2.key !== key) return;
+      const old = thumbUrls.get(id); if (old) URL.revokeObjectURL(old);
+      const url = URL.createObjectURL(blob); thumbUrls.set(id, url);
+      e2.html = `<img src="${url}" alt="" style="width:100%;height:100%;object-fit:contain;display:block">`;
+      document.querySelectorAll<HTMLElement>(`.lthumb[data-th="${CSS.escape(id)}"]`).forEach(b => { b.innerHTML = e2.html; });
+    } catch { /* stays inline SVG */ }
+  };
+  const ric = (window as any).requestIdleCallback; if (ric) ric(run, { timeout: 3000 }); else setTimeout(run, 50);
+}
 function makeThumb(it: Item): string {
   const key = fastJSON(it);
   const box = document.createElement('span');
@@ -392,6 +416,7 @@ function makeThumb(it: Item): string {
   box.innerHTML = `<svg viewBox="${b.x - pad} ${b.y - pad} ${b.w + pad * 2} ${b.h + pad * 2}" preserveAspectRatio="xMidYMid meet"><defs>${defs.replace(/id="/g, 'id="t' + it.id).replace(/url\(#/g, 'url(#t' + it.id)}</defs>${body.replace(/ id="el-[^"]+"/g, '').replace(/url\(#/g, 'url(#t' + it.id)}</svg>`;
   if (thumbCache.size > 4000) thumbCache.clear();
   thumbCache.set(it.id, { key, html: box.innerHTML });
+  toBitmapThumb(it.id, key, box.innerHTML);
   return box.innerHTML;
 }
 function buildLayers() {

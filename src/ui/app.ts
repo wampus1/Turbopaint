@@ -10,6 +10,7 @@ import { toast } from '../ops';
 import { paintButton, propsEl, layersEl, historyEl, renderProps, renderLayers, renderHistory } from './panels';
 import { modal } from './dialogs';
 import { pageToSVG } from '../render';
+import { patternRasterVersion } from '../patternraster';
 import { whenIdle } from '../idle';
 import { perfOn, activePerf, PERF_FEATURES, perceived, ACTION_LABEL } from '../perfmodel';
 import { gpu } from '../gpu';
@@ -246,7 +247,7 @@ export function buildApp(root: HTMLElement) {
   let navGen = 0;
   const updateNavImage = () => {
     if (!store.prefs.navigator) return;
-    const svg = pageToSVG(store.doc, store.page, { bg: true, lite: perfOn('litePreviews'), decimate: Math.max(store.page.w, store.page.h) / 400 });
+    const svg = pageToSVG(store.doc, store.page, { bg: true, lite: perfOn('litePreviews'), preview: true, decimate: Math.max(store.page.w, store.page.h) / 400 });
     if (navUrl) URL.revokeObjectURL(navUrl);
     navUrl = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
     const img = new Image(), gen = ++navGen, p = store.page, k = navScale(), dpr = window.devicePixelRatio || 1;
@@ -381,17 +382,18 @@ export function buildApp(root: HTMLElement) {
   };
   const addTile = (p: typeof store.page, i: number, num: number) => {
     {
-      const key = p.w + 'x' + p.h + (p.bg || '') + hashish(p);
+      const key = p.w + 'x' + p.h + (p.bg || '') + hashish(p) + '|' + patternRasterVersion();
       let cached = thumbCache.get(p.id);
       if (!cached || cached.key !== key) {
-        const svg = pageToSVG(store.doc, p, { bg: true, lite: perfOn('litePreviews'), decimate: Math.max(p.w, p.h) / 200 });
+        const svg = pageToSVG(store.doc, p, { bg: true, lite: perfOn('litePreviews'), preview: true, decimate: Math.max(p.w, p.h) / 200 });
         if (cached) URL.revokeObjectURL(cached.url);
         cached = { key, url: URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' })) };
         thumbCache.set(p.id, cached);
+        bitmapThumb(p.id, cached, thumbCache);
       }
       const tile = h('div', { class: 'page-tile' + (i === store.pageIdx ? ' sel' : ''), draggable: 'true', onclick: () => { if (i !== store.pageIdx) store.setPage(i); } },
         num ? h('span', { class: 'page-num' }, String(num)) : null,
-        h('div', { class: 'page-img' }, h('img', { src: cached.url, alt: '' })),
+        h('div', { class: 'page-img' }, h('img', { src: cached.url, alt: '', 'data-thumb': p.id })),
         h('div', { class: 'page-name' }, p.name),
         h('div', { class: 'page-size' }, `${p.w}×${p.h}`),
         p.symbol ? h('span', { class: 'page-pat', 'data-tip': 'Symbol: instances update live', html: I.symbol }) : null,
@@ -689,6 +691,30 @@ function hashish(p: any) {
   // unchanged drawing since last time (e.g. just switching costumes): same answer
   const m = hashMemo.get(p); if (m && m.epoch === store.dataEpoch) return m.h;
   const h = hashish0(p); hashMemo.set(p, { epoch: store.dataEpoch, h }); return h;
+}
+/*
+ * Costume thumbnails start as an SVG image of the costume, then are turned into a plain bitmap at the size
+ * they're shown. An SVG image may be drawn again whenever its tile repaints (hovering, selecting); for a
+ * heavy costume that's hundreds of thousands of points each time, a bitmap is a quick copy.
+ */
+function bitmapThumb(pageId: string, entry: { key: string; url: string }, thumbCache: Map<string, { key: string; url: string }>) {
+  const run = async () => {
+    try {
+      const img = new Image(); img.src = entry.url; await img.decode();
+      if (thumbCache.get(pageId) !== entry) return;
+      const d = window.devicePixelRatio || 1, H = Math.round(52 * d * 1.5); // a little sharper than shown
+      const w = Math.max(1, Math.round(H * (img.naturalWidth || 4) / (img.naturalHeight || 3))), hh = H;
+      const c = document.createElement('canvas'); c.width = w; c.height = hh;
+      c.getContext('2d')!.drawImage(img, 0, 0, w, hh);
+      const blob: Blob | null = await new Promise(res => c.toBlob(res, 'image/png'));
+      if (!blob || thumbCache.get(pageId) !== entry) return;
+      const old = entry.url;
+      entry.url = URL.createObjectURL(blob);
+      document.querySelectorAll<HTMLImageElement>(`img[data-thumb="${CSS.escape(pageId)}"]`).forEach(el => { el.src = entry.url; });
+      URL.revokeObjectURL(old);
+    } catch { /* stays an SVG image */ }
+  };
+  const ric = (window as any).requestIdleCallback; if (ric) ric(run, { timeout: 2000 }); else setTimeout(run, 50);
 }
 function hashish0(p: any) { const s = fastJSON(p.layers); let h2 = 0; for (let i = 0; i < s.length; i += 7) h2 = (h2 * 31 + s.charCodeAt(i)) | 0; return h2; }
 void applyPaintsToSelection; void isPressed; void renderDoc; void popover;

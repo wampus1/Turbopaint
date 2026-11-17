@@ -38,7 +38,10 @@ export function patternBitmap(id: string, key: string, vb: number[], body: strin
   if (!fit) request(id, key, vb, body, want);
   return fit || list.sort((a, b) => b.px - a.px)[0] || null;
 }
+const stats = { requests: 0, made: 0 };
+(window as any).tpPatternStats = () => stats;
 function request(id: string, key: string, vb: number[], body: string, px: number) {
+  stats.requests++;
   const tag = id + '|' + px + '|' + key.length;
   if (pending.has(tag)) return;
   pending.add(tag);
@@ -58,7 +61,7 @@ function request(id: string, key: string, vb: number[], body: string, px: number
       if (!blob) return;
       const data: string = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result as string); fr.readAsDataURL(blob); });
       const list = (cache.get(id) || []).filter(e => e.key === key && e.px !== px);
-      list.push({ px, url: data, key });
+      list.push({ px, url: data, key }); stats.made++;
       // keep the three sizes used most recently
       while (list.length > 3) list.shift();
       cache.set(id, list);

@@ -56,9 +56,9 @@ let t = 0;
 store.on(w => {
   if (w !== 'history') return;
   clearTimeout(t);
-  t = window.setTimeout(() => { const run = () => { if (!isPressed()) autosave(); }; const ric = (window as any).requestIdleCallback; ric ? ric(run, { timeout: 3000 }) : run(); }, 2000);
+  t = window.setTimeout(() => { if (!isPressed()) autosave(); }, 2000);
 });
-window.addEventListener('beforeunload', () => { autosave(); });
+window.addEventListener('beforeunload', () => { autosave(true); });
 void renderDoc;
 import { initPerfWatch } from './perfwatch';
 initPerfWatch();

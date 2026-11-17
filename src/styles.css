@@ -95,9 +95,9 @@ kbd { font-family: inherit; font-size: 0.625rem; font-weight: bold; padding: 1px
 .workspace { flex: 1; display: flex; min-height: 0; gap: 0; padding: 0.5rem; gap: 0.5rem; }
 
 /* pages (costume list) */
-.pages { width: 5.75rem; flex: none; display: flex; flex-direction: column; background: var(--ui-secondary); border: 1px solid var(--ui-border); border-radius: 0.5rem; overflow: hidden; }
+.pages { width: 5.75rem; flex: none; display: flex; flex-direction: column; background: var(--ui-secondary); border: 1px solid var(--ui-border); border-radius: 0.5rem; overflow: hidden; contain: layout paint style; }
 .pages-list { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 0.6rem 0.55rem; display: flex; flex-direction: column; gap: 0.5rem; }
-.page-tile { flex: none; position: relative; background: var(--ui-white); border: 1px solid var(--ui-border); border-radius: 0.5rem; padding: 0.35rem 0.25rem 0.3rem; cursor: pointer; text-align: center; transition: transform 0.1s; }
+.page-tile { flex: none; position: relative; background: var(--ui-white); border: 1px solid var(--ui-border); border-radius: 0.5rem; padding: 0.35rem 0.25rem 0.3rem; cursor: pointer; text-align: center; transition: transform 0.1s; contain: layout style; }
 .page-tile:hover { border-color: var(--accent); }
 .page-tile.sel { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent), 0 0 0 5px var(--accent-lt); }
 .page-num { position: absolute; top: 3px; left: 5px; font-size: 0.625rem; font-weight: bold; color: var(--text-dim); }

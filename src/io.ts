@@ -289,25 +289,78 @@ function idb(): Promise<IDBDatabase> {
   });
 }
 let lastAssetKey = '';
-export async function autosave() {
+/*
+ * Autosave, incrementally. Serialising a big drawing in one go (tens of MB of JSON) and handing it to the
+ * database froze the app for a quarter of a second a couple of seconds after every edit. Instead each
+ * top-level object is stored as its own record, serialised in idle slices, and only the ones whose JSON
+ * changed are written; a small manifest (the document with each layer's objects replaced by their record
+ * keys) ties them together.
+ */
+const written = new Map<string, string>(); // record key -> JSON last written
+let saveRun = 0;
+const recKey = (pageId: string, itemId: string) => 'i:' + pageId + ':' + itemId;
+function idle(): Promise<{ timeRemaining: () => number }> {
+  return new Promise(r => { const ric = (window as any).requestIdleCallback; if (ric) ric(r, { timeout: 2000 }); else setTimeout(() => r({ timeRemaining: () => 8 }), 16); });
+}
+export async function autosave(now = false) {
+  const run = ++saveRun;
   try {
+    const doc = store.doc, epoch = store.dataEpoch;
+    const changed: [string, string][] = [];
+    const keys = new Set<string>();
+    const order = new Map<object, string>();
+    let dl = now ? null : await idle();
+    for (const p of doc.pages) for (const l of p.layers) for (const it of l.items) {
+      if (dl && dl.timeRemaining() < 3) {
+        dl = await idle();
+        // edited meanwhile, or a newer save started: that one will save it
+        if (run !== saveRun) return;
+        if (store.doc !== doc || store.dataEpoch !== epoch) { scheduleRetry(); return; }
+      }
+      let k = recKey(p.id, it.id); if (keys.has(k)) { let n = 2; while (keys.has(k + '#' + n)) n++; k += '#' + n; } // (ids should be unique, but never lose an object)
+      keys.add(k); order.set(it, k);
+      const j = fastJSON(it);
+      if (written.get(k) !== j) changed.push([k, j]);
+    }
+    const manifest = fastJSON({ ...doc, assets: {}, pages: doc.pages.map(p => ({ ...p, layers: p.layers.map(l => ({ ...l, items: l.items.map(it => order.get(it)!) })) })) });
     const db = await idb();
-    const tx = db.transaction(STORE, 'readwrite');
+    if (run !== saveRun) return;
+    const tx = db.transaction(STORE, 'readwrite'), os = tx.objectStore(STORE);
     // images and fonts are large and rarely change: store them separately, only when they change
-    const assets = store.doc.assets;
+    const assets = doc.assets;
     const aKey = Object.keys(assets).sort().join(',');
-    if (aKey !== lastAssetKey) { tx.objectStore(STORE).put(JSON.stringify(assets), 'assets'); lastAssetKey = aKey; }
-    tx.objectStore(STORE).put(fastJSON({ ...store.doc, assets: {} }), 'doc');
-    tx.objectStore(STORE).put(Date.now(), 'time');
+    if (aKey !== lastAssetKey) { os.put(JSON.stringify(assets), 'assets'); lastAssetKey = aKey; }
+    for (const [k, j] of changed) { os.put(j, k); written.set(k, j); }
+    for (const k of [...written.keys()]) if (!keys.has(k)) { os.delete(k); written.delete(k); }
+    os.put(manifest, 'doc2');
+    os.delete('doc'); // the old single-record format
+    os.put(Date.now(), 'time');
   } catch { /* storage unavailable */ }
 }
+let retryT = 0;
+function scheduleRetry() { clearTimeout(retryT); retryT = window.setTimeout(() => autosave(), 1500); }
 export async function loadAutosave(): Promise<{ doc: Doc; time: number } | null> {
   try {
     const db = await idb();
     const get = (k: string) => new Promise<any>(res => { const r = db.transaction(STORE).objectStore(STORE).get(k); r.onsuccess = () => res(r.result); r.onerror = () => res(null); });
-    const d = await get('doc'), t = await get('time'), a = await get('assets');
-    if (!d) return null;
-    const doc = JSON.parse(d) as Doc;
+    const t = await get('time'), a = await get('assets');
+    let doc: Doc | null = null;
+    const m = await get('doc2');
+    if (m) {
+      const md = JSON.parse(m) as Doc;
+      const all = await new Promise<Map<string, string>>(res => {
+        const out = new Map<string, string>();
+        const r = db.transaction(STORE).objectStore(STORE).openCursor(IDBKeyRange.bound('i:', 'i:\uffff'));
+        r.onsuccess = () => { const c = r.result; if (!c) return res(out); out.set(c.key as string, c.value); c.continue(); };
+        r.onerror = () => res(out);
+      });
+      for (const p of md.pages) for (const l of p.layers) l.items = (l.items as unknown as string[]).map(k => { const j = all.get(k); if (j !== undefined) written.set(k, j); return j ? JSON.parse(j) : null; }).filter(Boolean);
+      doc = md;
+    } else {
+      const d = await get('doc');
+      if (d) doc = JSON.parse(d) as Doc;
+    }
+    if (!doc) return null;
     if (a) { doc.assets = { ...JSON.parse(a), ...doc.assets }; lastAssetKey = Object.keys(doc.assets).sort().join(','); }
     return { doc, time: t || 0 };
   } catch { return null; }
