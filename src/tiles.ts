@@ -17,6 +17,7 @@ import { fastJSON } from './fastjson';
 import { unitsOf, measure, revealAll } from './reveal';
 import type { Item, PathItem } from './model';
 import { subToD, subBounds, itemSub } from './geom';
+import { fxReadReach } from './effects';
 import type { Rect } from './geom';
 
 /*
@@ -637,7 +638,9 @@ function decimateFor(z: number): number | undefined {
  */
 function clipRectFor(it: Item, box: Rect): (Rect & { tol: number }) | null {
   const f = store.find(it.id); if (!f) return null;
-  const fxReach = (x: Item) => x.fx.some(e => e.on) ? (x.fx.some(e => e.on && (e.type === 'distort' || e.type === 'longShadow' || e.type === 'motionBlur')) ? 160 : 64) : 0;
+  // geometry is cut a bit beyond everything its effects read (a blur must still see the real shape just past
+  // the tile's edge)
+  const fxReach = (x: Item) => { const act = x.fx.filter(e => e.on); return act.length ? Math.max(8, fxReadReach(act) * 1.25) : 0; };
   let m = 4 + ('sw' in it ? ((it as any).sw || 0) * 2 : 0) + fxReach(it);
   for (const g of f.path) m += fxReach(g);
   const W = store.worldMatrix(it.id);
@@ -659,7 +662,9 @@ function clipRectFor(it: Item, box: Rect): (Rect & { tol: number }) | null {
 function clipFilters(svg: string, box: Rect): string {
   return svg.replace(/<filter id="fx-([^"]+)" filterUnits="userSpaceOnUse" x="([^"]*)" y="([^"]*)" width="([^"]*)" height="([^"]*)"([^>]*)>([\s\S]*?)<\/filter>/g, (m, id, fx, fy, fw, fh, rest, body) => {
     if (/<feImage|<feTile|stitchTiles="stitch"/.test(body)) return m;
-    const mm = /data-m="([^"]*)"/.exec(rest); const reach = mm ? +mm[1] || 0 : 0;
+    // how far the effects read around a pixel (inner shadows and bevels blur inward), else how far they reach
+    const mi = /data-in="([^"]*)"/.exec(rest), mm = /data-m="([^"]*)"/.exec(rest);
+    const reach = Math.max(mi ? +mi[1] || 0 : 0, mm ? +mm[1] || 0 : 0);
     const W = store.get(id) ? store.worldMatrix(id) : [1, 0, 0, 1, 0, 0];
     const det = W[0] * W[3] - W[1] * W[2]; if (Math.abs(det) < 1e-12) return m;
     const I = [W[3] / det, -W[1] / det, -W[2] / det, W[0] / det, (W[2] * W[5] - W[3] * W[4]) / det, (W[1] * W[4] - W[0] * W[5]) / det];

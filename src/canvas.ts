@@ -550,7 +550,8 @@ export function clipFilterRegions() {
   const ox = tight ? 0 : mx, oy = tight ? 0 : my;
   const vx0 = (-ox - v.x) / v.zoom, vy0 = (-oy - v.y) / v.zoom, vx1 = (st.width + ox - v.x) / v.zoom, vy1 = (st.height + oy - v.y) / v.zoom;
   for (const f of artDefs.querySelectorAll<SVGFilterElement>('filter[data-r]')) {
-    const full = f.dataset.r!.split(' ').map(Number), m = +f.dataset.m! || 0;
+    // (inner effects read inward: their region needs their reading distance, not just how far they reach)
+    const full = f.dataset.r!.split(' ').map(Number), m = Math.max(+f.dataset.m! || 0, +(f.dataset.in || 0) || 0);
     const id = f.id.slice(3); // fx-<id>
     let x = full[0], y = full[1], w = full[2], h = full[3];
     // only filters whose result doesn't depend on the region size (tiled images and "stitched" noise do)

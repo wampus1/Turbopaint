@@ -75,6 +75,26 @@ function fxMargin(act: Effect[]): number {
   return m + 2;
 }
 /**
+ * How far an effect chain READS around each pixel: inner effects stay inside the shape (no margin above),
+ * but an inner shadow or bevel blurs the shape, so a pixel's result depends on everything within that blur
+ * (and offset). Clipping the effect's region any tighter than this changes the result near the clip edge
+ * (e.g. an inner shadow appearing along tile borders).
+ */
+export function fxReadReach(act: Effect[]): number {
+  let m = 0;
+  for (const e of act) {
+    const p = e.p;
+    switch (e.type) {
+      case 'innerShadow': m += 3.5 * n(p.blur) + Math.max(Math.abs(n(p.x)), Math.abs(n(p.y))); break;
+      case 'innerGlow': m += 3.5 * n(p.blur); break;
+      case 'bevel': m += 3.5 * n(p.blur) + n(p.depth); break;
+      case 'edgeWear': m += n(p.edge) * 2; break;
+      default: break;
+    }
+  }
+  return Math.max(m + 2, fxMargin(act));
+}
+/**
  * Returns filter markup for a chain of effects, or '' when nothing is active. With the object's local
  * bounds, the filter region is sized to what the effects can actually reach instead of a fixed 3× box,
  * so the browser rasterises far fewer pixels.
@@ -228,7 +248,8 @@ export function buildFilter(id: string, fx: Effect[], origin = { x: 0, y: 0 }, b
     const r = (v: number) => +v.toFixed(2);
     // data-r: the full region, data-m: how far the effects reach (the canvas clips the region to the view)
     const R = [r(box.x - m), r(box.y - m), r(box.w + 2 * m), r(box.h + 2 * m)];
-    return `<filter id="${id}" filterUnits="userSpaceOnUse" x="${R[0]}" y="${R[1]}" width="${R[2]}" height="${R[3]}" data-r="${R.join(' ')}" data-m="${r(m)}" color-interpolation-filters="sRGB">${s}</filter>`;
+    // data-in: how far the effects read around a pixel (clipping the region needs at least this much)
+    return `<filter id="${id}" filterUnits="userSpaceOnUse" x="${R[0]}" y="${R[1]}" width="${R[2]}" height="${R[3]}" data-r="${R.join(' ')}" data-m="${r(m)}" data-in="${r(fxReadReach(act))}" color-interpolation-filters="sRGB">${s}</filter>`;
   }
   return `<filter id="${id}" x="-100%" y="-100%" width="300%" height="300%" color-interpolation-filters="sRGB">${s}</filter>`;
 }
