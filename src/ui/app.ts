@@ -11,6 +11,7 @@ import { paintButton, propsEl, layersEl, historyEl, renderProps, renderLayers, r
 import { modal } from './dialogs';
 import { pageToSVG } from '../render';
 import { patternRasterVersion } from '../patternraster';
+import { tilesSnapshot, tilesActive } from '../tiles';
 import { whenIdle } from '../idle';
 import { perfOn, activePerf, PERF_FEATURES, perceived, ACTION_LABEL } from '../perfmodel';
 import { gpu } from '../gpu';
@@ -404,10 +405,10 @@ export function buildApp(root: HTMLElement) {
       pagesList.append(tile);
     }
   };
-  const thumbJobs = new Map<string, { p: typeof store.page; key: string }>();
+  const thumbJobs = new Map<string, { p: typeof store.page; key: string; tries?: number }>();
   let thumbRunning = false;
-  const queueThumb = (p: typeof store.page, key: string) => {
-    thumbJobs.set(p.id, { p, key });
+  const queueThumb = (p: typeof store.page, key: string, tries = 0) => {
+    thumbJobs.set(p.id, { p, key, tries });
     if (thumbRunning) return;
     thumbRunning = true;
     const next = () => {
@@ -420,6 +421,24 @@ export function buildApp(root: HTMLElement) {
         if (store.doc.pages.includes(job.p)) {
           const old = thumbCache.get(id);
           if (!old || old.key !== job.key) {
+            // the costume being edited, all drawn by the tiles: its thumbnail is just those pixels scaled down
+            const d = window.devicePixelRatio || 1, TH = Math.round(52 * d * 1.5), TW = Math.max(1, Math.round(TH * job.p.w / job.p.h));
+            const snap = job.p === store.page ? tilesSnapshot(id, TW, TH) : null;
+            // tiles still redrawing the edit: wait for them a little (much cheaper than drawing it again)
+            if (!snap && job.p === store.page && tilesActive() && job.p.bg && (job.tries || 0) < 12) {
+              setTimeout(() => { if (!thumbJobs.has(id)) queueThumb(job.p, job.key, (job.tries || 0) + 1); }, 400);
+              next(); return;
+            }
+            if (snap) { (window as any).tpThumbFromTiles = ((window as any).tpThumbFromTiles || 0) + 1;
+              snap.toBlob(b => {
+                if (!b) return;
+                const prevE = thumbCache.get(id); if (prevE) URL.revokeObjectURL(prevE.url);
+                const entry = { key: job.key, url: URL.createObjectURL(b) };
+                thumbCache.set(id, entry);
+                document.querySelectorAll<HTMLImageElement>(`img[data-thumb="${CSS.escape(id)}"]`).forEach(el => { el.src = entry.url; });
+              }, 'image/png');
+              next(); return;
+            }
             const svg = pageToSVG(store.doc, job.p, { bg: true, lite: perfOn('litePreviews'), preview: true, decimate: Math.max(job.p.w, job.p.h) / 200 });
             if (old) URL.revokeObjectURL(old.url);
             const entry = { key: job.key, url: URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' })) };

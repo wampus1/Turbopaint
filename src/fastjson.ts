@@ -63,3 +63,19 @@ export function fastJSON(v: unknown): string {
   if (!subs.length || s === undefined) return s;
   return s.replace(/"\\u0001S(\d+)"/g, (_m, i) => subJSON(subs[+i]));
 }
+
+/*
+ * JSON of a whole object (undo snapshots, restore), reused while the object is unchanged. Whether it changed
+ * is checked with a cheap signature: the object's JSON with every point list replaced by its checksum key
+ * (no point is stringified). The very same string comes back each time, which also makes the snapshot's
+ * comparisons and lookups pointer-fast.
+ */
+const itemCache = new WeakMap<object, { sig: string; json: string }>();
+export function itemJSON(it: object): string {
+  const sig = JSON.stringify(it, (k, v) => (k === 'sub' && Array.isArray(v) ? subJSONKey(v) : v));
+  const c = itemCache.get(it);
+  if (c && c.sig === sig) return c.json;
+  const json = fastJSON(it);
+  itemCache.set(it, { sig, json });
+  return json;
+}

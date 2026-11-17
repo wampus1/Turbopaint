@@ -55,7 +55,7 @@ function collectBlocks(ids: string[], content: Element | null): Set<Element> | s
 }
 export function splitForDrag(ids: string[], opts: { multi?: boolean } = {}): Split | null {
   if (store.prefs.onion) return fail('r1');
-  exitTiles(); // drags work on the live layers
+  exitTiles(true); // drags work on the live layers (the tiles are parked meanwhile and come back after)
   revealAll(); // the split copies what's drawn: draw everything still pending first
   const blocks = collectBlocks(ids, null);
   if (typeof blocks === 'string') return fail(blocks);

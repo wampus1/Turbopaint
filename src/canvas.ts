@@ -6,7 +6,7 @@ import { splitForDrag, Split } from './split';
 import { whenIdle, settleAfter, cancelSettle } from './idle';
 import { perfOn, noteRepaint, noteAction, setStageSize } from './perfmodel';
 import { initReveal, planReveal, revealAll, hiddenBoundsIn, revealId, panStarting, panEnded, measure as unitBox } from './reveal';
-import { initTiles, tilesAppend, tilesPaintOver, tilesOverlay, tilesActive, tilesWanted, enterTiles, exitTiles, tilesDirty, update as tilesUpdate, tilesBackdrop, tilesPageChanged, tilesAfterPageSwitch, previewDecimateFor } from './tiles';
+import { initTiles, tilesParkedHere, tilesParkedDirty, tilesAppend, tilesPaintOver, tilesOverlay, tilesActive, tilesWanted, enterTiles, exitTiles, tilesDirty, update as tilesUpdate, tilesBackdrop, tilesPageChanged, tilesAfterPageSwitch, previewDecimateFor } from './tiles';
 import { nearestAt } from './hit';
 import { patchBlocks, Slot } from './patch';
 import { tools, PEvt } from './tools/tool';
@@ -382,7 +382,8 @@ export function renderDoc() {
   const units = toUnits(blocks);
   // tiles showing: find what changed, and where (before and after), so only those tiles are redrawn
   let tileDirty: { keys: string[]; old: (ReturnType<typeof unitBox>)[]; unknown: boolean; appended: boolean } | null = null;
-  if (tilesActive()) {
+  const parkedHere = !tilesActive() && tilesParkedHere();
+  if (tilesActive() || parkedHere) {
     const prev = new Map(lastUnits.map(u => [u.key, u]));
     const keys: string[] = [];
     for (const u of units) { const q = prev.get(u.key); if (!q || q.html !== u.html || (u.whole ? u.whole.s !== q.whole?.s : !!q.whole)) keys.push(u.key); prev.delete(u.key); }
@@ -406,6 +407,14 @@ export function renderDoc() {
   } else {
     patchChunks(units);
     if (hintIds) isolate(hintIds);
+  }
+  if (parkedHere && tileDirty) {
+    // tiles parked during a drag: keep the ones the change doesn't touch
+    const td = tileDirty; let unknown = td.unknown;
+    const rects = td.old.filter(Boolean) as { x: number; y: number; w: number; h: number }[];
+    for (const k of td.keys) { const el = unitEl(k); if (el === undefined) unknown = true; else if (el) { const b = unitBox(el); if (b) rects.push(b); } }
+    if (td.keys.length) tilesParkedDirty(rects, unknown);
+    tileDirty = null;
   }
   const tp = store.tilePaint;
   let painted = false;

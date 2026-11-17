@@ -86,7 +86,7 @@ let cached: Level[] = [];
  * Each costume keeps its finished tiles (all zoom levels) when you switch to another one, hidden, together with
  * a signature of its content: switching back shows it instantly if nothing changed. A few costumes are kept.
  */
-const parked = new Map<string, { levels: Level[]; sig: string; ctx: string }>();
+const parked = new Map<string, { levels: Level[]; sig: string; ctx: string; /** data version its tiles are known to match (kept up to date through edits while parked) */ epoch: number }>();
 const MAX_PARKED = 3;
 function pageSig(pg: { layers: unknown; w: number; h: number; bg?: string | null } | undefined): string {
   if (!pg) return '';
@@ -95,6 +95,20 @@ function pageSig(pg: { layers: unknown; w: number; h: number; bg?: string | null
   const step = s.length > 200000 ? Math.floor(s.length / 200000) : 1;
   for (let i = 0; i < s.length; i += step) { const c = s.charCodeAt(i); h1 = Math.imul(h1 ^ c, 16777619); h2 = (h2 * 31 + c) | 0; }
   return `${s.length}:${h1 >>> 0}:${h2}:${pg.w}x${pg.h}:${pg.bg || ''}`;
+}
+/** Are this costume's tiles parked (e.g. during a drag, which works on the live layers)? */
+export function tilesParkedHere(): boolean { return !active && parked.has(store.page.id); }
+/**
+ * The drawing changed while its tiles were parked (the edit a drag ends with): the tiles over the change are
+ * dropped and the rest kept, so tiles come back without redrawing everything. `unknown`: forget them all.
+ */
+export function tilesParkedDirty(rects: Rect[], unknown: boolean) {
+  const pk = parked.get(store.page.id); if (!pk) return;
+  if (unknown) { pk.levels.forEach(L => L.el.remove()); parked.delete(store.page.id); return; }
+  for (const L of pk.levels) for (const [k, t] of [...L.tiles]) if (rects.some(r => hits(tileBox(L, t.i, t.j), r))) dropTile(L, k, t);
+  pk.levels = pk.levels.filter(L => { if (L.tiles.size) return true; L.el.remove(); return false; });
+  if (!pk.levels.length) { parked.delete(store.page.id); return; }
+  pk.epoch = store.dataEpoch;
 }
 /** The costume changed while tiles were showing: its tiles are parked (see above) and tiles go off. */
 let seenPage = '';
@@ -203,7 +217,7 @@ export function enterTiles() {
   const pk = parked.get(pageId);
   if (pk) {
     parked.delete(pageId);
-    if (pk.ctx === ctxKey && pk.sig === pageSig(store.page)) {
+    if (pk.ctx === ctxKey && (pk.epoch === store.dataEpoch || pk.sig === pageSig(store.page))) {
       for (const L of pk.levels) for (const t of L.tiles.values()) { t.ver = ver; t.near = false; t.vis = false; }
       cached = pk.levels;
     } else pk.levels.forEach(L => L.el.remove());
@@ -227,7 +241,7 @@ export function exitTiles(park = false) {
     }
     if (keep.length) {
       const pg = store.doc.pages.find(p => p.id === pageId);
-      parked.set(pageId, { levels: keep, sig: pageSig(pg), ctx: ctxKey });
+      parked.set(pageId, { levels: keep, sig: pageSig(pg), ctx: ctxKey, epoch: store.dataEpoch });
       while (parked.size > MAX_PARKED) { const [k, v] = parked.entries().next().value!; v.levels.forEach(L => L.el.remove()); parked.delete(k); }
     }
   }
@@ -505,7 +519,7 @@ export function update() {
 function kick() { if (!running) { running = true; lastStep = 0; requestAnimationFrame(step); } }
 /** What to do next: the most important tile not yet at its target detail. */
 function nextTasks(L: Level): Tile[] {
-  const arr = [...L.tiles.values()].filter(t => t.near && (t.stage < 2 || t.ver !== ver));
+  const arr = [...L.tiles.values()].filter(t => t.near && (t.stage < 2 || t.ver !== ver || t.loading === 2)); // (a decoded image waiting is drawn even if the tile looks done)
   const pri = (t: Tile) => {
     const needPlain = t.stage < 1 || t.ver !== ver;
     if (t.vis && t.dirty) return 0;
@@ -902,6 +916,32 @@ function paintItems(L: Level, items: { it: PathItem; M: number[] }[]): boolean {
   return true;
 }
 
+/**
+ * The page as the tiles currently show it, scaled to w×h (for its thumbnail), or null when the tiles don't
+ * cover the whole page at full detail and up to date. Only for pages with a background colour (the tiles have
+ * the transparency checkerboard baked in, thumbnails show transparency as it is).
+ */
+export function tilesSnapshot(pageId: string, w: number, h: number): HTMLCanvasElement | null {
+  const L = cur();
+  if (!active || backdrop || !L || pageId !== pageId_() || !store.page.bg) return null;
+  const pg = store.page, R = { x: 0, y: 0, w: pg.w, h: pg.h };
+  const need: Tile[] = [];
+  const i0 = Math.floor((R.x * L.z - L.dx) / L.T), i1 = Math.floor(((R.x + R.w) * L.z - L.dx - 1e-6) / L.T);
+  const j0 = Math.floor((R.y * L.z - L.dy) / L.T), j1 = Math.floor(((R.y + R.h) * L.z - L.dy - 1e-6) / L.T);
+  if ((i1 - i0 + 1) * (j1 - j0 + 1) > 400) return null;
+  for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+    const t = L.tiles.get(i + ',' + j);
+    if (!t || !t.shown || t.stage !== 2 || t.dirty || t.ver !== ver || t.loading) return null;
+    need.push(t);
+  }
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const ctx = c.getContext('2d')!; ctx.imageSmoothingQuality = 'high';
+  const kx = w / R.w, ky = h / R.h;
+  for (const t of need) { const b = tileBox(L, t.i, t.j); ctx.drawImage(t.blk.cv, t.ox, t.oy, t.px, t.px, (b.x - R.x) * kx, (b.y - R.y) * ky, b.w * kx, b.h * ky); }
+  return c;
+}
+const pageId_ = () => pageId;
+(window as any).tpSnapWhy = () => { const L = cur(); if (!L) return 'no level'; const pg = store.page; const i0 = Math.floor((0 - L.dx) / L.T), i1 = Math.floor((pg.w * L.z - L.dx - 1e-6) / L.T), j0 = Math.floor((0 - L.dy) / L.T), j1 = Math.floor((pg.h * L.z - L.dy - 1e-6) / L.T); const bad: string[] = []; for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { const t = L.tiles.get(i + ',' + j); if (!t) bad.push(i + ',' + j + ':none'); else if (!t.shown || t.stage !== 2 || t.dirty || t.ver !== ver || t.loading) bad.push(i + ',' + j + `:s${t.stage} v${t.ver}/${ver} sh${t.shown} d${t.dirty} l${t.loading}`); } return { active, backdrop, same: pageId === pg.id, bg: pg.bg, n: (i1 - i0 + 1) * (j1 - j0 + 1), bad: bad.slice(0, 6), nbad: bad.length }; };
 // ---------- progress (shown in the status bar) ----------
 let lastProgress = 0;
 export function tileProgress(): { done: number; total: number; quick?: number } | null {
