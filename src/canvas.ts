@@ -1,6 +1,7 @@
 import { store } from './store';
-import { renderPageBlocks, renderContextKey, RBlock, setDataEpoch, warmPage } from './render';
+import { renderPageBlocks, renderContextKey, RBlock, setDataEpoch, warmPage, forgetRenderKey as epochForget } from './render';
 setDataEpoch(() => store.dataEpoch);
+store.forgetRender = it => { epochForget(it); };
 import { withClipRuns, clipBaseId } from './ops';
 import { splitForDrag, Split } from './split';
 import { whenIdle, settleAfter, cancelSettle } from './idle';

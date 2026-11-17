@@ -857,6 +857,7 @@ export function tilesOverlay(ids: string[], rects: Rect[], quick: { it: PathItem
     const redo = (t: Tile) => { t.ver = -1; kick(); };
     img.decode().then(() => {
       URL.revokeObjectURL(url);
+      const pic = flatten(img, pw, ph);
       const queue = todo.slice();
       const drain = () => {
         const t0 = performance.now();
@@ -869,7 +870,7 @@ export function tilesOverlay(ids: string[], rects: Rect[], quick: { it: PathItem
           ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0);
           ctx.beginPath(); ctx.rect(t.ox, t.oy, t.px, t.px); ctx.clip();
           ctx.globalCompositeOperation = (blend === 'normal' ? 'source-over' : blend) as GlobalCompositeOperation;
-          ctx.drawImage(img, (b.x - R.x) * s, (b.y - R.y) * s, b.w * s, b.h * s, t.ox, t.oy, t.px, t.px);
+          ctx.drawImage(pic, (b.x - R.x) * s, (b.y - R.y) * s, b.w * s, b.h * s, t.ox, t.oy, t.px, t.px);
           ctx.restore();
         }
         if (queue.length) requestAnimationFrame(drain);
@@ -880,6 +881,15 @@ export function tilesOverlay(ids: string[], rects: Rect[], quick: { it: PathItem
   boundsVer = -1;
   kick();
   return true;
+}
+/**
+ * An SVG picture drawn once into a canvas: drawing parts of an SVG image straight onto several tiles makes the
+ * browser render the whole picture again for every part.
+ */
+function flatten(img: HTMLImageElement, w: number, h: number): HTMLCanvasElement {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  c.getContext('2d')!.drawImage(img, 0, 0, w, h);
+  return c;
 }
 function paintItems(L: Level, items: { it: PathItem; M: number[] }[]): boolean {
   ver++;

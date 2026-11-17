@@ -1,4 +1,5 @@
 import paper from 'paper';
+import { subJSONKey } from './fastjson';
 import { Mat, IDENTITY, PNode, SubPath, ShapeMeta, Item, PathItem } from './model';
 
 export interface Pt { x: number; y: number }
@@ -106,9 +107,8 @@ export function subBounds(sub: SubPath[], m?: Mat): Rect | null {
 /** Bounds of a point list, cached per list while its points are unchanged (long brush strokes are costly to measure). */
 const boundsCache = new WeakMap<object, { k: string; r: Rect | null }>();
 export function cachedSubBounds(sub: SubPath[]): Rect | null {
-  let n = 0, a = 0;
-  for (const s of sub) for (const p of s.pts) { a += p.x * 1.31 + p.y * 1.73 + (p.ix || 0) + (p.oy || 0) * 0.7; n++; }
-  const k = n + ':' + a;
+  // (the points' checksum is computed once per drawing version, shared with undo, render keys and thumbnails)
+  const k = subJSONKey(sub);
   const e = boundsCache.get(sub);
   if (e && e.k === k) return e.r;
   const r = subBounds(sub);

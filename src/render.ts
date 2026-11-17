@@ -1,5 +1,5 @@
 import { Doc, Item, Layer, Page, Paint, fontCss, Effect, PatternPaint, CustomPattern, PathItem, SubPath } from './model';
-import { fastJSON } from './fastjson';
+import { itemSig } from './fastjson';
 import { itemSub, matStr, subToD as subToDRaw, isIdentity, subBounds, decimateSub, clipSubToRect } from './geom';
 import { subJSONKey } from './fastjson';
 import { buildFilter, syncPatterns, customPatterns, builtinBody } from './effects';
@@ -33,6 +33,8 @@ function subToD(sub: SubPath[]): string {
 const epochKeys = new WeakMap<object, { epoch: number; k: string }>();
 let dataEpoch: () => number = () => -1;
 export function setDataEpoch(f: () => number) { dataEpoch = f; }
+/** Forget an object's memoised render key (it changed in place without a new drawing version). */
+export function forgetRenderKey(it: Item) { epochKeys.delete(it); }
 class StyleCache {
   private m = new WeakMap<object, CacheEntry[]>();
   get(o: object, ctx: string): CacheEntry | undefined { return this.m.get(o)?.find(e => e.ctx === ctx); }
@@ -60,7 +62,10 @@ export function renderContextKey(doc: Doc, outline: boolean): string {
 }
 function renderContextKey0(doc: Doc, outline: boolean): string {
   const lib = doc.pages.filter(p => p.pattern || p.symbol || p.brush);
-  const k = `${outline ? 1 : 0}|${JSON.stringify(doc.patterns || [])}|${fastJSON(lib)}|${JSON.stringify(doc.fonts || [])}|${Object.keys(doc.assets).length}`;
+  // the library pages by signature (their point lists by checksum, computed once per drawing version), not
+  // their full JSON: this runs after every edit
+  const libSig = lib.map(p => { const { layers, ...head } = p; return JSON.stringify(head) + layers.map(l => { const { items, ...lh } = l; return JSON.stringify(lh) + items.map(itemSig).join(','); }).join(';'); }).join('|');
+  const k = `${outline ? 1 : 0}|${JSON.stringify(doc.patterns || [])}|${libSig}|${JSON.stringify(doc.fonts || [])}|${Object.keys(doc.assets).length}`;
   // short hash so per-object checks compare a few characters, not the whole library
   let h1 = 0x811c9dc5, h2 = 0x01000193;
   for (let i = 0; i < k.length; i++) { const c = k.charCodeAt(i); h1 = Math.imul(h1 ^ c, 16777619); h2 = Math.imul(h2 ^ c, 2246822507); }
@@ -213,7 +218,8 @@ class Ctx {
       // computed since the last change to the drawing? then it's still right (e.g. switching costumes)
       const e = epochKeys.get(it);
       if (e && e.epoch === dataEpoch()) k = e.k;
-      else { k = fastJSON(it); epochKeys.set(it, { epoch: dataEpoch(), k }); }
+      // (its JSON with point lists replaced by their checksums: changes whenever anything in it does)
+      else { k = itemSig(it); epochKeys.set(it, { epoch: dataEpoch(), k }); }
       this.keys.set(it, k);
     }
     return k;
@@ -527,7 +533,7 @@ const pageTileCache = new Map<string, { key: string; vb: [number, number, number
 /** Renders a page as a seamless tile: art that crosses an edge wraps to the opposite side. */
 export function pageTile(doc: Doc, page: Page): { vb: [number, number, number, number]; body: string } {
   const repeat = page.pattern?.repeat || 'grid';
-  const key = fastJSON(page.layers) + `|${page.w}x${page.h}|${page.bg}|${repeat}|${Object.keys(doc.assets).length}`;
+  const key = page.layers.map(l => JSON.stringify({ ...l, items: 0 }) + l.items.map(itemSig).join(',')).join(';') + `|${page.w}x${page.h}|${page.bg}|${repeat}|${Object.keys(doc.assets).length}`;
   const hit = pageTileCache.get(page.id);
   if (hit && hit.key === key) return hit;
   const { defs, body } = renderPage(doc, page, { exportMode: true, noSync: true });

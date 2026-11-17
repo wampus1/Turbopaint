@@ -1,5 +1,5 @@
 import { Doc, Item, Layer, Page, Paint, newDoc, solid, NONE, GroupItem, Mat, IDENTITY, PathItem } from './model';
-import { fastJSON, setJsonEpoch , itemJSON } from './fastjson';
+import { fastJSON, setJsonEpoch , itemJSON , forgetItemSums } from './fastjson';
 import { Rect, mul, unionRect, rectCorners, ptsBounds, Pt } from './geom';
 
 type Listener = (what: string) => void;
@@ -97,7 +97,31 @@ class Store {
   /** Set around a commit: this object's change looks like these shapes painted over it (see tilesPaintOver). */
   tilePaint: { key: string; gone?: string[]; /** render the object over the tiles (items: painted at once meanwhile) */ overlay?: boolean; items: { it: import('./model').PathItem; M: number[] }[] } | null = null;
   private quietSwitch = false;
-  emit(what: string) { if (what === 'doc' && !this.quietSwitch) this.dataEpoch++; this.ls.forEach(f => f(what)); }
+  emit(what: string) {
+    if (what === 'doc' && !this.quietSwitch) {
+      // a hinted live update (a slider, the colour picker, a nudge…) changed only those objects: forget what was
+      // memoised about them instead of starting a new drawing version (which makes everything be checksummed,
+      // keyed and measured again, the whole costume, on every frame of the edit)
+      if (!(this.liveHint && this.liveHint.length && this.forgetObjects(this.liveHint))) this.dataEpoch++;
+    }
+    this.ls.forEach(f => f(what));
+  }
+  /** Hooks for the render cache (set by the canvas), so this module needn't import it. */
+  forgetRender: (it: Item) => void = () => {};
+  private forgetObjects(ids: string[]): boolean {
+    const pg = this.page;
+    if (pg.pattern || pg.symbol || pg.brush) return false; // library pages feed everything that uses them
+    const done = new Set<Item>();
+    const forget = (it: Item) => { if (done.has(it)) return; done.add(it); forgetItemSums(it as any); this.forgetRender(it); this.boundsMemo.delete(it.id); if (it.type === 'group') it.children.forEach(forget); };
+    for (const id of ids) {
+      const f = this.find(id); if (!f) return false;
+      if (!pg.layers.includes(f.layer)) return false;
+      forget(f.item);
+      // groups holding it changed too (their keys include it, their bounds may move)
+      for (const g of f.path) { this.forgetRender(g); this.boundsMemo.delete(g.id); }
+    }
+    return true;
+  }
   /** Redraws without anything in the drawing having changed (e.g. a cached bitmap got sharper): caches stay valid. */
   refresh() { this.quietSwitch = true; try { this.emit('doc'); } finally { this.quietSwitch = false; } }
   savePrefs() { try { localStorage.setItem(LS_PREFS, JSON.stringify(this.prefs)); localStorage.setItem(LS_OPTS, JSON.stringify(this.opts)); } catch { /* ignore */ } }

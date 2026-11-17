@@ -39,7 +39,21 @@ export function measure(el: Element): Rect | null {
     const m = g.transform?.baseVal?.consolidate()?.matrix;
     const pts = [[b.x, b.y], [b.x + b.width, b.y], [b.x, b.y + b.height], [b.x + b.width, b.y + b.height]].map(([x, y]) => m ? [m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f] : [x, y]);
     const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
-    const grow = filtered(el) ? 40 : 2;
+    // effects reach past the shape: by as much as their filters say (data-m, see effects.ts), else a generous margin
+    let grow = 2;
+    if (filtered(el)) {
+      const sc = m ? Math.sqrt(Math.abs(m.a * m.d - m.b * m.c)) || 1 : 1;
+      let reach = 0;
+      for (const f of [el, ...el.querySelectorAll('[filter]')]) {
+        const ref = /url\(#([^)]+)\)/.exec(f.getAttribute('filter') || '');
+        if (!ref) continue;
+        const fe = document.getElementById(ref[1]);
+        const dm = fe ? parseFloat(fe.getAttribute('data-m') || '') : NaN;
+        if (!isFinite(dm)) { reach = 40; break; }
+        reach = Math.max(reach, dm * (f === el ? sc : sc * 1.5)); // (inner transforms: a little extra)
+      }
+      grow = Math.min(40, reach + 2);
+    }
     if (b.width || b.height) r = { x: Math.min(...xs) - grow, y: Math.min(...ys) - grow, w: Math.max(...xs) - Math.min(...xs) + grow * 2, h: Math.max(...ys) - Math.min(...ys) + grow * 2 };
   } catch { r = null; }
   boxes.set(el, r);

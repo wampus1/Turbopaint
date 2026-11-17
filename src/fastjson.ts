@@ -81,3 +81,9 @@ export function itemJSON(it: object): string {
   itemCache.set(it, { sig, json });
   return json;
 }
+
+/** Forget an object's memoised checksums (it changed in place without a new drawing version, see store.emit). */
+export function forgetItemSums(it: { sub?: unknown; children?: unknown[] }) {
+  if (Array.isArray(it.sub)) sumMemo.delete(it.sub);
+  if (Array.isArray(it.children)) for (const c of it.children) forgetItemSums(c as any);
+}

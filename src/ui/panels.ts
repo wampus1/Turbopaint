@@ -1,5 +1,5 @@
 import { h, numInput, select, slider, checkbox, iconBtn, popover, menu, segmented, closePopover, inlineRename } from './dom';
-import { fastJSON } from '../fastjson';
+import { itemSig } from '../fastjson';
 import { store } from '../store';
 import { I } from './icons';
 import { Item, PathItem, TextItem, ImageItem, BLENDS, FONTS, Paint, Layer, Effect, NONE, PatternPaint } from '../model';
@@ -356,7 +356,7 @@ let dragSrc: { kind: 'item' | 'layer'; id: string } | null = null;
 const thumbCache = new Map<string, { key: string; html: string }>();
 function thumb(it: Item): HTMLElement {
   const box = h('span', { class: 'lthumb', 'data-th': it.id });
-  const key = fastJSON(it);
+  const key = itemSig(it);
   const hit = thumbCache.get(it.id);
   if (hit && hit.key === key) { box.innerHTML = hit.html; return box; }
   // not cached: drawn in idle time so building the list (selecting, scrolling) stays instant
@@ -407,7 +407,7 @@ function toBitmapThumb(id: string, key: string, svgHtml: string) {
   const ric = (window as any).requestIdleCallback; if (ric) ric(run, { timeout: 3000 }); else setTimeout(run, 50);
 }
 function makeThumb(it: Item): string {
-  const key = fastJSON(it);
+  const key = itemSig(it);
   const box = document.createElement('span');
   const b = store.localBox(it.id);
   if (!b || (!b.w && !b.h)) return '';
