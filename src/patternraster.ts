@@ -64,6 +64,7 @@ function request(id: string, key: string, vb: number[], body: string, px: number
       cache.set(id, list);
       version++;
       store.emit('doc'); // re-render: objects using this pattern switch to the bitmap
+      store.emit('patternbitmap'); // tiles drawn with a blurrier one are redrawn
     } catch { /* stays vector */ } finally { pending.delete(tag); }
   };
   const ric = (window as any).requestIdleCallback;

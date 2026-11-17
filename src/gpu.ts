@@ -16,6 +16,8 @@ function detect(): GpuInfo {
   } catch { return { software: false, renderer: 'unknown' }; }
 }
 export const gpu: GpuInfo = detect();
+// testing hook: treat this machine as having a GPU (exercises the GPU drawing paths on a CPU-only machine)
+try { if (localStorage.getItem('tp-render') === 'gpu') gpu.software = false; } catch { /* storage unavailable */ }
 // CPU drawing: don't promote the drawing's layers (see styles.css [data-render="cpu"]; an attribute, as the
 // theme code owns the root element's classes)
 if (gpu.software) document.documentElement.dataset.render = 'cpu';

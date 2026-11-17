@@ -15,7 +15,6 @@ import { tileSVG, renderContextKey } from './render';
 import { perfOn, currentAction } from './perfmodel';
 import { unitsOf, measure, revealAll } from './reveal';
 import type { Item } from './model';
-import { gpu } from './gpu';
 import type { Rect } from './geom';
 
 /*
@@ -24,6 +23,14 @@ import type { Rect } from './geom';
  * hard as soon as one happens. Drawing then takes longer, but the screen stays smooth.
  */
 const TARGET = 19, SMOOTH = 17.6;
+/*
+ * Tiles are drawn into canvases the browser rasterises on its own raster threads (in the GPU process when
+ * there is a GPU), the same way it draws the live layers, instead of on the main thread. Measured on the
+ * reported drawing at 25600% on a machine without a GPU: full detail in 16 s instead of 37 s, worst frame
+ * 133 ms instead of 950 ms; with a GPU, effects rasterise many times faster still. Set to true to draw on the
+ * main thread instead (exactly measured and paced, but much slower).
+ */
+const CPU_RASTER = false;
 /*
  * Stutter is only felt while something moves: while you're interacting (pointer moving, wheel, keys, a
  * gesture) the drawing is strict (a few ms per frame, backs off on any missed frame); once you've been idle
@@ -48,7 +55,8 @@ interface Tile {
   shown: boolean; dirty: boolean; live: Set<Element>; d: number; vis: boolean; covered: boolean;
   /** in or next to the view (the rest are kept as a cache for panning back) */ near: boolean; seen: number;
 }
-interface Level { z: number; vx: number; vy: number; dx: number; dy: number; T: number; B: number; el: HTMLDivElement; tiles: Map<string, Tile>; blocks: Map<string, Block>; seen: number }
+interface Level { z: number; vx: number; vy: number; dx: number; dy: number; T: number; B: number; el: HTMLDivElement; tiles: Map<string, Tile>; blocks: Map<string, Block>; seen: number;
+  /** the quick whole-view image under the tiles while they come in (and the world area it covers) */ preview?: HTMLCanvasElement; previewRect?: Rect }
 export interface ChunkRef { svg: SVGSVGElement; g: SVGGElement; lay?: { L: number; T: number; R: number; B: number; vx: number; vy: number; z: number } }
 interface Host {
   root: HTMLDivElement; stack: HTMLElement; stage: HTMLElement; size: () => { w: number; h: number };
@@ -64,6 +72,7 @@ let host: Host | null = null;
 let active = false;
 let backdrop = false; // the live chunks still show (frozen) under the first tiles
 let backdropRect: Rect | null = null; // world area the frozen chunks really cover
+let backdropZ = 1; // the zoom they were drawn at (sharp only near that zoom)
 let levels: Level[] = []; // [..., previous, current]
 /*
  * Drawn tiles are kept as still images after they leave the view, and earlier zoom levels are kept (hidden)
@@ -82,6 +91,15 @@ let pageId = '';
 let ewma = { 1: 2, 2: 6 } as Record<1 | 2, number>; // measured ms to draw a tile of each stage (per 128² css px)
 
 export function initTiles(h: Host) { host = h; }
+// a sharper pattern bitmap arrived: tiles keep showing what they have and are redrawn with it
+store.on(w => {
+  if (w !== 'patternbitmap' || !active) return;
+  ver++;
+  for (const L of cached) L.el.remove();
+  cached = [];
+  for (const L of levels) for (const t of L.tiles.values()) if (t.stage === 2) t.stage = 1;
+  kick();
+});
 export const tilesActive = () => active;
 export const tilesBackdrop = () => active && backdrop;
 /** Should tiles be used now? (heavy conditions in Dynamic, always in Optimized, never in Unoptimized) */
@@ -134,7 +152,7 @@ export function enterTiles() {
     const sx0 = mx, sy0 = my, sx1 = mx + st.w, sy1 = my + st.h;
     c.svg.style.clipPath = `inset(${Math.max(0, sy0 - ly.T)}px ${Math.max(0, ly.R - sx1)}px ${Math.max(0, ly.B - sy1)}px ${Math.max(0, sx0 - ly.L)}px)`;
     const r: Rect = { x: -ly.vx / ly.z, y: -ly.vy / ly.z, w: st.w / ly.z, h: st.h / ly.z };
-    backdropRect = r;
+    backdropRect = r; backdropZ = ly.z;
   }
   void v;
   ctxKey = renderContextKey(store.doc, store.prefs.outlineView);
@@ -196,6 +214,44 @@ function newLevel() {
   levels.push(L);
   // keep at most one older level as the backdrop
   while (levels.length > 2) cacheLevel(levels.shift()!);
+  makePreview(L);
+}
+/*
+ * The first pass: one low-resolution image of the whole view (no effects), drawn in one go as soon as the
+ * level exists. Sharper than the previous zoom scaled up, and far cheaper than a quick pass per tile. Full
+ * detail tiles then replace it square by square; it's removed once they cover the view.
+ */
+function makePreview(L: Level) {
+  const scr = screenWorld(), st = host!.size(), d = dpr();
+  const k = L.z * d > 6 ? 4 : 3; // resolution divisor
+  const w = Math.max(16, Math.round(st.w * d / k)), h = Math.max(16, Math.round(st.h * d / k));
+  itemBoxes();
+  const box = scr;
+  const svg = clipFilters(tileSVG(store.doc, store.page, box, w, h, { lite: true, cull: (it: Item) => { const b = ibox.get(it.id); return !b || hits(b, box); }, cacheKey: ctxKey, outline: store.prefs.outlineView, hidden: host!.hidden(), decimate: decimateFor(L.z / k), clipTo: (it: Item) => clipRectFor(it, box) }), box);
+  const img = new Image();
+  const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+  img.src = url;
+  inflight++;
+  img.decode().then(() => {
+    inflight--; URL.revokeObjectURL(url);
+    if (!active || !levels.includes(L)) return;
+    const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+    const ctx = cv.getContext('2d')!;
+    // page background under it, like the tiles
+    const s = L.z * d / k, p = store.page;
+    const x0 = (0 - box.x) * s, y0 = (0 - box.y) * s;
+    ctx.fillStyle = p.bg || '#ffffff'; ctx.fillRect(Math.max(0, x0), Math.max(0, y0), Math.min(w, x0 + p.w * s) - Math.max(0, x0), Math.min(h, y0 + p.h * s) - Math.max(0, y0));
+    ctx.drawImage(img, 0, 0, w, h);
+    // in the level's own pixels
+    const left = box.x * L.z - L.dx, top = box.y * L.z - L.dy;
+    Object.assign(cv.style, { left: left + 'px', top: top + 'px', width: box.w * L.z + 'px', height: box.h * L.z + 'px' });
+    L.el.insertBefore(cv, L.el.firstChild);
+    L.preview = cv; L.previewRect = box;
+    // tiles it covers don't need their own quick pass
+    for (const t of L.tiles.values()) if (t.stage < 1 && !t.shown) t.covered = true;
+    decodedSince++;
+    kick();
+  }, () => { inflight--; URL.revokeObjectURL(url); });
 }
 /** A level leaves the screen: kept hidden for coming back to this zoom. */
 function cacheLevel(L: Level) {
@@ -239,7 +295,7 @@ function makeTile(L: Level, i: number, j: number): Tile {
     Object.assign(cv.style, { left: bi * L.B * L.T + 'px', top: bj * L.B * L.T + 'px', width: L.B * L.T + 'px', height: L.B * L.T + 'px' });
     // with a GPU, tiles are drawn straight into GPU canvases (a CPU canvas would be re-uploaded whole, several
     // MB, every time a tile in it changes); without one, CPU canvases are what the browser composites anyway
-    const ctx = cv.getContext('2d', gpu.software ? { willReadFrequently: true } : { alpha: true })!;
+    const ctx = cv.getContext('2d', CPU_RASTER ? { willReadFrequently: true } : { alpha: true })!;
     blk = { cv, ctx, n: 0 };
     L.blocks.set(bk, blk);
     L.el.appendChild(cv);
@@ -289,6 +345,8 @@ function show(t: Tile, on: boolean) { if (!on && t.shown) clearRegion(t); }
  * (and lands it all in one frame later). Only this tile-sized bitmap then goes to the display canvas.
  */
 let scratch: HTMLCanvasElement | null = null, sctx: CanvasRenderingContext2D | null = null;
+/** Resolution of the quick pass: half, or a quarter zoomed far in (where everything is big and soft anyway). */
+function quickPx(px: number, z: number): number { return Math.max(16, Math.round(px / (z * dpr() > 6 ? 4 : 2))); }
 function rasterize(img: HTMLImageElement, px: number): HTMLCanvasElement {
   if (!scratch || scratch.width !== px) {
     scratch = document.createElement('canvas'); scratch.width = scratch.height = px;
@@ -354,7 +412,7 @@ export function update() {
     if (!t) {
       t = makeTile(L, i, j);
       L.tiles.set(key, t);
-      t.covered = !!(backdrop && backdropRect && hits(box, backdropRect)) || levels.length > 1;
+      t.covered = !!(backdrop && backdropRect && hits(box, backdropRect)) || levels.length > 1 || !!(L.previewRect && hits(box, L.previewRect));
       // nothing else shows here yet: show the background right away (covered tiles stay see-through)
       if (!t.covered) drawBackground(L, t);
     }
@@ -406,19 +464,31 @@ function step() {
   credit = Math.min(credit + budget, Math.max(budget * 2.5, ewma[2] * (L.T * L.T) / (128 * 128) * 1.05));
   const editing = now - lastDirty < 150;
   const tasks = zooming ? [] : nextTasks(L);
-  let spent = 0;
+  let spent = 0, gpuDrawn = 0;
   const scale = (L.T * L.T) / (128 * 128);
   for (const t of tasks) {
     if (editing && t.dirty) continue; // redraw edited areas once the edit pauses
     // a decoded image waiting: draw it if this frame can afford it
     if (t.img && t.loading === 2) {
       const est = ewma[t.imgStage] * scale;
-      if (spent + est > credit) break;
+      if (CPU_RASTER ? spent + est > credit : gpuDrawn >= (busy ? 1 : Math.max(1, Math.round(4 * gain)))) break;
       if (t.dirty && t.imgStage < 2) { t.img = null; t.loading = 0; continue; }
       const t0 = performance.now();
-      const bmp = rasterize(t.img, t.px);
+      const size = t.imgStage === 1 ? quickPx(t.px, L.z) : t.px;
       drawBackground(L, t);
-      t.blk.ctx.drawImage(bmp, t.ox, t.oy);
+      if (CPU_RASTER) {
+        // drawn on the CPU right here, so its real cost is measured and paced
+        const bmp = rasterize(t.img, size);
+        t.blk.ctx.imageSmoothingQuality = 'medium';
+        t.blk.ctx.drawImage(bmp, 0, 0, size, size, t.ox, t.oy, t.px, t.px);
+      } else {
+        // GPU: the tile is drawn straight into a GPU canvas. The browser rasterises it in the GPU process, off the
+        // main thread and with the GPU's (much faster) effects, the way it draws the live layers. Pacing then
+        // comes from frame times and a cap on tiles per frame.
+        t.blk.ctx.imageSmoothingQuality = 'medium';
+        t.blk.ctx.drawImage(t.img, t.ox, t.oy, t.px, t.px);
+        gpuDrawn++;
+      }
       const ms = performance.now() - t0;
       ewma[t.imgStage] = ewma[t.imgStage] * 0.8 + (ms / scale) * 0.2;
       spent += ms;
@@ -433,19 +503,26 @@ function step() {
     startedThisFrame++;
     // start building the next image for this tile: plain first, unless full detail fits right away
     const fullFits = ewma[2] * scale <= Math.max(credit - spent, budget) * 0.8;
-    const want: 1 | 2 = t.dirty || t.covered && backdrop || fullFits || (t.stage >= 1 && t.ver === ver) ? 2 : 1;
+    // every tile on screen gets its quick pass before any gets full detail (so the whole view is readable
+    // fast); when drawing on the main thread, a tile whose full detail is cheap enough skips straight to it
+    // a sharp backdrop (the live drawing at about this zoom) isn't replaced by a rougher quick pass
+    const crisp = backdrop && Math.abs(Math.log(L.z / backdropZ)) < Math.log(1.5);
+    const underPreview = !!(L.preview && L.previewRect && hits(tileBox(L, t.i, t.j), L.previewRect));
+    const want: 1 | 2 = t.dirty || (t.covered && crisp) || underPreview || (t.stage >= 1 && t.ver === ver) || (CPU_RASTER && fullFits) ? 2 : 1;
     const t0 = performance.now();
     load(L, t, want);
     spent += performance.now() - t0;
     if (spent > credit) break;
   }
   credit = Math.max(0, credit - spent);
-  lastWork = spent;
+  lastWork = CPU_RASTER ? spent : gpuDrawn ? 1 : 0;
   // the backdrop and older levels go once the screen is covered by current tiles
   const visT = [...L.tiles.values()].filter(t => t.vis);
+  if (!zooming && levels.length > 1 && L.preview) { levels.slice(0, -1).forEach(cacheLevel); levels = [L]; }
   if (!zooming && visT.length && visT.every(t => t.shown && t.stage >= 1)) {
     if (levels.length > 1) { levels.slice(0, -1).forEach(cacheLevel); levels = [L]; L.tiles.forEach(t => { t.covered = false; }); }
     if (backdrop && visT.every(t => t.stage === 2)) endBackdrop();
+    if (L.preview && visT.every(t => t.stage === 2)) { L.preview.remove(); L.preview = undefined; L.previewRect = undefined; }
   }
   progressChanged();
   const pending = [...L.tiles.values()].some(t => t.near && (t.stage < 2 || t.ver !== ver || t.loading));
@@ -476,12 +553,40 @@ function clipRectFor(it: Item, box: Rect): (Rect & { tol: number }) | null {
   const tol = 0.25 / (store.view.zoom * dpr()) / Math.sqrt(Math.abs(det));
   return { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys), tol };
 }
+/*
+ * Effects are computed over their whole region by default. Zoomed in, an object's region can be thousands of
+ * pixels across, and every tile would compute all of it (a Distort's noise over 30,000 px, for a 64 px tile).
+ * Like the live canvas does for the view, each effect's region is clipped to the tile plus the effect's
+ * reach, so the pixels in the tile are the same and the work shrinks to the tile. Effects whose result depends
+ * on the region's size (tiled images, stitched noise) keep their full region.
+ */
+function clipFilters(svg: string, box: Rect): string {
+  return svg.replace(/<filter id="fx-([^"]+)" filterUnits="userSpaceOnUse" x="([^"]*)" y="([^"]*)" width="([^"]*)" height="([^"]*)"([^>]*)>([\s\S]*?)<\/filter>/g, (m, id, fx, fy, fw, fh, rest, body) => {
+    if (/<feImage|<feTile|stitchTiles="stitch"/.test(body)) return m;
+    const mm = /data-m="([^"]*)"/.exec(rest); const reach = mm ? +mm[1] || 0 : 0;
+    const W = store.get(id) ? store.worldMatrix(id) : [1, 0, 0, 1, 0, 0];
+    const det = W[0] * W[3] - W[1] * W[2]; if (Math.abs(det) < 1e-12) return m;
+    const I = [W[3] / det, -W[1] / det, -W[2] / det, W[0] / det, (W[2] * W[5] - W[3] * W[4]) / det, (W[1] * W[4] - W[0] * W[5]) / det];
+    const xs: number[] = [], ys: number[] = [];
+    for (const [x, y] of [[box.x, box.y], [box.x + box.w, box.y], [box.x, box.y + box.h], [box.x + box.w, box.y + box.h]]) { xs.push(I[0] * x + I[2] * y + I[4]); ys.push(I[1] * x + I[3] * y + I[5]); }
+    const lx0 = Math.min(...xs) - reach, ly0 = Math.min(...ys) - reach, lx1 = Math.max(...xs) + reach, ly1 = Math.max(...ys) + reach;
+    const x0 = Math.max(+fx, lx0), y0 = Math.max(+fy, ly0), x1 = Math.min(+fx + +fw, lx1), y1 = Math.min(+fy + +fh, ly1);
+    const r = (n: number) => String(+n.toFixed(4));
+    const [nx, ny, nw, nh] = x1 > x0 && y1 > y0 ? [x0, y0, x1 - x0, y1 - y0] : [x0, y0, 0.0001, 0.0001];
+    // a last no-op step whose output is only the tile: the filter engine then works backwards and computes every
+    // step only where it can reach the tile (zoomed in, the reach alone can be thousands of pixels)
+    const tx0 = Math.min(...xs), ty0 = Math.min(...ys), tx1 = Math.max(...xs), ty1 = Math.max(...ys), pad = (tx1 - tx0) * 0.02;
+    const crop = `<feOffset dx="0" dy="0" x="${r(tx0 - pad)}" y="${r(ty0 - pad)}" width="${r(tx1 - tx0 + 2 * pad)}" height="${r(ty1 - ty0 + 2 * pad)}"/>`;
+    return `<filter id="fx-${id}" filterUnits="userSpaceOnUse" x="${r(nx)}" y="${r(ny)}" width="${r(nw)}" height="${r(nh)}"${rest}>${body}${crop}</filter>`;
+  });
+}
 function load(L: Level, t: Tile, stage: 1 | 2) {
   t.loading = 1; t.imgStage = stage; inflight++;
   itemBoxes();
   const box = tileBox(L, t.i, t.j);
-  const px = t.px;
-  const svg = tileSVG(store.doc, store.page, box, px, px, { lite: stage === 1, cull: (it: Item) => { const b = ibox.get(it.id); return !b || hits(b, box); }, cacheKey: ctxKey, outline: store.prefs.outlineView, hidden: host!.hidden(), decimate: decimateFor(L.z), clipTo: (it: Item) => clipRectFor(it, box) });
+  // the quick pass is drawn at a fraction of the resolution (much cheaper) and scaled up; full detail replaces it
+  const px = stage === 1 ? quickPx(t.px, L.z) : t.px;
+  const svg = clipFilters(tileSVG(store.doc, store.page, box, px, px, { lite: stage === 1, cull: (it: Item) => { const b = ibox.get(it.id); return !b || hits(b, box); }, cacheKey: ctxKey, outline: store.prefs.outlineView, hidden: host!.hidden(), decimate: decimateFor(L.z), clipTo: (it: Item) => clipRectFor(it, box) }), box);
   const v0 = ver;
   const img = new Image();
   const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
@@ -559,12 +664,12 @@ export function tilesDirty(rects: Rect[], all = false) {
 
 // ---------- progress (shown in the status bar) ----------
 let lastProgress = 0;
-export function tileProgress(): { done: number; total: number } | null {
+export function tileProgress(): { done: number; total: number; quick?: number } | null {
   const L = cur(); if (!active || !L) return null;
   const vis = [...L.tiles.values()].filter(t => t.vis);
-  return { done: vis.filter(t => t.stage === 2 && t.shown).length, total: vis.length };
+  return { done: vis.filter(t => t.stage === 2 && t.shown).length, total: vis.length, quick: vis.filter(t => (t.stage >= 1 && t.shown) || (L.previewRect && hits(tileBox(L, t.i, t.j), L.previewRect))).length } as { done: number; total: number; quick?: number };
 }
 function progressChanged() { const now = performance.now(); if (now - lastProgress > 250) { lastProgress = now; store.emit('tiles'); } }
 (window as any).tpTiles = () => { const L = cur(); return { active, backdrop, levels: levels.length, cachedLevels: cached.length, cachedTiles: cached.reduce((a, c) => a + c.tiles.size, 0), T: tileT, tiles: L ? L.tiles.size : 0, blocks: L ? L.blocks.size : 0, progress: tileProgress(), ewma, gain: +gain.toFixed(2), live: live.size }; };
-(window as any).tpTileSVG = (lite: boolean, k = 0, px = 64) => { const L = cur(); if (!L) return ''; itemBoxes(); const t = [...L.tiles.values()].sort((a, b) => a.d - b.d)[k]; const box = tileBox(L, t.i, t.j); return tileSVG(store.doc, store.page, box, px, px, { lite, cull: (it: Item) => { const b = ibox.get(it.id); return !b || hits(b, box); }, cacheKey: ctxKey, outline: store.prefs.outlineView, hidden: host!.hidden(), clipTo: (it: Item) => clipRectFor(it, box) }); };
+(window as any).tpTileSVG = (lite: boolean, k = 0, px = 64) => { const L = cur(); if (!L) return ''; itemBoxes(); const t = [...L.tiles.values()].sort((a, b) => a.d - b.d)[k]; const box = tileBox(L, t.i, t.j); return clipFilters(tileSVG(store.doc, store.page, box, px, px, { lite, cull: (it: Item) => { const b = ibox.get(it.id); return !b || hits(b, box); }, cacheKey: ctxKey, outline: store.prefs.outlineView, hidden: host!.hidden(), clipTo: (it: Item) => clipRectFor(it, box) }), box); };
 (window as any).tpTilesStuck = () => { const L = cur(); if (!L) return null; const v = [...L.tiles.values()].filter(t => t.vis && !(t.stage === 2 && t.shown)); return { n: v.length, running, inflight, gain, cool, credit, ver, sample: v.slice(0, 6).map(t => ({ i: t.i, j: t.j, stage: t.stage, loading: t.loading, ver: t.ver, shown: t.shown, dirty: t.dirty, covered: t.covered, near: t.near, img: !!t.img })) }; };

@@ -1,4 +1,4 @@
-import { Doc, Item, Layer, Page, Paint, fontCss, Effect, PatternPaint, CustomPattern } from './model';
+import { Doc, Item, Layer, Page, Paint, fontCss, Effect, PatternPaint, CustomPattern, PathItem } from './model';
 import { fastJSON } from './fastjson';
 import { itemSub, matStr, subToD, isIdentity, subBounds, decimateSub, clipSubToRect } from './geom';
 import { buildFilter, syncPatterns, customPatterns, builtinBody } from './effects';
@@ -109,6 +109,43 @@ class Ctx {
     this.defs.push(`<pattern id="${id}" patternUnits="userSpaceOnUse" width="${s}" height="${sh}" patternTransform="${tr}"><svg width="${s}" height="${sh}" viewBox="${r.vb.join(' ')}" preserveAspectRatio="none" overflow="hidden" color="${color}">${inner}</svg></pattern>`);
     return id;
   }
+  /*
+   * Tiles, zoomed in: a <pattern> is drawn by first rendering a whole pattern cell, at its on-screen size,
+   * however little of it shows (zoomed far in, one cell can be tens of thousands of pixels across). When only
+   * a few cells touch the tile, they're drawn directly instead, clipped to the shape, as vectors (sharp, and the
+   * cost follows what's visible). Returns null when the pattern is better drawn the normal way.
+   */
+  private patternCells(it: PathItem, d: string, cr: { x: number; y: number; w: number; h: number }): string | null {
+    const p = it.fill as PatternPaint;
+    const r = resolveTile(p.id, p.w);
+    const sw = Math.max(0.5, p.s), sh = sw * (r.vb[3] / (r.vb[2] || 1));
+    // the tile's area in pattern space (patternTransform is translate then rotate)
+    const a = -(p.a || 0) * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a);
+    const q = [[cr.x, cr.y], [cr.x + cr.w, cr.y], [cr.x, cr.y + cr.h], [cr.x + cr.w, cr.y + cr.h]].map(([x, y]) => { const dx = x - p.x, dy = y - p.y; return [dx * ca - dy * sa, dx * sa + dy * ca]; });
+    const i0 = Math.floor(Math.min(...q.map(v => v[0])) / sw), i1 = Math.floor(Math.max(...q.map(v => v[0])) / sw);
+    const j0 = Math.floor(Math.min(...q.map(v => v[1])) / sh), j1 = Math.floor(Math.max(...q.map(v => v[1])) / sh);
+    if ((i1 - i0 + 1) * (j1 - j0 + 1) > 4) return null;
+    const c = parseColor(p.c || '#000000ff');
+    const color = `rgba(${c.r | 0},${c.g | 0},${c.b | 0},${c.a.toFixed(3)})`;
+    let inner = r.body;
+    if (r.body.length >= HEAVY) {
+      // heavy content (possibly with its own effects, whose regions can't be clipped through the pattern's own
+      // transforms): drawn from its bitmap, one image per cell, clipped (no huge intermediate)
+      const key = (r.colored ? '' : color) + '|' + shortHash(r.body);
+      const bm = patternBitmap(p.id + (r.colored ? '' : color), key, r.vb, r.colored ? r.body : `<g color="${color}">${r.body}</g>`, sw);
+      if (!bm) return null;
+      const sid = 'ptc' + shortHash(p.id + key) + bm.px;
+      this.defs.push(`<image id="${sid}" href="${bm.url}" x="${r.vb[0]}" y="${r.vb[1]}" width="${r.vb[2]}" height="${r.vb[3]}" preserveAspectRatio="none"/>`);
+      inner = `<use href="#${sid}"/>`;
+    }
+    let cells = '';
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) cells += `<svg x="${i * sw}" y="${j * sh}" width="${sw}" height="${sh}" viewBox="${r.vb.join(' ')}" preserveAspectRatio="none" overflow="hidden" color="${color}">${inner}</svg>`;
+    const cid = 'pcl-' + it.id;
+    this.defs.push(`<clipPath id="${cid}"><path d="${d}"${it.rule === 'evenodd' ? ' clip-rule="evenodd"' : ''}/></clipPath>`);
+    const op = p.o ?? 1;
+    const tr = `translate(${+p.x.toFixed(3)} ${+p.y.toFixed(3)})${p.a ? ` rotate(${+p.a.toFixed(3)})` : ''}`;
+    return `<g clip-path="url(#${cid})"${op < 1 ? ` opacity="${op}"` : ''}><g transform="${tr}">${cells}</g></g><path d="${d}" fill="none"${this.strokeAttrs(it, it)}/>`;
+  }
   common(it: { id: string; opacity: number; blend: string; fx: Effect[]; visible: boolean }, extra = ''): string {
     let a = '';
     if (this.o.outline) return a;
@@ -189,6 +226,7 @@ class Ctx {
           const fillEl = it.fill.t !== 'none' ? `<path d="${d}"${this.fillAttrs(it)}${it.rule === 'evenodd' ? ' fill-rule="evenodd"' : ''}/>` : '';
           return `<g${idA}${tr}${this.common(it)}>${fillEl}<path d="${od}" fill="${sp.v}" fill-rule="evenodd"${sp.op !== undefined && sp.op < 1 ? ` fill-opacity="${sp.op.toFixed(3)}"` : ''}/></g>`;
         }
+        if (cr && it.fill.t === 'pattern' && !this.o.outline) { const cells = this.patternCells(it as PathItem, d, cr); if (cells) return `<g${idA}${tr}${this.common(it)}>${cells}</g>`; }
         return `<path${idA}${tr} d="${d}"${this.fillAttrs(it)}${it.rule === 'evenodd' ? ' fill-rule="evenodd"' : ''}${this.strokeAttrs(it, it)}${this.common(it)}/>`;
       }
       case 'text': {
