@@ -108,7 +108,10 @@ function sameCoverage(a: paper.PathItem, b: paper.PathItem, n = 220): boolean {
  */
 function resolveStroke(g: paper.Path): paper.PathItem {
   let r: paper.PathItem | null = null;
-  try { r = g.unite(g.clone({ insert: false } as any) as paper.PathItem); } catch { r = null; }
+  // resolving the crossings directly (what a boolean does internally) is ~10x faster than uniting the stroke
+  // with a copy of itself, where every curve overlaps another
+  try { r = ((g.clone({ insert: false } as any) as any).resolveCrossings() as any).reorient(true, true) as paper.PathItem; } catch { r = null; }
+  if (!r) { try { r = g.unite(g.clone({ insert: false } as any) as paper.PathItem); } catch { r = null; } }
   return r && sameCoverage(g, r) ? r : g;
 }
 function strokeGeom(points: SP[], size: number, o: Parameters<typeof outline>[2]): paper.PathItem | null {
@@ -341,8 +344,18 @@ export const brushTool: Tool = {
         hits.push({ it, wg });
       }
       if (hits.length) {
-        if (!o.brushInside) g = clean();
+        const stroked = g; // the stroke as drawn (page space), for painting it straight onto the tiles
         const keep = hits[0].it; // the topmost one carries the result
+        // Can the merged shape stay where it is? Yes when nothing above it touches the stroke, and nothing was
+        // drawn over the absorbed shapes up to it: then it looks exactly like the old picture with the stroke
+        // painted on, so the tiles only need the stroke painted (no redraw of everything underneath).
+        const pf = store.find(keep.id)!;
+        const isPlain = (it: PathItem) => it.fill.t === 'solid' && it.stroke.t === 'none' && !it.fx.length && (!it.blend || it.blend === 'normal') && (it.opacity ?? 1) === 1;
+        const clearOf = (list: Item[], r: { x: number; y: number; w: number; h: number }) => list.every(o => !o.visible || hits.some(x => x.it === o) || (() => { const ob = store.bounds(o.id); return !ob || !rectsIntersect(ob, r); })());
+        const absorbedOk = (h: PathItem) => { const i = pf.parent.indexOf(h); const b = store.bounds(h.id); return i >= 0 && i < pf.index && !!b && clearOf(pf.parent.slice(i + 1, pf.index), b); };
+        const allPlain = !store.scope && hits.every(h => isPlain(h.it) && !clipRun(pf.parent, pf.parent.indexOf(h.it)).length);
+        const inPlace = allPlain && hits.slice(1).every(h => absorbedOk(h.it)) && clearOf(pf.parent.slice(pf.index + 1), gr);
+        if (!o.brushInside) g = clean();
         const style = mergedStyle(hits.map(h => h.it), keep);
         setFromWorld(keep, fuseGeoms([...hits.map(h => h.wg), g]));
         keep.stroke = style.stroke; keep.sw = style.sw; keep.join = style.join; keep.cap = style.cap; keep.fx = style.fx;
@@ -353,12 +366,23 @@ export const brushTool: Tool = {
           const run = f.parent.splice(f.index, 1 + clipRun(f.parent, f.index).length).slice(1);
           moved.push(...run);
         }
-        // bring the merged shape and its shading to the top so the new stroke stays visible
-        const f = store.find(keep.id)!;
-        const block = f.parent.splice(f.index, 1 + clipRun(f.parent, f.index).length);
-        cont.push(...block, ...moved);
+        if (inPlace && isPlain(keep)) {
+          store.tilePaint = { key: keep.id, gone: hits.slice(1).map(h => h.it.id), items: [{ it: { ...keep, sub: fromPaper(stroked), m: [1, 0, 0, 1, 0, 0], rule: 'nonzero' } as PathItem, M: [1, 0, 0, 1, 0, 0] }] };
+        } else {
+          // bring the merged shape and its shading to the top so the new stroke stays visible
+          const f = store.find(keep.id)!;
+          const block = f.parent.splice(f.index, 1 + clipRun(f.parent, f.index).length);
+          cont.push(...block, ...moved);
+          // plain shapes, no shading: on top, the merged shape covers everything it absorbed, so the new
+          // picture is the old one with the merged shape painted over it
+          if (allPlain && isPlain(keep)) store.tilePaint = { key: keep.id, gone: hits.slice(1).map(h => h.it.id), items: [{ it: keep, M: store.worldMatrix(keep.id) }] };
+          // with shading or effects: the merged object is rendered on its own over the tiles, the stroke painted
+          // in its colour meanwhile
+          else if (!store.scope) store.tilePaint = { key: keep.id, gone: hits.slice(1).map(h => h.it.id), overlay: true, items: keep.fill.t === 'solid' ? [{ it: { ...keep, sub: fromPaper(stroked), m: [1, 0, 0, 1, 0, 0], rule: 'nonzero', stroke: NONE, fx: [], blend: 'normal', opacity: 1 } as PathItem, M: [1, 0, 0, 1, 0, 0] }] : [] };
+        }
         store.select([keep.id]);
         store.commit('Brush');
+        store.tilePaint = null;
         return;
       }
     }

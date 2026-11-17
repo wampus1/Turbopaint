@@ -6,7 +6,7 @@ import { splitForDrag, Split } from './split';
 import { whenIdle, settleAfter, cancelSettle } from './idle';
 import { perfOn, noteRepaint, noteAction, setStageSize } from './perfmodel';
 import { initReveal, planReveal, revealAll, hiddenBoundsIn, revealId, panStarting, panEnded, measure as unitBox } from './reveal';
-import { initTiles, tilesAppend, tilesActive, tilesWanted, enterTiles, exitTiles, tilesDirty, update as tilesUpdate, tilesBackdrop, tilesPageChanged, tilesAfterPageSwitch, previewDecimateFor } from './tiles';
+import { initTiles, tilesAppend, tilesPaintOver, tilesOverlay, tilesActive, tilesWanted, enterTiles, exitTiles, tilesDirty, update as tilesUpdate, tilesBackdrop, tilesPageChanged, tilesAfterPageSwitch, previewDecimateFor } from './tiles';
 import { nearestAt } from './hit';
 import { patchBlocks, Slot } from './patch';
 import { tools, PEvt } from './tools/tool';
@@ -390,7 +390,7 @@ export function renderDoc() {
     let unknown = false;
     // only new objects, added on top of everything: painted straight onto the tiles (see tilesAppend)
     const n = units.length, k = keys.length;
-    const appended = !prev.size && k > 0 && k <= n && keys.every((key, i) => key === units[n - k + i].key && !lastUnits.some(u => u.key === key)) && keys.every(key => !key.includes(':'));
+    const appended = !prev.size && k > 0 && k <= n && keys.every((key, i) => key === units[n - k + i].key && !lastUnits.some(u => u.key === key)) && keys.every(key => !key.includes('#') && !key.startsWith('L:') && !key.startsWith('S'));
     const old = appended ? [] : keys.map(k => { const el = unitEl(k); if (el === undefined) unknown = true; return el ? unitBox(el) : null; });
     tileDirty = { keys, old, unknown, appended };
   }
@@ -407,7 +407,32 @@ export function renderDoc() {
     patchChunks(units);
     if (hintIds) isolate(hintIds);
   }
-  if (tileDirty && tileDirty.keys.length && !(tileDirty.appended && tilesAppend(tileDirty.keys))) {
+  const tp = store.tilePaint;
+  let painted = false;
+  if (tileDirty && tileDirty.keys.length) {
+    const td = tileDirty;
+    const newRects = () => td.keys.map(k => { const el = unitEl(k); return el ? unitBox(el) : null; }).filter(Boolean) as { x: number; y: number; w: number; h: number }[];
+    const idOf = (k: string) => (k.startsWith('m:') || k.startsWith('o:') ? k.slice(2) : k);
+    if (tp) {
+      // a change that looks like something painted on top (a brush stroke merged into a shape, see
+      // brushes.ts): the merged object changed and the absorbed ones are gone, nothing else
+      const ok = new Set<string>(); for (const id of [tp.key, ...(tp.gone || [])]) ok.add(id), ok.add('m:' + id), ok.add('o:' + id);
+      if (td.keys.every(k => ok.has(k))) painted = tp.overlay ? tilesOverlay([tp.key], newRects(), tp.items) : tilesPaintOver(tp.items);
+    }
+    if (!painted && td.appended) {
+      // only new objects, on top of everything: plain shapes are painted straight onto the tiles; others
+      // (effects, shading, a blend mode) are rendered on their own and drawn over the tiles
+      if (td.keys.every(k => !k.includes(':'))) painted = tilesAppend(td.keys);
+      if (!painted) {
+        const ids = [...new Set(td.keys.map(idOf))];
+        const blends = ids.map(id => (store.get(id) as Item | null)?.blend || 'normal');
+        const blend = ids.length === 1 ? blends[0] : 'normal';
+        if (ids.length === 1 || blends.every(b => b === 'normal')) painted = tilesOverlay(ids, newRects(), [], blend);
+      }
+    }
+  }
+  if (tileDirty && tileDirty.keys.length) (window as any).tpLastTileEdit = { painted, tp: !!tp, appended: tileDirty.appended, keys: tileDirty.keys.length };
+  if (tileDirty && tileDirty.keys.length && !painted) {
     let unknown = tileDirty.unknown;
     const rects = tileDirty.old.filter(Boolean) as { x: number; y: number; w: number; h: number }[];
     for (const k of tileDirty.keys) { const el = unitEl(k); if (el === undefined) unknown = true; else if (el) { const b = unitBox(el); if (b) rects.push(b); } }

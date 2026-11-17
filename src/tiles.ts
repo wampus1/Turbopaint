@@ -771,6 +771,101 @@ export function tilesAppend(ids: string[]): boolean {
     if (!layer || !layer.visible || layer.opacity !== 1 || (layer.blend && layer.blend !== 'normal') || layer.fx.length || layer.clip) return false;
     items.push({ it, M: store.worldMatrix(id) });
   }
+  return paintItems(L, items);
+}
+/**
+ * Paints these shapes over the tiles (a brush stroke that merged into a shape below everything it touches:
+ * the merged shape looks like the old one with the stroke painted on). The caller checks they're plain.
+ */
+export function tilesPaintOver(items: { it: PathItem; M: number[] }[]): boolean {
+  if (!active || !host || backdrop || !items.length) return false;
+  const L = cur(); if (!L) return false;
+  if (renderContextKey(store.doc, store.prefs.outlineView) !== ctxKey || store.prefs.outlineView) return false;
+  return paintItems(L, items);
+}
+/**
+ * Objects now on top of everything that aren't plain shapes (effects, shading, blend modes): each affected tile
+ * gets just these objects rendered (transparent around them) and drawn over its existing pixels, instead of
+ * the whole drawing underneath being redrawn. `quick` shapes are painted at once meanwhile (so a new stroke
+ * never blinks out while its full look is prepared). `blend`: the objects' own blend mode, applied when
+ * they're drawn onto the tile (their markup is then rendered without it). Cached levels just lose the tiles
+ * the change touches.
+ */
+export function tilesOverlay(ids: string[], rects: Rect[], quick: { it: PathItem; M: number[] }[] = [], blend = 'normal'): boolean {
+  if (!active || !host || backdrop || !ids.length || !rects.length) return false;
+  const L = cur(); if (!L) return false;
+  if (renderContextKey(store.doc, store.prefs.outlineView) !== ctxKey || store.prefs.outlineView) return false;
+  for (const id of ids) {
+    const f = store.find(id); if (!f) return false;
+    const layer = store.page.layers.find(l => l.items === f.parent);
+    if (!layer || !layer.visible || layer.opacity !== 1 || (layer.blend && layer.blend !== 'normal') || layer.fx.length || layer.clip) return false;
+    // everything after these objects in their layer must be part of the overlay, and no visible layer above
+    // may have content (they're on top of everything)
+    const li = store.page.layers.indexOf(layer);
+    if (store.page.layers.slice(li + 1).some(l => l.visible && l.items.length)) return false;
+  }
+  const want = new Set(ids);
+  const top = store.page.layers.filter(l => l.visible && l.items.length).pop();
+  if (!top) return false;
+  // the objects (with their shading runs) must be the last things drawn
+  let k = top.items.length - 1;
+  while (k >= 0 && (top.items[k].clip || want.has(top.items[k].id))) { if (!top.items[k].clip) want.delete(top.items[k].id); k--; }
+  if (want.size) return false;
+  if (quick.length) paintItems(L, quick); else { ver++; lastDirty = performance.now(); if (levels.length > 1) { levels.slice(0, -1).forEach(o => o.el.remove()); levels = [L]; } }
+  const target = ver;
+  const idSet = new Set(ids);
+  for (const C of cached) for (const [key, t] of [...C.tiles]) if (rects.some(r => hits(tileBox(C, t.i, t.j), r))) dropTile(C, key, t);
+  cached = cached.filter(C => { if (C.tiles.size) return true; C.el.remove(); return false; });
+  itemBoxes();
+  const todo: Tile[] = [];
+  for (const t of L.tiles.values()) {
+    const box = tileBox(L, t.i, t.j);
+    if (!rects.some(r => hits(r, box))) { if (t.ver === target - 1) t.ver = target; continue; }
+    if (!t.shown || t.dirty || t.stage === 0 || (t.ver !== target && t.ver !== target - 1)) continue;
+    t.ver = target; todo.push(t);
+  }
+  if (todo.length) {
+    // one picture of just these objects over all the affected tiles (one render, one decode), cut up into the
+    // tiles a few per frame
+    const s = L.z * dpr();
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const t of todo) { const b = tileBox(L, t.i, t.j); x0 = Math.min(x0, b.x); y0 = Math.min(y0, b.y); x1 = Math.max(x1, b.x + b.w); y1 = Math.max(y1, b.y + b.h); }
+    const R = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+    const pw = Math.round(R.w * s), ph = Math.round(R.h * s);
+    if (pw > 4096 || ph > 4096) { for (const t of todo) t.ver = -1; kick(); return true; } // too big at once: redraw normally
+    let svg = tileSVG(store.doc, store.page, R, pw, ph, { lite: false, cull: (it: Item) => idSet.has(it.id), cacheKey: ctxKey, outline: false, hidden: host.hidden(), decimate: decimateFor(L.z), clipTo: (it: Item) => clipRectFor(it, R) });
+    if (blend !== 'normal') svg = svg.replace(/mix-blend-mode:\s*[a-z-]+;?/g, '');
+    svg = clipFilters(svg, R);
+    const img = new Image(), url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+    img.src = url;
+    const redo = (t: Tile) => { t.ver = -1; kick(); };
+    img.decode().then(() => {
+      URL.revokeObjectURL(url);
+      const queue = todo.slice();
+      const drain = () => {
+        const t0 = performance.now();
+        while (queue.length && performance.now() - t0 < 6) {
+          const t = queue.shift()!;
+          if (!active || cur() !== L || !L.tiles.has(t.i + ',' + t.j) || !t.shown) continue;
+          // something else changed the tile meanwhile: redraw it properly instead
+          if (t.ver !== target || t.loading) { redo(t); continue; }
+          const b = tileBox(L, t.i, t.j), ctx = t.blk.ctx;
+          ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.beginPath(); ctx.rect(t.ox, t.oy, t.px, t.px); ctx.clip();
+          ctx.globalCompositeOperation = (blend === 'normal' ? 'source-over' : blend) as GlobalCompositeOperation;
+          ctx.drawImage(img, (b.x - R.x) * s, (b.y - R.y) * s, b.w * s, b.h * s, t.ox, t.oy, t.px, t.px);
+          ctx.restore();
+        }
+        if (queue.length) requestAnimationFrame(drain);
+      };
+      drain();
+    }, () => { URL.revokeObjectURL(url); todo.forEach(redo); });
+  }
+  boundsVer = -1;
+  kick();
+  return true;
+}
+function paintItems(L: Level, items: { it: PathItem; M: number[] }[]): boolean {
   ver++;
   lastDirty = performance.now();
   if (levels.length > 1) { levels.slice(0, -1).forEach(o => o.el.remove()); levels = [L]; }

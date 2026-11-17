@@ -94,6 +94,8 @@ class Store {
    * changes nothing). Caches keyed on objects can trust what they computed while it stays the same.
    */
   dataEpoch = 0;
+  /** Set around a commit: this object's change looks like these shapes painted over it (see tilesPaintOver). */
+  tilePaint: { key: string; gone?: string[]; /** render the object over the tiles (items: painted at once meanwhile) */ overlay?: boolean; items: { it: import('./model').PathItem; M: number[] }[] } | null = null;
   private quietSwitch = false;
   emit(what: string) { if (what === 'doc' && !this.quietSwitch) this.dataEpoch++; this.ls.forEach(f => f(what)); }
   /** Redraws without anything in the drawing having changed (e.g. a cached bitmap got sharper): caches stay valid. */
