@@ -307,6 +307,9 @@ export function booleanOp(op: BoolOp, united?: { g: paper.PathItem; pieces: Map<
     return toPaper(itemSub(f.item), local, f.item.rule);
   });
   const baseIdx = parent.indexOf(fs[0].item);
+  // shapes lying wholly inside another (eyes, markings, details inside a body) add nothing to a union: leave
+  // them out of the geometry (they're still merged away like the rest)
+  const unionGeoms = op === 'unite' && !united ? withoutContained(geoms) : geoms;
   if (op === 'unite' && !united && workersAvailable()) {
     // a big union (many detailed shapes) is computed by background workers, several at once, while the
     // app stays responsive; nothing is changed until it's done
@@ -316,8 +319,8 @@ export function booleanOp(op: BoolOp, united?: { g: paper.PathItem; pieces: Map<
       const ui = busy(`Merging ${fs.length} shapes…`);
       const job = (async () => {
         try {
-          const u = await uniteInWorkers(geoms.map(toGeo), f => ui.set(f * 0.85));
-          const g = fuseGeoms(geoms, undefined, fromGeo(u));
+          const u = await uniteInWorkers(unionGeoms.map(toGeo), f => ui.set(f * 0.85));
+          const g = fuseGeoms(unionGeoms, undefined, fromGeo(u));
           // each shading piece clipped to the merged shape, in parallel too
           const pieces = new Map<Item, paper.PathItem | null>();
           await Promise.all(shadingOf(fs, P0).map(async sh => {
@@ -365,7 +368,7 @@ export function booleanOp(op: BoolOp, united?: { g: paper.PathItem; pieces: Map<
   } else {
     let g = geoms[0];
     if (op === 'subtract') { for (let i = 1; i < geoms.length; i++) g = g.subtract(geoms[i]); }
-    else if (op === 'unite') g = united ? united.g : fuseGeoms(geoms);
+    else if (op === 'unite') g = united ? united.g : fuseGeoms(unionGeoms);
     else for (let i = 1; i < geoms.length; i++) g = (g as any)[op](geoms[i]);
     results = [{ g, style: op === 'unite' ? mergedStyle(fs.map(f => f.item), fs[0].item) : op === 'intersect' || op === 'exclude' ? fs[fs.length - 1].item : fs[0].item }];
   }
@@ -989,6 +992,29 @@ const childCount = (g: paper.PathItem) => (g instanceof paper.CompoundPath ? g.c
  * of every shape being merged into one ever-growing outline). Shapes that don't overlap anything are just
  * collected as extra pieces.
  */
+/**
+ * The shapes without those lying wholly inside another one (no crossing outlines and a point inside it):
+ * those change nothing in a union. Bounds are checked first, so only nested candidates are tested.
+ */
+export function withoutContained(gs: paper.PathItem[]): paper.PathItem[] {
+  if (gs.length < 3) return gs;
+  const area = (g: paper.PathItem) => g.bounds.width * g.bounds.height;
+  const order = gs.map((g, i) => ({ g, i, a: area(g) })).sort((x, y) => y.a - x.a);
+  const drop = new Set<number>();
+  for (let k = order.length - 1; k > 0; k--) {
+    const A = order[k];
+    let tests = 0;
+    for (let j = 0; j < k && tests < 6; j++) {
+      const B = order[j];
+      if (drop.has(B.i) || !B.g.bounds.contains(A.g.bounds)) continue;
+      tests++;
+      try {
+        if (!A.g.intersects(B.g) && B.g.contains(A.g.interiorPoint)) { drop.add(A.i); break; }
+      } catch { /* keep it */ }
+    }
+  }
+  return drop.size ? gs.filter((_, i) => !drop.has(i)) : gs;
+}
 export function uniteAll(gs: paper.PathItem[]): paper.PathItem {
   let list = gs.filter(Boolean);
   if (list.length <= 1) return list[0];

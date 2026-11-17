@@ -48,7 +48,8 @@ export const matStr = (m: Mat) => `matrix(${m.map(v => +v.toFixed(5)).join(' ')}
 
 // ---------- paths ----------
 export const P = (x: number, y: number, ix = 0, iy = 0, ox = 0, oy = 0, k?: PNode['k']): PNode => ({ x, y, ix, iy, ox, oy, k });
-const f = (n: number) => +n.toFixed(3);
+// 3 decimals (rounding by multiplication: same digits as toFixed for drawing purposes, several times faster)
+const f = (n: number) => Math.round(n * 1000) / 1000;
 
 export function subToD(sub: SubPath[]): string {
   let d = '';
@@ -135,14 +136,32 @@ export function decimateSub(sub: SubPath[], tol: number): SubPath[] {
  * contours are kept whole, and contours entirely outside are dropped. The rectangle should include room for
  * outlines and effects; the new edges along it then lie outside what the tile shows.
  */
+/** Each sub-path's point bounds (and whether it has curves), reused while the points are unchanged. */
+const subBoxCache = new WeakMap<object, { k: string; b: { x0: number; y0: number; x1: number; y1: number; curved: boolean }[] }>();
+function subBoxes(sub: SubPath[]) {
+  const k = subJSONKey(sub);
+  const c = subBoxCache.get(sub);
+  if (c && c.k === k && c.b.length === sub.length) return c.b;
+  const b = sub.map(s => {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, curved = false;
+    for (const p of s.pts) { if (p.x < x0) x0 = p.x; if (p.y < y0) y0 = p.y; if (p.x > x1) x1 = p.x; if (p.y > y1) y1 = p.y; if (p.ix || p.iy || p.ox || p.oy) curved = true; }
+    return { x0, y0, x1, y1, curved };
+  });
+  subBoxCache.set(sub, { k, b });
+  return b;
+}
 export function clipSubToRect(sub: SubPath[], r: Rect, tol = 0): SubPath[] {
   const x0 = r.x, y0 = r.y, x1 = r.x + r.w, y1 = r.y + r.h;
   const out: SubPath[] = [];
   const node = (x: number, y: number): PNode => ({ x, y, ix: 0, iy: 0, ox: 0, oy: 0 });
-  for (const s of sub) {
+  // (every tile asks this of every long path: the bounds come from a cache, not a pass over all points)
+  const boxes = sub.length > 1 || (sub[0] && sub[0].pts.length > 32) ? subBoxes(sub) : null;
+  for (let si = 0; si < sub.length; si++) {
+    const s = sub[si];
     const pts = s.pts; if (!pts.length) continue;
     let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity, curved = false;
-    for (const p of pts) { if (p.x < bx0) bx0 = p.x; if (p.y < by0) by0 = p.y; if (p.x > bx1) bx1 = p.x; if (p.y > by1) by1 = p.y; if (p.ix || p.iy || p.ox || p.oy) curved = true; }
+    if (boxes) { const q = boxes[si]; bx0 = q.x0; by0 = q.y0; bx1 = q.x1; by1 = q.y1; curved = q.curved; }
+    else for (const p of pts) { if (p.x < bx0) bx0 = p.x; if (p.y < by0) by0 = p.y; if (p.x > bx1) bx1 = p.x; if (p.y > by1) by1 = p.y; if (p.ix || p.iy || p.ox || p.oy) curved = true; }
     if (curved) {
       // handles can bulge past the points a little: compare with some room
       const m = Math.max(bx1 - bx0, by1 - by0) * 0.3;

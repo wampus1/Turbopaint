@@ -12,6 +12,7 @@
 // redrawn once the edit pauses. Dragging objects switches back to the live layers.
 import { store } from './store';
 import { tileSVG, renderContextKey } from './render';
+import { svgURL } from './svgurl';
 import { perfOn, currentAction } from './perfmodel';
 import { fastJSON } from './fastjson';
 import { unitsOf, measure, revealAll } from './reveal';
@@ -231,6 +232,7 @@ export function enterTiles() {
 /** Back to the live layers (before drags, page changes, or when tiles are no longer needed). */
 export function exitTiles(park = false) {
   if (!active || !host) return;
+  dropPrefetch();
   active = false;
   if (park && pageId) {
     const lv = [...levels, ...cached];
@@ -299,8 +301,110 @@ function newLevel() {
   levels.push(L);
   // keep at most one older level as the backdrop
   while (levels.length > 2) cacheLevel(levels.shift()!);
+  // a finished level at a higher zoom that covers the view (prepared while idle, see prefetch) is a sharp
+  // backdrop: shown scaled down until the new tiles are in, instead of the old level blown up
+  const scr = screenWorld();
+  const ci2 = cached.findIndex(c => c.z >= v.zoom * 0.999 && c.z <= v.zoom * 3 && covers(c, scr));
+  if (ci2 >= 0) {
+    const C = cached.splice(ci2, 1)[0];
+    levels.slice(0, -1).forEach(cacheLevel);
+    C.el.style.display = ''; C.seen = performance.now();
+    host!.root.insertBefore(C.el, el);
+    levels = [C, L];
+    placeLevel(C);
+    sharpUnder = L;
+    return;
+  }
   // after the frame that shows the switch/zoom (building it can take a moment on heavy drawings)
   requestAnimationFrame(() => { if (active && levels.includes(L) && !L.preview) makePreview(L); });
+}
+/** The level whose backdrop is a sharper (prefetched) level: its tiles skip the quick pass. */
+let sharpUnder: Level | null = null;
+/** Does this level have finished tiles over all of this world area? */
+function covers(C: Level, r: Rect): boolean {
+  const i0 = Math.floor((r.x * C.z - C.dx) / C.T), i1 = Math.floor(((r.x + r.w) * C.z - C.dx) / C.T);
+  const j0 = Math.floor((r.y * C.z - C.dy) / C.T), j1 = Math.floor(((r.y + r.h) * C.z - C.dy) / C.T);
+  if ((i1 - i0 + 1) * (j1 - j0 + 1) > 2000) return false;
+  for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { const t = C.tiles.get(i + ',' + j); if (!t || !t.shown || t.stage !== 2 || t.ver !== ver) return false; }
+  return true;
+}
+
+// ---------- prefetch ----------
+/*
+ * Idle, with everything on screen finished: the view at twice the zoom is prepared in the background, tile by
+ * tile, so zooming in shows a sharp picture straight away (scaled down) while the new zoom's tiles come in,
+ * instead of the current one blown up. Any edit, view change or other work stops it.
+ */
+let pre: { L: Level; queue: Tile[]; ver: number; view: string } | null = null;
+const MAX_PREFETCH_PX = 12e6; // device pixels prepared ahead at most (the whole view at 2.5× is often less)
+const viewKey = () => { const v = store.view; return v.zoom + ',' + v.x + ',' + v.y + ',' + store.page.id; };
+function dropPrefetch() { if (!pre) return; pre.L.el.remove(); pre = null; }
+let preWhy = '';
+(window as any).tpPrefetch = () => ({ why: preWhy, running: !!pre, left: pre?.queue.length });
+function maybePrefetch(L: Level) {
+  preWhy = 'state';
+  if (pre || !active || backdrop || levels.length > 1 || !host) return;
+  preWhy = 'busy';
+  if (performance.now() - lastDirty < 2000 || interacting() || inflight > 0) { setTimeout(() => { const C = cur(); if (C && !running) maybePrefetch(C); }, 1500); return; }
+  preWhy = 'unfinished';
+  for (const t of L.tiles.values()) if (t.near && (t.stage < 2 || t.ver !== ver || t.dirty || t.loading)) return;
+  preWhy = 'limits';
+  // 2.5×: a few steps of the wheel (a 2× level wouldn't cover three steps)
+  const z2 = L.z * 2.5;
+  if (z2 * dpr() > 48) return;
+  const scr = screenWorld();
+  if (cached.some(c => c.z >= L.z * 1.5 && c.z <= L.z * 3 && covers(c, scr))) return;
+  const i0 = Math.floor((scr.x * z2 - L.dx) / L.T), i1 = Math.floor(((scr.x + scr.w) * z2 - L.dx) / L.T);
+  const j0 = Math.floor((scr.y * z2 - L.dy) / L.T), j1 = Math.floor(((scr.y + scr.h) * z2 - L.dy) / L.T);
+  if ((i1 - i0 + 1) * (j1 - j0 + 1) * (L.T * dpr()) ** 2 > MAX_PREFETCH_PX) return;
+  const el = document.createElement('div');
+  el.className = 'tile-level'; el.style.display = 'none';
+  el.style.left = L.el.style.left; el.style.top = L.el.style.top;
+  const P: Level = { z: z2, vx: L.vx, vy: L.vy, dx: L.dx, dy: L.dy, T: L.T, B: L.B, el, tiles: new Map(), blocks: new Map(), seen: performance.now() };
+  host.root.insertBefore(el, host.root.firstChild);
+  const queue: Tile[] = [];
+  const cx = scr.x + scr.w / 2, cy = scr.y + scr.h / 2;
+  for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { const t = makeTile(P, i, j); t.near = false; P.tiles.set(i + ',' + j, t); const b = tileBox(P, i, j); t.d = Math.hypot(b.x + b.w / 2 - cx, b.y + b.h / 2 - cy); queue.push(t); }
+  queue.sort((a, b) => a.d - b.d);
+  pre = { L: P, queue, ver, view: viewKey() };
+  preWhy = 'started';
+  pumpPrefetch();
+}
+function pumpPrefetch() {
+  const S = pre; if (!S) return;
+  const go = () => {
+    if (pre !== S) return;
+    if (!active || S.ver !== ver || cur() === null) { dropPrefetch(); return; }
+    // the view moved: what was being prepared may not be what's wanted any more
+    if (viewKey() !== S.view) { dropPrefetch(); return; }
+    // busy (a gesture, the current view's own tiles): wait
+    if (interacting() || inflight > 0 || running) { setTimeout(go, 300); return; }
+    const t = S.queue.shift();
+    if (!t) {
+      // done: kept with the other cached levels, for when you zoom in
+      pre = null;
+      S.L.el.style.display = 'none';
+      cached = cached.filter(c => Math.abs(c.z / S.L.z - 1) >= 1e-6);
+      cached.push(S.L);
+      while (cached.length > MAX_CACHED_LEVELS) cached.shift()!.el.remove();
+      enforceBudget();
+      return;
+    }
+    const P = S.L, box = tileBox(P, t.i, t.j);
+    itemBoxes();
+    const svg = clipFilters(tileSVG(store.doc, store.page, box, t.px, t.px, { lite: false, cull: (it: Item) => { const b = ibox.get(it.id); return !b || hits(b, box); }, cacheKey: ctxKey, outline: store.prefs.outlineView, hidden: host!.hidden(), decimate: decimateFor(P.z), clipTo: (it: Item) => clipRectFor(it, box) }), box);
+    const img = new Image();
+    let url = '';
+    svgURL(svg).then(u => { url = u; img.src = u; return img.decode(); }).then(() => {
+      URL.revokeObjectURL(url);
+      if (pre !== S || S.ver !== ver) { if (pre === S) dropPrefetch(); return; }
+      drawBackground(P, t);
+      t.blk.ctx.drawImage(img, t.ox, t.oy, t.px, t.px);
+      t.stage = 2; t.ver = ver; t.shown = true;
+      setTimeout(go, 16);
+    }, () => { URL.revokeObjectURL(url); if (pre === S) dropPrefetch(); });
+  };
+  setTimeout(go, 50);
 }
 /*
  * The first pass: one low-resolution image of the whole view (no effects), drawn in one go as soon as the
@@ -605,7 +709,7 @@ function step() {
     // a sharp backdrop (the live drawing at about this zoom) isn't replaced by a rougher quick pass
     const crisp = backdrop && Math.abs(Math.log(L.z / backdropZ)) < Math.log(1.5);
     const underPreview = !!(L.preview && L.previewRect && hits(tileBox(L, t.i, t.j), L.previewRect));
-    const want: 1 | 2 = t.dirty || (t.covered && crisp) || underPreview || (t.stage >= 1 && t.ver === ver) || (CPU_RASTER && fullFits) ? 2 : 1;
+    const want: 1 | 2 = t.dirty || (t.covered && crisp) || (t.covered && sharpUnder === L && levels.length > 1) || underPreview || (t.stage >= 1 && t.ver === ver) || (CPU_RASTER && fullFits) ? 2 : 1;
     const t0 = performance.now();
     load(L, t, want);
     spent += performance.now() - t0;
@@ -624,7 +728,7 @@ function step() {
   progressChanged();
   const pending = [...L.tiles.values()].some(t => t.near && (t.stage < 2 || t.ver !== ver || t.loading));
   if (pending || zooming || backdrop || levels.length > 1) requestAnimationFrame(step);
-  else running = false;
+  else { running = false; if (sharpUnder === L) sharpUnder = null; setTimeout(() => { const C = cur(); if (C && !running) maybePrefetch(C); }, 2200); }
 }
 /** Point thinning for tiles at this zoom: a third of a device pixel, in steps (each step has its own markup cache). */
 function decimateFor(z: number): number | undefined {
@@ -690,10 +794,9 @@ function load(L: Level, t: Tile, stage: 1 | 2) {
   const svg = clipFilters(tileSVG(store.doc, store.page, box, px, px, { lite: stage === 1, cull: (it: Item) => { const b = ibox.get(it.id); return !b || hits(b, box); }, cacheKey: ctxKey, outline: store.prefs.outlineView, hidden: host!.hidden(), decimate: decimateFor(L.z), clipTo: (it: Item) => clipRectFor(it, box) }), box);
   const v0 = ver;
   const img = new Image();
-  const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
-  img.src = url;
   const myLoad = t.loadAt;
-  img.decode().then(() => {
+  let url = '';
+  svgURL(svg).then(u => { url = u; img.src = u; return img.decode(); }).then(() => {
     URL.revokeObjectURL(url);
     if (t.loadAt !== myLoad) return; // given up on (and retried) by the watchdog meanwhile
     inflight--; t.loadAt = undefined;
@@ -974,7 +1077,7 @@ function progressChanged() {
   if (k === lastProgressKey) return;
   lastProgress = now; lastProgressKey = k; store.emit('tiles');
 }
-(window as any).tpTiles = () => { const L = cur(); return { active, backdrop, levels: levels.length, cachedLevels: cached.length, cachedTiles: cached.reduce((a, c) => a + c.tiles.size, 0), T: tileT, tiles: L ? L.tiles.size : 0, blocks: L ? L.blocks.size : 0, progress: tileProgress(), ewma, gain: +gain.toFixed(2), live: live.size }; };
+(window as any).tpTiles = () => { const L = cur(); return { levelZ: levels.map(l => +l.z.toFixed(3)), cachedZ: cached.map(c => +c.z.toFixed(3) + ':' + c.tiles.size), sharpUnder: !!sharpUnder, active, backdrop, levels: levels.length, cachedLevels: cached.length, cachedTiles: cached.reduce((a, c) => a + c.tiles.size, 0), T: tileT, tiles: L ? L.tiles.size : 0, blocks: L ? L.blocks.size : 0, progress: tileProgress(), ewma, gain: +gain.toFixed(2), live: live.size }; };
 (window as any).tpTileSVG = (lite: boolean, k = 0, px = 64) => { const L = cur(); if (!L) return ''; itemBoxes(); const t = [...L.tiles.values()].sort((a, b) => a.d - b.d)[k]; const box = tileBox(L, t.i, t.j); return clipFilters(tileSVG(store.doc, store.page, box, px, px, { lite, cull: (it: Item) => { const b = ibox.get(it.id); return !b || hits(b, box); }, cacheKey: ctxKey, outline: store.prefs.outlineView, hidden: host!.hidden(), clipTo: (it: Item) => clipRectFor(it, box) }), box); };
 (window as any).tpTilesStuck = () => { const L = cur(); if (!L) return null; const v = [...L.tiles.values()].filter(t => t.vis && !(t.stage === 2 && t.shown)); return { n: v.length, running, inflight, gain, cool, credit, ver, sample: v.slice(0, 6).map(t => ({ i: t.i, j: t.j, stage: t.stage, loading: t.loading, ver: t.ver, shown: t.shown, dirty: t.dirty, covered: t.covered, near: t.near, img: !!t.img })) }; };
 (window as any).tpTilesPending = () => { const L = cur(); if (!L) return null; const pend = [...L.tiles.values()].filter(t => t.near && (t.stage < 2 || t.ver !== ver || t.loading)); return { running, ver, n: pend.length, levels: levels.length, backdrop, sample: pend.slice(0, 5).map(t => ({ i: t.i, j: t.j, stage: t.stage, ver: t.ver, loading: t.loading, vis: t.vis, dirty: t.dirty, covered: t.covered, shown: t.shown })) }; };
