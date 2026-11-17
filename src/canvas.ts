@@ -6,7 +6,7 @@ import { splitForDrag, Split } from './split';
 import { whenIdle, settleAfter, cancelSettle } from './idle';
 import { perfOn, noteRepaint, noteAction, setStageSize } from './perfmodel';
 import { initReveal, planReveal, revealAll, hiddenBoundsIn, revealId, panStarting, panEnded, measure as unitBox } from './reveal';
-import { initTiles, tilesActive, tilesWanted, enterTiles, exitTiles, tilesDirty, update as tilesUpdate, tilesBackdrop, tilesPageChanged, tilesAfterPageSwitch, previewDecimateFor } from './tiles';
+import { initTiles, tilesAppend, tilesActive, tilesWanted, enterTiles, exitTiles, tilesDirty, update as tilesUpdate, tilesBackdrop, tilesPageChanged, tilesAfterPageSwitch, previewDecimateFor } from './tiles';
 import { nearestAt } from './hit';
 import { patchBlocks, Slot } from './patch';
 import { tools, PEvt } from './tools/tool';
@@ -381,15 +381,18 @@ export function renderDoc() {
   clipFilterRegions();
   const units = toUnits(blocks);
   // tiles showing: find what changed, and where (before and after), so only those tiles are redrawn
-  let tileDirty: { keys: string[]; old: (ReturnType<typeof unitBox>)[]; unknown: boolean } | null = null;
+  let tileDirty: { keys: string[]; old: (ReturnType<typeof unitBox>)[]; unknown: boolean; appended: boolean } | null = null;
   if (tilesActive()) {
     const prev = new Map(lastUnits.map(u => [u.key, u]));
     const keys: string[] = [];
     for (const u of units) { const q = prev.get(u.key); if (!q || q.html !== u.html || (u.whole ? u.whole.s !== q.whole?.s : !!q.whole)) keys.push(u.key); prev.delete(u.key); }
     keys.push(...prev.keys());
     let unknown = false;
-    const old = keys.map(k => { const el = unitEl(k); if (el === undefined) unknown = true; return el ? unitBox(el) : null; });
-    tileDirty = { keys, old, unknown };
+    // only new objects, added on top of everything: painted straight onto the tiles (see tilesAppend)
+    const n = units.length, k = keys.length;
+    const appended = !prev.size && k > 0 && k <= n && keys.every((key, i) => key === units[n - k + i].key && !lastUnits.some(u => u.key === key)) && keys.every(key => !key.includes(':'));
+    const old = appended ? [] : keys.map(k => { const el = unitEl(k); if (el === undefined) unknown = true; return el ? unitBox(el) : null; });
+    tileDirty = { keys, old, unknown, appended };
   }
   const hintIds = store.liveHint && store.liveHint.length ? withClipRuns(store.liveHint) : null;
   if (hintIds && iso && iso.key === hintIds.join() && sameStructure(units, lastUnits, hintIds)) {
@@ -404,7 +407,7 @@ export function renderDoc() {
     patchChunks(units);
     if (hintIds) isolate(hintIds);
   }
-  if (tileDirty && tileDirty.keys.length) {
+  if (tileDirty && tileDirty.keys.length && !(tileDirty.appended && tilesAppend(tileDirty.keys))) {
     let unknown = tileDirty.unknown;
     const rects = tileDirty.old.filter(Boolean) as { x: number; y: number; w: number; h: number }[];
     for (const k of tileDirty.keys) { const el = unitEl(k); if (el === undefined) unknown = true; else if (el) { const b = unitBox(el); if (b) rects.push(b); } }

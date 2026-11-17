@@ -15,7 +15,8 @@ import { tileSVG, renderContextKey } from './render';
 import { perfOn, currentAction } from './perfmodel';
 import { fastJSON } from './fastjson';
 import { unitsOf, measure, revealAll } from './reveal';
-import type { Item } from './model';
+import type { Item, PathItem } from './model';
+import { subToD, subBounds, itemSub } from './geom';
 import type { Rect } from './geom';
 
 /*
@@ -723,9 +724,13 @@ export function tilesDirty(rects: Rect[], all = false) {
   if (all) { exitTiles(); return; }
   const L = cur(); if (!L) return;
   if (levels.length > 1) { levels.slice(0, -1).forEach(o => o.el.remove()); levels = [L]; }
-  // hidden zoom levels would show the old picture: forget them; cached tiles away from the view that the
-  // change touches are dropped (redrawn if you come back), the rest stay valid
-  cached.forEach(c => c.el.remove()); cached = [];
+  // cached tiles (other zoom levels, and away from the view) that the change touches are dropped (redrawn if
+  // you come back); the rest stay valid, so panning or zooming back after an edit doesn't redraw everything
+  cached = cached.filter(C => {
+    for (const [k, t] of [...C.tiles]) { if (rects.some(r => hits(tileBox(C, t.i, t.j), r))) dropTile(C, k, t); else if (t.ver === ver - 1) t.ver = ver; }
+    if (!C.tiles.size) { C.el.remove(); return false; }
+    return true;
+  });
   for (const [k, t] of [...L.tiles]) if (!t.near && rects.some(r => hits(tileBox(L, t.i, t.j), r))) dropTile(L, k, t);
   const units: { el: Element; b: Rect }[] = [];
   for (const c of host.chunks()) for (const el of unitsOf(c.g)) { const b = measure(el); if (b) units.push({ el, b }); }
@@ -742,6 +747,64 @@ export function tilesDirty(rects: Rect[], all = false) {
   for (const t of L.tiles.values()) if (!dirty.has(t) && t.ver === ver - 1) t.ver = ver;
   boundsVer = -1;
   kick();
+}
+
+/**
+ * New objects added on top of everything (a brush stroke, a shape just drawn): instead of redrawing every
+ * tile they cover from scratch (the whole drawing underneath, effects and all, which took seconds for a big
+ * stroke over a detailed costume), they're painted straight onto the tiles' existing pixels. Only plain
+ * filled/outlined paths qualify (what the canvas can paint exactly); returns false otherwise.
+ */
+export function tilesAppend(ids: string[]): boolean {
+  if (!active || !host || backdrop || !ids.length) return false;
+  const L = cur(); if (!L) return false;
+  if (renderContextKey(store.doc, store.prefs.outlineView) !== ctxKey || store.prefs.outlineView) return false;
+  const hidden = host.hidden();
+  const items: { it: PathItem; M: number[] }[] = [];
+  for (const id of ids) {
+    const f = store.find(id); if (!f) return false;
+    const it = f.item as PathItem;
+    if (it.type !== 'path' || it.clip || it.fx.length || (it.blend && it.blend !== 'normal') || !it.visible || hidden?.has(id) || it.wp?.length) return false;
+    if (it.fill.t !== 'solid' && it.fill.t !== 'none') return false;
+    if (it.stroke.t !== 'none' && (it.stroke.t !== 'solid' || (it.dash && it.dash.length))) return false;
+    const layer = store.page.layers.find(l => l.items === f.parent); // directly in a layer (not inside a group)
+    if (!layer || !layer.visible || layer.opacity !== 1 || (layer.blend && layer.blend !== 'normal') || layer.fx.length || layer.clip) return false;
+    items.push({ it, M: store.worldMatrix(id) });
+  }
+  ver++;
+  lastDirty = performance.now();
+  if (levels.length > 1) { levels.slice(0, -1).forEach(o => o.el.remove()); levels = [L]; }
+  const d = dpr();
+  const boxes = items.map(({ it, M }) => { const b = subBounds(itemSub(it), M as any); const pad = (it.stroke.t !== 'none' ? it.sw * Math.hypot(M[0], M[1]) : 0) + 2 / (L.z * d); return b ? { x: b.x - pad, y: b.y - pad, w: b.w + pad * 2, h: b.h + pad * 2 } : null; });
+  const paths = items.map(({ it }) => new Path2D(subToD(itemSub(it))));
+  // painted into the tiles on screen and the cached ones (other zoom levels, away from the view) alike
+  for (const Lv of [L, ...cached]) {
+    const s = Lv.z * d;
+    for (const t of Lv.tiles.values()) {
+      const box = tileBox(Lv, t.i, t.j);
+      const touched = boxes.some(b => b && hits(b, box));
+      if (!touched) { if (t.ver === ver - 1) t.ver = ver; continue; }
+      // not drawn yet (or still loading an older version): it will be drawn from the drawing as it is now
+      if (!t.shown || t.dirty || t.stage === 0 || t.ver !== ver - 1) continue;
+      const ctx = t.blk.ctx;
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.beginPath(); ctx.rect(t.ox, t.oy, t.px, t.px); ctx.clip();
+      items.forEach(({ it, M }, n) => {
+        const b = boxes[n]; if (!b || !hits(b, box)) return;
+        ctx.setTransform(s, 0, 0, s, t.ox - box.x * s, t.oy - box.y * s);
+        ctx.transform(M[0], M[1], M[2], M[3], M[4], M[5]);
+        ctx.globalAlpha = it.opacity ?? 1;
+        if (it.fill.t === 'solid') { ctx.fillStyle = it.fill.c; ctx.fill(paths[n], it.rule || 'nonzero'); }
+        if (it.stroke.t === 'solid' && it.sw > 0) { ctx.strokeStyle = it.stroke.c; ctx.lineWidth = it.sw; ctx.lineCap = it.cap; ctx.lineJoin = it.join; ctx.stroke(paths[n]); }
+      });
+      ctx.restore();
+      t.ver = ver;
+    }
+  }
+  boundsVer = -1;
+  kick();
+  return true;
 }
 
 // ---------- progress (shown in the status bar) ----------
