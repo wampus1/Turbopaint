@@ -84,8 +84,19 @@ export interface MenuItem { label?: string; key?: string; run?: () => void; disa
 export function menu(at: HTMLElement | { x: number; y: number }, items: MenuItem[], side: 'bottom' | 'right' = 'bottom') {
   const list = buildMenu(items);
   const p = popover(at, list, { cls: 'menu-pop', side });
-  if (!(at instanceof HTMLElement)) { p.el.style.left = Math.min(at.x, innerWidth - p.el.offsetWidth - 6) + 'px'; p.el.style.top = Math.min(at.y, innerHeight - p.el.offsetHeight - 6) + 'px'; }
-  else if (side === 'bottom') { const r = at.getBoundingClientRect(); p.el.style.left = Math.min(r.left, innerWidth - p.el.offsetWidth - 6) + 'px'; p.el.style.top = r.bottom + 2 + 'px'; }
+  // never past the window's edges: a menu that doesn't fit below its button opens above it (e.g. the add
+  // button at the bottom of the costume list), and one taller than the window scrolls
+  const H = p.el.offsetHeight, W = p.el.offsetWidth;
+  if (H > innerHeight - 12) { p.el.style.maxHeight = innerHeight - 12 + 'px'; p.el.style.overflowY = 'auto'; }
+  const h2 = Math.min(H, innerHeight - 12);
+  const clampY = (y: number) => Math.max(6, Math.min(innerHeight - h2 - 6, y));
+  if (!(at instanceof HTMLElement)) { p.el.style.left = Math.max(6, Math.min(at.x, innerWidth - W - 6)) + 'px'; p.el.style.top = clampY(at.y) + 'px'; }
+  else if (side === 'bottom') {
+    const r = at.getBoundingClientRect();
+    p.el.style.left = Math.max(6, Math.min(r.left, innerWidth - W - 6)) + 'px';
+    const below = r.bottom + 2, above = r.top - 2 - h2;
+    p.el.style.top = clampY(below + h2 <= innerHeight - 6 || above < 6 ? below : above) + 'px';
+  }
   return p;
 }
 function buildMenu(items: MenuItem[]): HTMLElement {
@@ -105,8 +116,11 @@ function buildMenu(items: MenuItem[]): HTMLElement {
         subEl = buildMenu(it.sub!); subEl.classList.add('submenu');
         ul.appendChild(subEl);
         const r = row.getBoundingClientRect(), ur = ul.getBoundingClientRect();
-        subEl.style.top = r.top - ur.top - 4 + 'px';
-        subEl.style.left = (r.right + 200 > innerWidth ? -subEl.offsetWidth : ur.width - 4) + 'px';
+        // beside its row, kept inside the window (shifted up when it would run past the bottom)
+        const sh = subEl.offsetHeight;
+        const top = Math.max(6, Math.min(innerHeight - sh - 6, r.top - 4));
+        subEl.style.top = top - ur.top + 'px';
+        subEl.style.left = (r.right + subEl.offsetWidth > innerWidth - 6 ? -subEl.offsetWidth : ur.width - 4) + 'px';
       });
     } else row.addEventListener('pointerenter', () => ul.querySelectorAll(':scope > .submenu').forEach(x => x.remove()));
     if (!it.disabled && it.run) row.addEventListener('click', e => { e.stopPropagation(); closePopover(); it.run!(); });
