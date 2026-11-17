@@ -49,14 +49,17 @@ let nextId = 1;
 function drain() {
   while (idle.length && queue.length) {
     const w = idle.pop()!, job = queue.shift()!, id = nextId++;
+    // a worker that can't start or crashes: fail the job (the caller then computes it on the page)
+    const onErr = () => { w.removeEventListener('message', onMsg); w.removeEventListener('error', onErr); clearTimeout(guard); job.rej(new Error('worker error')); };
+    const guard = window.setTimeout(onErr, 120000);
     const onMsg = (e: MessageEvent<{ id: number; r?: Geo; err?: string }>) => {
       if (e.data.id !== id) return;
-      w.removeEventListener('message', onMsg);
+      w.removeEventListener('message', onMsg); w.removeEventListener('error', onErr); clearTimeout(guard);
       idle.push(w);
       if (e.data.err || !e.data.r) job.rej(new Error(e.data.err || 'failed')); else job.res(e.data.r);
       drain();
     };
-    w.addEventListener('message', onMsg);
+    w.addEventListener('message', onMsg); w.addEventListener('error', onErr);
     w.postMessage({ id, op: job.op, a: job.a, b: job.b }, [...job.a.subs, ...job.b.subs].map(s => s.d.buffer));
   }
 }
