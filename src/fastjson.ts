@@ -26,9 +26,26 @@ function checksum(sub: SubPath[]): { a: number; b: number; n: number } {
   }
   return { a, b, n: n + sub.length * 1e7 };
 }
+/*
+ * Within one version of the drawing (see store.dataEpoch) a point list can't change, so its checksum is
+ * computed once per version, not once per consumer (undo snapshot, render key, thumbnails, path data…).
+ */
+let epochOf: () => number = () => -1;
+export function setJsonEpoch(f: () => number) { epochOf = f; }
+const sumMemo = new WeakMap<object, { epoch: number; a: number; b: number; n: number }>();
+function checksumMemo(sub: SubPath[]): { a: number; b: number; n: number } {
+  const ep = epochOf();
+  const m = sumMemo.get(sub);
+  if (m && ep >= 0 && m.epoch === ep) return m;
+  const c = checksum(sub);
+  if (ep >= 0) sumMemo.set(sub, { epoch: ep, ...c });
+  return c;
+}
+/** A short key that changes whenever the point list's points change. */
+export function subJSONKey(sub: SubPath[]): string { const c = checksumMemo(sub); return c.n + ':' + c.a + ':' + c.b; }
 /** JSON of a point list, reused while its points are unchanged. */
 export function subJSON(sub: SubPath[]): string {
-  const c = checksum(sub);
+  const c = checksumMemo(sub);
   const e = subCache.get(sub);
   if (e && e.a === c.a && e.b === c.b && e.n === c.n) return e.json;
   const json = JSON.stringify(sub);

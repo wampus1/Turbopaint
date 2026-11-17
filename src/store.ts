@@ -1,5 +1,5 @@
 import { Doc, Item, Layer, Page, Paint, newDoc, solid, NONE, GroupItem, Mat, IDENTITY, PathItem } from './model';
-import { fastJSON } from './fastjson';
+import { fastJSON, setJsonEpoch } from './fastjson';
 import { Rect, mul, unionRect, rectCorners, ptsBounds, Pt } from './geom';
 
 type Listener = (what: string) => void;
@@ -213,6 +213,8 @@ class Store {
    * string, so each undo step only costs memory for what changed (instead of a full copy of the document).
    */
   private snap(): Snap {
+    // a snapshot must see in-place edits made since the last change event: start a new data version first
+    this.dataEpoch++;
     const prev = this.current;
     const pool = new Map<string, string>();
     for (const pg of prev.pages) for (const l of pg.layers) for (const it of l.items) pool.set(it, it);
@@ -354,5 +356,6 @@ export function findIn(items: Item[], id: string, path: GroupItem[]): { item: It
 }
 
 export const store = new Store();
+setJsonEpoch(() => store.dataEpoch);
 store.fixPerfMode();
 (window as any).tpStore = store;

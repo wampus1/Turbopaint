@@ -103,6 +103,16 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 - *Interactive layer split*: when you drag, scale, rotate or reshape, or make a live edit (colour picker, Properties), the objects involved move into their own layer. Only their chunk is divided, so starting a drag is cheap. Moving is pure compositing, scaling and rotating are GPU-transformed and redrawn sharp when you pause, and live edits redraw only the edited objects.
 - *Incremental canvas*: each object's markup is cached. Hinted live edits re-check only the objects they touch. Unhinted live edits check the selection every frame plus a rotating slice of everything else, and run a full check as soon as the edit pauses or is committed. Added or removed objects always show at once.
 - *Pan & zoom on the GPU*, settling sharp after several quiet frames.
+- *Dragging many heavy objects*: measured dragging all 32 top-level groups of the reported drawing (patterns, Distort, shading), on a machine without a GPU.
+
+  | | Before | After |
+  |---|---|---|
+  | Frames over 50 ms during the drag | 30 | 3 |
+  | Freeze on release | 583 ms | about 245 ms |
+
+  - *The dragged layer keeps its own layer when drawing without a GPU*: other layers are merged to save CPU blending, but the dragged layer is moved every frame, and repainting its content (effects and all) every frame cost far more than one blend.
+  - *A plain move doesn't rewrite points*: a path's placement changes and its points stay as they are, so the path data, JSON, bounds and hit-test outlines cached on them stay valid. It used to bake the move into every point (194,000 points when moving the whole drawing).
+  - *Cached per point list*: path data text is cached per point list. The point checksum and the render context key (which covers the whole pattern/brush/symbol library) are computed once per change instead of once per consumer.
 - *Opening costumes*: measured on the reported drawing, from clicking a costume to seeing it.
 
   | | Before | After |

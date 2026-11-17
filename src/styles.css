@@ -184,6 +184,9 @@ kbd { font-family: inherit; font-size: 0.625rem; font-weight: bold; padding: 1px
 .art-stack.tiled > svg.chunk { visibility: hidden; }
 /* drawing on the CPU (gpu.ts): separate layers cost a CPU blend each per frame, so keep them in one */
 [data-render="cpu"] .art-stack > svg, [data-render="cpu"] .stage svg.overlay, [data-render="cpu"] .art-stack > .page-shadow, [data-render="cpu"] .tile-level { will-change: auto; }
+/* …except what's being dragged: moving its own layer costs one blend per frame, repainting its content every
+   frame (effects and all) costs far more */
+[data-render="cpu"] .art-stack > svg.art-live, [data-render="cpu"] .art-stack > svg.art-above { will-change: transform; }
 .art-stack > svg.art-top, .art-stack > svg.art-live, .art-stack > svg.art-above { pointer-events: none; }
 .stage svg.overlay { pointer-events: none; overflow: visible; will-change: transform; } /* own layer: redrawing handles never repaints the page */
 .assets-svg { position: absolute; width: 0; height: 0; }

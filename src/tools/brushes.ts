@@ -440,7 +440,7 @@ function smoothStep(c: Pt, amount: number) {
   const r = smoothRadius();
   for (const id of smoothTargets) {
     const it = store.get(id) as PathItem | null; if (!it) continue;
-    const Pi = inv(store.parentMatrix(id));
+    const Pi = inv(store.worldMatrix(id)); // the path's own points (it may carry its own placement)
     const cl = { x: Pi[0] * c.x + Pi[2] * c.y + Pi[4], y: Pi[1] * c.x + Pi[3] * c.y + Pi[5] };
     const rr = r * Math.sqrt(Math.abs(Pi[0] * Pi[3] - Pi[1] * Pi[2]));
     for (const sub of it.sub) {

@@ -1,6 +1,7 @@
-import { Doc, Item, Layer, Page, Paint, fontCss, Effect, PatternPaint, CustomPattern, PathItem } from './model';
+import { Doc, Item, Layer, Page, Paint, fontCss, Effect, PatternPaint, CustomPattern, PathItem, SubPath } from './model';
 import { fastJSON } from './fastjson';
-import { itemSub, matStr, subToD, isIdentity, subBounds, decimateSub, clipSubToRect } from './geom';
+import { itemSub, matStr, subToD as subToDRaw, isIdentity, subBounds, decimateSub, clipSubToRect } from './geom';
+import { subJSONKey } from './fastjson';
 import { buildFilter, syncPatterns, customPatterns, builtinBody } from './effects';
 import { widthOutlineD } from './width';
 import { parseColor } from './color';
@@ -15,6 +16,19 @@ interface CacheEntry { key: string; ctx: string; s: string; defs: string[] }
  * Each object's markup, kept for a few render styles at once (the canvas, thumbnails/navigator, exports),
  * so drawing a thumbnail doesn't throw away the canvas's cached markup and vice versa.
  */
+/*
+ * Path data of each point list, reused while its points are unchanged: moving, recolouring or adding effects
+ * to a long brush stroke doesn't change its points, and rebuilding the path text was most of the cost.
+ */
+const dCache = new WeakMap<object, { k: string; d: string }>();
+function subToD(sub: SubPath[]): string {
+  const k = subJSONKey(sub);
+  const e = dCache.get(sub);
+  if (e && e.k === k) return e.d;
+  const d = subToDRaw(sub);
+  dCache.set(sub, { k, d });
+  return d;
+}
 /** Object JSON (cache keys) remembered across renders while the drawing hasn't changed at all. */
 const epochKeys = new WeakMap<object, { epoch: number; k: string }>();
 let dataEpoch: () => number = () => -1;
@@ -35,7 +49,16 @@ const maskCache = new StyleCache();
 const overCache = new StyleCache();
 const mdefCache = new StyleCache();
 /** Everything outside an object that can change how it renders (pattern tiles, symbols, brushes, fonts, assets). */
+const ctxMemo = new Map<string, { epoch: number; doc: Doc; k: string }>();
 export function renderContextKey(doc: Doc, outline: boolean): string {
+  // the same until the drawing changes (it stringifies the whole pattern/symbol/brush library)
+  const m = ctxMemo.get(outline ? 'o' : 'n');
+  if (m && m.doc === doc && m.epoch === dataEpoch() && dataEpoch() >= 0) return m.k;
+  const k = renderContextKey0(doc, outline);
+  ctxMemo.set(outline ? 'o' : 'n', { epoch: dataEpoch(), doc, k });
+  return k;
+}
+function renderContextKey0(doc: Doc, outline: boolean): string {
   const lib = doc.pages.filter(p => p.pattern || p.symbol || p.brush);
   const k = `${outline ? 1 : 0}|${JSON.stringify(doc.patterns || [])}|${fastJSON(lib)}|${JSON.stringify(doc.fonts || [])}|${Object.keys(doc.assets).length}`;
   // short hash so per-object checks compare a few characters, not the whole library

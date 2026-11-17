@@ -19,6 +19,9 @@ export function transformPaint(p: Paint, M: Mat) {
 export function applyTransform(it: Item, M: Mat, scaleStrokes = store.opts.scaleStrokes) {
   const det = Math.sqrt(Math.abs(M[0] * M[3] - M[1] * M[2]));
   if (it.type === 'path') {
+    // a plain move only changes where the path sits: keep its points (and everything cached on them: path
+    // data, JSON, bounds), so moving a long brush stroke, or a whole drawing, costs next to nothing
+    if (M[0] === 1 && M[1] === 0 && M[2] === 0 && M[3] === 1 && !it.shape) { it.m = mul(M, it.m); return; }
     const full = mul(M, it.m);
     const movePaints = (T: Mat) => { transformPaint(it.fill, T); transformPaint(it.stroke, T); };
     if (scaleStrokes) it.sw *= det;
