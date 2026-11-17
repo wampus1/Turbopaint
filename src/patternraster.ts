@@ -63,7 +63,7 @@ function request(id: string, key: string, vb: number[], body: string, px: number
       while (list.length > 3) list.shift();
       cache.set(id, list);
       version++;
-      store.emit('doc'); // re-render: objects using this pattern switch to the bitmap
+      store.refresh(); // re-render (nothing in the drawing changed): objects using this pattern switch to the bitmap
       store.emit('patternbitmap'); // tiles drawn with a blurrier one are redrawn
     } catch { /* stays vector */ } finally { pending.delete(tag); }
   };
@@ -81,7 +81,7 @@ store.on(w => {
   zt = window.setTimeout(() => {
     // a different zoom wants a different size: re-render so the defs pick the right one (made if needed)
     let changed = false;
-    for (const [id, src] of sources) { const want = wantedPx(src.worldW); const list = (cache.get(id) || []).filter(e => e.key === src.key); const fit = list.filter(e => e.px >= want).sort((a, b) => a.px - b.px)[0]; if (!fit) request(id, src.key, src.vb, src.body, want); else if (fit.px !== lastPicked.get(id)) { lastPicked.set(id, fit.px); changed = true; } }
-    if (changed) store.emit('doc');
+    for (const [id, src] of sources) { const want = wantedPx(src.worldW); const list = (cache.get(id) || []).filter(e => e.key === src.key); const fit = list.filter(e => e.px >= want).sort((a, b) => a.px - b.px)[0]; if (!fit) request(id, src.key, src.vb, src.body, want); else if (fit.px !== lastPicked.get(id)) { if (lastPicked.has(id)) changed = true; lastPicked.set(id, fit.px); } }
+    if (changed) store.refresh();
   }, 300);
 });

@@ -1,11 +1,12 @@
 import { store } from './store';
-import { renderPageBlocks, renderContextKey, RBlock } from './render';
+import { renderPageBlocks, renderContextKey, RBlock, setDataEpoch, warmPage } from './render';
+setDataEpoch(() => store.dataEpoch);
 import { withClipRuns, clipBaseId } from './ops';
 import { splitForDrag, Split } from './split';
 import { whenIdle, settleAfter, cancelSettle } from './idle';
 import { perfOn, noteRepaint, noteAction, setStageSize } from './perfmodel';
 import { initReveal, planReveal, revealAll, hiddenBoundsIn, revealId, panStarting, panEnded, measure as unitBox } from './reveal';
-import { initTiles, tilesActive, tilesWanted, enterTiles, exitTiles, tilesDirty, update as tilesUpdate, tilesBackdrop } from './tiles';
+import { initTiles, tilesActive, tilesWanted, enterTiles, exitTiles, tilesDirty, update as tilesUpdate, tilesBackdrop, tilesPageChanged, tilesAfterPageSwitch, previewDecimateFor } from './tiles';
 import { nearestAt } from './hit';
 import { patchBlocks, Slot } from './patch';
 import { tools, PEvt } from './tools/tool';
@@ -307,6 +308,40 @@ function unitEl(key: string): Element | null | undefined {
   if (key.startsWith('o:')) return artStack.querySelector(`.chunk [data-overlay-of="${CSS.escape(key.slice(2))}"]`);
   return document.getElementById('el-' + key);
 }
+/*
+ * Costumes you haven't opened yet are prepared in idle time: each object's markup is built and cached a
+ * slice at a time (never more than the idle time the browser offers), so opening a heavy costume the first
+ * time only has to put it on screen. Starts a few seconds after the drawing loads or changes.
+ */
+let warmJob: { epoch: number; it: Generator<void>; pages: string[] } | null = null;
+function warmStep(dl: { timeRemaining(): number }) {
+  if (!warmJob || warmJob.epoch !== store.dataEpoch) { warmJob = null; return; }
+  while (dl.timeRemaining() > 3) {
+    const r = warmJob.it.next();
+    if (!r.done) continue;
+    const next = warmJob.pages.shift();
+    if (!next) { warmJob = null; return; }
+    // pages are queued twice: their canvas markup, then the thinned markup their quick first image uses
+    const [id, kind] = next.split('|');
+    const pg = store.doc.pages.find(p => p.id === id);
+    if (pg) warmJob.it = warmPage(store.doc, pg, renderContextKey(store.doc, store.prefs.outlineView), store.prefs.outlineView, kind === 'D' ? previewDecimateFor(pg) : undefined);
+  }
+  scheduleWarm();
+}
+function scheduleWarm() {
+  const ric = (window as any).requestIdleCallback as ((cb: (d: { timeRemaining(): number }) => void, o?: { timeout: number }) => number) | undefined;
+  if (ric) ric(warmStep, { timeout: 4000 });
+}
+store.on(w => {
+  if (w !== 'doc' && w !== 'pages') return;
+  whenIdle('warm-pages', () => {
+    const others = store.doc.pages.filter(p => p.id !== store.page.id && !p.pattern && !p.brush && !p.symbol).map(p => p.id);
+    if (!others.length) return;
+    const first = store.doc.pages.find(p => p.id === others[0])!;
+    warmJob = { epoch: store.dataEpoch, it: warmPage(store.doc, first, renderContextKey(store.doc, store.prefs.outlineView), store.prefs.outlineView), pages: [others[0] + '|D', ...others.slice(1).flatMap(id => [id, id + '|D'])] };
+    scheduleWarm();
+  }, 2500);
+});
 /** Forces the next render to rebuild the canvas from scratch. */
 export function resetCanvasCache() {
   exitTiles();
@@ -331,6 +366,7 @@ function isolate(ids: string[]) {
 }
 export function renderDoc() {
   const p = store.page;
+  tilesPageChanged(); // another costume: park this one's tiles
   if (store.liveHint || store.liveUnhinted) noteAction(pressed && !pressed.pan ? 'draw' : 'edit');
   if (!store.liveHint) endIsolation();
   // hinted live update (e.g. recolouring the selection): only those objects, their shading and the groups holding them can have changed
@@ -796,7 +832,7 @@ store.on(w => {
   else if (w === 'view') applyView();
   else if (w === 'selection' || w === 'tool') { requestOverlay(); cursorUpdate(); }
   else if (w === 'assets') renderAssets();
-  else if (w === 'fit') fit();
+  else if (w === 'fit') { fit(); tilesAfterPageSwitch(); }
 });
 new ResizeObserver(() => { sizeArt(); requestOverlay(); }).observe(stage);
 

@@ -13,6 +13,7 @@
 import { store } from './store';
 import { tileSVG, renderContextKey } from './render';
 import { perfOn, currentAction } from './perfmodel';
+import { fastJSON } from './fastjson';
 import { unitsOf, measure, revealAll } from './reveal';
 import type { Item } from './model';
 import type { Rect } from './geom';
@@ -80,6 +81,40 @@ let levels: Level[] = []; // [..., previous, current]
  * memory budget throws out the longest-unseen tiles first (hidden zoom levels before the current one).
  */
 let cached: Level[] = [];
+/*
+ * Each costume keeps its finished tiles (all zoom levels) when you switch to another one, hidden, together with
+ * a signature of its content: switching back shows it instantly if nothing changed. A few costumes are kept.
+ */
+const parked = new Map<string, { levels: Level[]; sig: string; ctx: string }>();
+const MAX_PARKED = 3;
+function pageSig(pg: { layers: unknown; w: number; h: number; bg?: string | null } | undefined): string {
+  if (!pg) return '';
+  const s = fastJSON(pg.layers);
+  let h1 = 0x811c9dc5, h2 = 7;
+  const step = s.length > 200000 ? Math.floor(s.length / 200000) : 1;
+  for (let i = 0; i < s.length; i += step) { const c = s.charCodeAt(i); h1 = Math.imul(h1 ^ c, 16777619); h2 = (h2 * 31 + c) | 0; }
+  return `${s.length}:${h1 >>> 0}:${h2}:${pg.w}x${pg.h}:${pg.bg || ''}`;
+}
+/** The costume changed while tiles were showing: its tiles are parked (see above) and tiles go off. */
+let seenPage = '';
+export function tilesPageChanged(): boolean {
+  const changed = store.page.id !== seenPage;
+  if (changed && seenPage) freshPage = true;
+  seenPage = store.page.id;
+  if (!active || store.page.id === pageId) return false;
+  exitTiles(true);
+  return true;
+}
+/*
+ * Just switched costume: if the new one is heavy enough for tiles, tiles take over straight away and the
+ * live layers are never shown (painting them once, effects and all, is the slow part of opening a costume).
+ */
+let freshPage = false;
+export function tilesAfterPageSwitch() {
+  if (!freshPage) return;
+  if (!active && tilesWanted()) enterTiles();
+  freshPage = false;
+}
 const MAX_PX = 32e6; // device pixels kept, all levels together (about 128 MB)
 const MAX_CACHED_LEVELS = 4;
 let tileT = 128; // css px per tile side (adapts to measured cost)
@@ -145,7 +180,12 @@ export function enterTiles() {
   revealAll();
   const v = store.view, { mx, my } = host.margins(), st = host.size();
   backdrop = true; backdropRect = null;
-  for (const c of host.chunks()) {
+  if (freshPage) {
+    // a costume that was never drawn: nothing to keep as a backdrop, keep its live layers hidden from the start
+    backdrop = false;
+    host.root.parentElement!.classList.add('tiled');
+  }
+  for (const c of backdrop ? host.chunks() : []) {
     const ly = c.lay; if (!ly) continue;
     c.svg.dataset.ownTransform = '1';
     // only what was on screen is drawn: don't let the browser draw more of the frozen layers
@@ -158,13 +198,38 @@ export function enterTiles() {
   ctxKey = renderContextKey(store.doc, store.prefs.outlineView);
   pageId = store.page.id;
   ver++;
+  // been on this costume before (and it hasn't changed)? its tiles come back
+  const pk = parked.get(pageId);
+  if (pk) {
+    parked.delete(pageId);
+    if (pk.ctx === ctxKey && pk.sig === pageSig(store.page)) {
+      for (const L of pk.levels) for (const t of L.tiles.values()) { t.ver = ver; t.near = false; t.vis = false; }
+      cached = pk.levels;
+    } else pk.levels.forEach(L => L.el.remove());
+  }
   newLevel();
   update();
 }
 /** Back to the live layers (before drags, page changes, or when tiles are no longer needed). */
-export function exitTiles() {
+export function exitTiles(park = false) {
   if (!active || !host) return;
   active = false;
+  if (park && pageId) {
+    const lv = [...levels, ...cached];
+    levels = []; cached = [];
+    const keep: Level[] = [];
+    for (const L of lv) {
+      for (const [k, t] of L.tiles) if (t.stage < 2 || t.dirty || t.ver !== ver) dropTile(L, k, t);
+      L.preview?.remove(); L.preview = undefined; L.previewRect = undefined;
+      L.el.style.display = 'none';
+      if (L.tiles.size) keep.push(L); else L.el.remove();
+    }
+    if (keep.length) {
+      const pg = store.doc.pages.find(p => p.id === pageId);
+      parked.set(pageId, { levels: keep, sig: pageSig(pg), ctx: ctxKey });
+      while (parked.size > MAX_PARKED) { const [k, v] = parked.entries().next().value!; v.levels.forEach(L => L.el.remove()); parked.delete(k); }
+    }
+  }
   for (const [el] of live) unLive(el);
   live.clear();
   const wasBackdrop = backdrop;
@@ -202,6 +267,8 @@ function newLevel() {
     host!.root.appendChild(L.el); // on top
     levels.push(L);
     while (levels.length > 2) cacheLevel(levels.shift()!);
+    // part of the view not cached (e.g. it was left before it finished): the quick image covers it meanwhile
+    requestAnimationFrame(() => { if (active && levels.includes(L) && !L.preview && [...L.tiles.values()].filter(t => t.vis).some(t => t.stage < 2) || (active && levels.includes(L) && !L.preview && ![...L.tiles.values()].some(t => t.vis))) makePreview(L); });
     return;
   }
   const el = document.createElement('div');
@@ -214,20 +281,29 @@ function newLevel() {
   levels.push(L);
   // keep at most one older level as the backdrop
   while (levels.length > 2) cacheLevel(levels.shift()!);
-  makePreview(L);
+  // after the frame that shows the switch/zoom (building it can take a moment on heavy drawings)
+  requestAnimationFrame(() => { if (active && levels.includes(L) && !L.preview) makePreview(L); });
 }
 /*
  * The first pass: one low-resolution image of the whole view (no effects), drawn in one go as soon as the
  * level exists. Sharper than the previous zoom scaled up, and far cheaper than a quick pass per tile. Full
  * detail tiles then replace it square by square; it's removed once they cover the view.
  */
+/** The point thinning the quick image of a page uses when the page is opened (fitted to the view). */
+export function previewDecimateFor(pg: { w: number; h: number }): number | undefined {
+  const st = host?.size(); if (!st) return undefined;
+  const z = Math.min((st.w - 80) / pg.w, (st.h - 80) / pg.h), k = z * dpr() > 6 ? 4 : 3;
+  return decimateFor(z / k);
+}
 function makePreview(L: Level) {
   const scr = screenWorld(), st = host!.size(), d = dpr();
   const k = L.z * d > 6 ? 4 : 3; // resolution divisor
   const w = Math.max(16, Math.round(st.w * d / k)), h = Math.max(16, Math.round(st.h * d / k));
   itemBoxes();
   const box = scr;
-  const svg = clipFilters(tileSVG(store.doc, store.page, box, w, h, { lite: true, cull: (it: Item) => { const b = ibox.get(it.id); return !b || hits(b, box); }, cacheKey: ctxKey, outline: store.prefs.outlineView, hidden: host!.hidden(), decimate: decimateFor(L.z / k), clipTo: (it: Item) => clipRectFor(it, box) }), box);
+  // clipping each object to the view only pays off zoomed in; with the whole page in view there's nothing to cut
+  const p0 = store.page, wholePage = box.x <= 0 && box.y <= 0 && box.x + box.w >= p0.w && box.y + box.h >= p0.h;
+  const svg = clipFilters(tileSVG(store.doc, store.page, box, w, h, { lite: true, cull: (it: Item) => { const b = ibox.get(it.id); return !b || hits(b, box); }, cacheKey: ctxKey, outline: store.prefs.outlineView, hidden: host!.hidden(), decimate: decimateFor(L.z / k), clipTo: wholePage ? undefined : (it: Item) => clipRectFor(it, box) }), box);
   const img = new Image();
   const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
   img.src = url;
@@ -389,7 +465,8 @@ try {
 /** Re-evaluates which tiles the view needs and starts the drawing loop. */
 export function update() {
   if (!active || !host) return;
-  if (!tilesWanted() || store.page.id !== pageId) { exitTiles(); return; }
+  if (store.page.id !== pageId) { exitTiles(true); return; }
+  if (!tilesWanted()) { exitTiles(); return; }
   levels.forEach(placeLevel);
   placeBackdrop();
   if (live.size) clipLive();

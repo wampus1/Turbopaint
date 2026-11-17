@@ -15,12 +15,18 @@ interface CacheEntry { key: string; ctx: string; s: string; defs: string[] }
  * Each object's markup, kept for a few render styles at once (the canvas, thumbnails/navigator, exports),
  * so drawing a thumbnail doesn't throw away the canvas's cached markup and vice versa.
  */
+/** Object JSON (cache keys) remembered across renders while the drawing hasn't changed at all. */
+const epochKeys = new WeakMap<object, { epoch: number; k: string }>();
+let dataEpoch: () => number = () => -1;
+export function setDataEpoch(f: () => number) { dataEpoch = f; }
 class StyleCache {
   private m = new WeakMap<object, CacheEntry[]>();
   get(o: object, ctx: string): CacheEntry | undefined { return this.m.get(o)?.find(e => e.ctx === ctx); }
   set(o: object, e: CacheEntry) {
     const list = (this.m.get(o) || []).filter(x => x.ctx !== e.ctx);
-    list.unshift(e); if (list.length > 3) list.length = 3;
+    // canvas, thumbnails, exports and a few zoom-dependent tile variants: room for all of them, so the tiles'
+    // variants never push the canvas's own entry out
+    list.unshift(e); if (list.length > 7) list.length = 7;
     this.m.set(o, list);
   }
 }
@@ -178,7 +184,17 @@ class Ctx {
   }
   /** Per-render memo of each object's JSON (its cache key). */
   private keys = new Map<object, string>();
-  private keyOf(it: object) { let k = this.keys.get(it); if (k === undefined) { k = fastJSON(it); this.keys.set(it, k); } return k; }
+  private keyOf(it: object) {
+    let k = this.keys.get(it);
+    if (k === undefined) {
+      // computed since the last change to the drawing? then it's still right (e.g. switching costumes)
+      const e = epochKeys.get(it);
+      if (e && e.epoch === dataEpoch()) k = e.k;
+      else { k = fastJSON(it); epochKeys.set(it, { epoch: dataEpoch(), k }); }
+      this.keys.set(it, k);
+    }
+    return k;
+  }
   /** Set while rendering something that must not be cached (symbols put shared defs in <defs>). */
   private noCache = false;
   item(it: Item): string {
@@ -341,6 +357,11 @@ function layerBlock(open: string, kids: string[]): RBlock {
   return { open, kids, get s() { return full ??= open + kids.join('') + '</g>'; } };
 }
 /** Page content split into blocks, plus each <defs> entry separately (for incremental canvas updates). */
+/** Builds (and caches) each object's canvas markup for a page, one object per step (for idle-time warm-up). */
+export function* warmPage(doc: Doc, page: Page, cacheKey: string, outline: boolean, decimate?: number): Generator<void> {
+  const c = new Ctx(doc, decimate ? { cache: cacheKey + '|D' + decimate, outline, noSync: true, decimate } : { cache: cacheKey, outline, noSync: true });
+  for (const l of page.layers) for (const it of l.items) { c.item(it); yield; }
+}
 export function renderPageBlocks(doc: Doc, page: Page, o: RenderOpts = {}): { defs: string[]; blocks: RBlock[] } {
   const c = new Ctx(doc, o);
   const blocks = c.pageBlocks(page);

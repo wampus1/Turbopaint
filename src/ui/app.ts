@@ -684,7 +684,13 @@ export function buildApp(root: HTMLElement) {
 const applyFill = (p: any) => (i: any) => { if (i.type === 'group') i.children.forEach(applyFill(p)); else if (i.type !== 'image' && i.type !== 'symbol') i.fill = JSON.parse(JSON.stringify(p)); };
 const applyStroke = (p: any) => (i: any) => { if (i.type === 'group') i.children.forEach(applyStroke(p)); else if (i.type !== 'image' && i.type !== 'symbol') { i.stroke = JSON.parse(JSON.stringify(p)); if (p.t !== 'none' && !i.sw) i.sw = store.strokeWidth || 2; } };
 const setSw = (v: number) => (i: any) => { if (i.type === 'group') i.children.forEach(setSw(v)); else if (i.type !== 'image' && i.type !== 'symbol') { i.sw = v; if (v > 0 && i.stroke.t === 'none') i.stroke = JSON.parse(JSON.stringify(store.stroke.t === 'none' ? { t: 'solid', c: '#000000ff' } : store.stroke)); } };
-function hashish(p: any) { const s = fastJSON(p.layers); let h2 = 0; for (let i = 0; i < s.length; i += 7) h2 = (h2 * 31 + s.charCodeAt(i)) | 0; return h2; }
+const hashMemo = new WeakMap<object, { epoch: number; h: number }>();
+function hashish(p: any) {
+  // unchanged drawing since last time (e.g. just switching costumes): same answer
+  const m = hashMemo.get(p); if (m && m.epoch === store.dataEpoch) return m.h;
+  const h = hashish0(p); hashMemo.set(p, { epoch: store.dataEpoch, h }); return h;
+}
+function hashish0(p: any) { const s = fastJSON(p.layers); let h2 = 0; for (let i = 0; i < s.length; i += 7) h2 = (h2 * 31 + s.charCodeAt(i)) | 0; return h2; }
 void applyPaintsToSelection; void isPressed; void renderDoc; void popover;
 
 // ---------------- command palette ----------------

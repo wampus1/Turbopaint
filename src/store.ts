@@ -89,7 +89,15 @@ class Store {
   private ls = new Set<Listener>();
 
   on(fn: Listener) { this.ls.add(fn); return () => this.ls.delete(fn); }
-  emit(what: string) { this.ls.forEach(f => f(what)); }
+  /**
+   * Bumped whenever the drawing's data may have changed (any 'doc' event, except switching costume, which
+   * changes nothing). Caches keyed on objects can trust what they computed while it stays the same.
+   */
+  dataEpoch = 0;
+  private quietSwitch = false;
+  emit(what: string) { if (what === 'doc' && !this.quietSwitch) this.dataEpoch++; this.ls.forEach(f => f(what)); }
+  /** Redraws without anything in the drawing having changed (e.g. a cached bitmap got sharper): caches stay valid. */
+  refresh() { this.quietSwitch = true; try { this.emit('doc'); } finally { this.quietSwitch = false; } }
   savePrefs() { try { localStorage.setItem(LS_PREFS, JSON.stringify(this.prefs)); localStorage.setItem(LS_OPTS, JSON.stringify(this.opts)); } catch { /* ignore */ } }
 
   get page(): Page { return this.doc.pages[this.pageIdx] || this.doc.pages[0]; }
@@ -298,7 +306,9 @@ class Store {
     this.pageIdx = Math.max(0, Math.min(i, this.doc.pages.length - 1));
     this.selection = []; this.scope = null;
     this.activeLayer = this.page.layers[this.page.layers.length - 1]?.id || '';
-    this.emit('doc'); this.emit('selection'); this.emit('pages'); this.emit('fit');
+    this.quietSwitch = true;
+    try { this.emit('doc'); } finally { this.quietSwitch = false; }
+    this.emit('selection'); this.emit('pages'); this.emit('fit');
   }
   assetsChanged() { const k = Object.keys(this.doc.assets).join(); if (k !== this.assetsKey) { this.assetsKey = k; this.emit('assets'); } }
 
