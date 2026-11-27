@@ -23,6 +23,10 @@ export class LiveEdit {
 }
 
 export const sp = (p: Pt) => store.worldToScreen(p);
+/** Scratch/TurboWarp-style controls (Preferences → Traditional controls, on by default). */
+export const traditional = () => store.prefs.traditional !== false;
+/** The angle Shift snaps to: 45° with traditional controls, 15° otherwise. */
+export const angleStep = () => (traditional() ? Math.PI / 4 : Math.PI / 12);
 export function rectScreen(r: Rect) {
   const a = sp({ x: r.x, y: r.y }), b = sp({ x: r.x + r.w, y: r.y + r.h });
   return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(b.x - a.x), h: Math.abs(b.y - a.y) };

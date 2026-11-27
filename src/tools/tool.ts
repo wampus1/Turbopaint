@@ -27,6 +27,8 @@ export interface Tool {
   overlay?(): string;    // screen-space svg markup
   options?(): HTMLElement | null; // mode bar contents
   cancel?(): void;
+  /** the pointer left the canvas (hover previews end) */
+  leave?(): void;
 }
 
 export const tools: Record<string, Tool> = {};

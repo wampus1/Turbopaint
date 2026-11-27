@@ -3,7 +3,7 @@ import { registerTool, PEvt, Tool } from './tool';
 import { store } from '../store';
 import { I } from '../ui/icons';
 import { hitTest, requestOverlay, lastPointer } from '../canvas';
-import { TransformPreview, rectScreen, setCursor, label, fmt, duplicateInPlace, sp } from './helpers';
+import { TransformPreview, rectScreen, setCursor, label, fmt, duplicateInPlace, sp, traditional, angleStep } from './helpers';
 import { Rect, Pt, translate, scaleM, rotateM, ptsBounds, rectsIntersect, rectCorners, mul, inv, inPoly, lassoD, paper, toPaper, itemSub } from '../geom';
 import { clipBaseId, clipRun } from '../ops';
 import type { Mat, PathItem } from '../model';
@@ -135,7 +135,7 @@ function hitRadius(e: PEvt): number {
 }
 export const selectTool: Tool = {
   id: 'select', label: 'Select', key: 'v', icon: I.select,
-  hint: 'Click to select · Shift adds · Alt+drag duplicates · Drag corners to scale (Shift: keep ratio, Alt: from center) · Ctrl+drag a side handle to skew · Ctrl+drag the centre crosshair to move the rotation pivot · Double-click to enter groups',
+  get hint() { return 'Click to select · Shift adds · Alt+drag duplicates · ' + (traditional() ? 'Corners keep proportions (Shift: free, Alt: from center)' : 'Drag corners to scale (Shift: keep ratio, Alt: from center)') + ' · Ctrl+drag a side handle to skew · Ctrl+drag the centre crosshair to move the rotation pivot · Double-click to enter groups'; },
   cursor: 'default',
   down(e) {
     const rc = hitRadius(e);
@@ -215,7 +215,9 @@ export const selectTool: Tool = {
       let sx = h.includes('e') || h.includes('w') ? (p.x - anchor.x) / ((hp.x - anchor.x) || 1) : 1;
       let sy = h.includes('n') || h.includes('s') ? (p.y - anchor.y) / ((hp.y - anchor.y) || 1) : 1;
       const corner = h.length === 2;
-      if ((corner && e.shift) || (!corner && e.shift)) {
+      // corners keep proportions with traditional controls (Shift frees them), the other way round otherwise
+      const uniform = corner && traditional() ? !e.shift : e.shift;
+      if (uniform) {
         const m = corner ? (Math.abs(sx) > Math.abs(sy) ? sx : sy) : (h === 'n' || h === 's' ? sy : sx);
         sx = Math.sign(sx || 1) * Math.abs(m); sy = Math.sign(sy || 1) * Math.abs(m);
         if (!corner) { if (h === 'n' || h === 's') sx = Math.abs(m); else sy = Math.abs(m); }
@@ -226,7 +228,7 @@ export const selectTool: Tool = {
     } else if (mode.k === 'rotate') {
       const c = mode.c;
       let a = Math.atan2(e.y - c.y, e.x - c.x) - Math.atan2(mode.start.y - c.y, mode.start.x - c.x);
-      if (e.shift) a = Math.round(a / (Math.PI / 12)) * (Math.PI / 12);
+      if (e.shift) { const st = angleStep(); a = Math.round(a / st) * st; }
       mode.ang = a;
       mode.live.apply(rotateM(a, c.x, c.y));
       let deg = Math.round((a * 180) / Math.PI); if (deg > 180) deg -= 360; if (deg < -180) deg += 360;

@@ -32,7 +32,7 @@ export interface Prefs {
   outlineView: boolean; dimOutside: boolean; theme: 'dark' | 'light'; accent: 'red' | 'purple' | 'blue' | 'green';
   keys: Record<string, string[]>;
   pagesCollapsed: boolean; dockCollapsed: boolean;
-  returnToSelect: boolean; navigator: boolean; pixelGrid: boolean; springTools: boolean; keymap: string; tilePreview: boolean; dockWidth: number; pagesWidth: number; uiScale: number; rulers: boolean; guidesLocked: boolean; onion: boolean; onionNext: boolean;
+  returnToSelect: boolean; /** Scratch/TurboWarp-style controls (proportional corner scaling, 45° Shift snapping, double-click deletes points) */ traditional: boolean; navigator: boolean; pixelGrid: boolean; springTools: boolean; keymap: string; tilePreview: boolean; dockWidth: number; pagesWidth: number; uiScale: number; rulers: boolean; guidesLocked: boolean; onion: boolean; onionNext: boolean;
   /** What the plain scroll wheel does on the canvas (default: zoom). */
   wheel?: 'zoom' | 'pan';
   /** 'quality' (default, unoptimized) or 'optimized': quality turns off optimisations that change what you see (GPU-scaled previews, simplified thumbnails). */
@@ -80,7 +80,7 @@ class Store {
   opts: ToolOpts = { ...loadJSON(LS_OPTS, DEFAULT_OPTS), fillMode: 'fill' };
   prefs: Prefs = loadJSON(LS_PREFS, {
     snapGrid: false, snapObjects: true, snapPixel: false, gridSize: 20, showGrid: false,
-    outlineView: false, dimOutside: true, theme: 'dark', accent: 'red', keys: {}, pagesCollapsed: false, dockCollapsed: false, returnToSelect: true, navigator: true, pixelGrid: true, springTools: true, keymap: 'default', tilePreview: true, dockWidth: 0, pagesWidth: 0, uiScale: 1, rulers: true, guidesLocked: false, onion: false, onionNext: true, wheel: 'zoom', perfMode: 'dynamic',
+    outlineView: false, dimOutside: true, theme: 'dark', accent: 'red', keys: {}, pagesCollapsed: false, dockCollapsed: false, returnToSelect: true, traditional: true, navigator: true, pixelGrid: true, springTools: true, keymap: 'default', tilePreview: true, dockWidth: 0, pagesWidth: 0, uiScale: 1, rulers: true, guidesLocked: false, onion: false, onionNext: true, wheel: 'zoom', perfMode: 'dynamic',
   } as Prefs);
   recentColors: string[] = [];
   clipboard: Item[] = [];
@@ -276,7 +276,10 @@ class Store {
   }
   resetHistory() { this.undoStack = []; this.redoStack = []; this.current = EMPTY_SNAP; this.current = this.snap(); this.emit('history'); }
   /** Call after mutating the document to record an undo step. */
+  /** Called before anything is recorded (a tool's temporary preview puts the drawing back first). */
+  beforeCommit: (() => void) | null = null;
   commit(label: string) {
+    this.beforeCommit?.();
     const s = this.snap();
     if (snapEq(s, this.current)) { this.emit('doc'); return; }
     this.undoStack.push({ label, snap: this.current, sel: [...this.selection], page: this.pageIdx });

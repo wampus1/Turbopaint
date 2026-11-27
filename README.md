@@ -34,7 +34,7 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 
 **Drawing tools** (keys in brackets)
 - Select (V): move, scale and rotate. It has smart guides and Alt+drag duplicates. Double-click a group to edit inside it.
-- Reshape (A): edit points and handles. Points follow the pointer exactly, with no grid snapping. **Click a segment to add a point**, drag a segment to bend it, double-click a point to toggle smooth/corner. Drag inside a shape, away from its edge, to move the whole object.
+- Reshape (A): edit points and handles. Points follow the pointer exactly, with no grid snapping. **Press on a side to add a smooth point there and drag it** (as in Scratch/TurboWarp; the corners at either end stay put); a plain click just adds the point. Ctrl+drag a side bends it without adding a point. Double-click a point deletes it (traditional controls) or toggles smooth/corner; Alt+click always toggles. Drag inside a shape, away from its edge, to move the whole object. Rectangles, ellipses, polygons and stars stay live shapes until you actually edit a point, and when one becomes a plain path its outline keeps its width.
 - Pen (P): Bézier curves.
 - Pencil (N): thin outlined lines for line art and details. Smooth (Shift+N): brush over a jagged path to even it out. The brush keeps its on-screen size, so zoom in to smooth small details. Closed shapes keep their area while you smooth them.
 - **Brush tips**: in the Brush's **Tip** picker choose round, calligraphy, square, chisel, triangle, star, leaf, dot or splatter. Shaped tips are stamped along the stroke, with spacing, scatter, size and angle jitter, and an option to rotate with the stroke.
@@ -78,6 +78,9 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 - **Warp** (Ctrl+Alt+W): arc, bulge, flag, wave, fish, rise, squeeze, inflate, twist and perspective, each horizontal or vertical.
 - **Symbols** (Ctrl+Alt+K): turn artwork into a reusable symbol. Every instance updates when you edit the symbol (double-click an instance to edit it). You can also swap or detach instances.
 - **Rulers and guides** (Ctrl+R): drag guides out of the rulers. Objects snap to them, and dragging a guide back onto a ruler removes it.
+- **Traditional controls** (Preferences, on by default): the tools feel like Scratch/TurboWarp's. Corner handles keep proportions (Shift resizes freely), Shift snaps angles to 45°, double-clicking a point deletes it, and a brush stroke that merges into a shape keeps that shape's place in the stacking order. Off: corner handles resize freely (Shift keeps proportions), Shift snaps to 15°, double-click toggles smooth/corner, and a merged shape comes to the top.
+- **Eraser like Scratch:** pieces a stroke cuts apart become separate objects (each keeps a copy of its shading), and when the stroke touches something selected, only the selection is erased.
+- **Fill preview:** hovering a shape with the Fill tool shows it in the new colour before you click (nothing is recorded until you do).
 - **Lasso selection:** Alt-drag on empty canvas, or switch it on in the mode bar. In Reshape it selects individual points.
 - **Calligraphy nib** for the Brush: strokes get thick and thin with direction, at the angle you set.
 - **Animation for Scratch costumes:**

@@ -2,7 +2,7 @@ import { registerTool, PEvt, Tool } from './tool';
 import { store } from '../store';
 import { I } from '../ui/icons';
 import { hitTest, lastPointer, requestOverlay, zoomAt, zoomToRect } from '../canvas';
-import { label, fmt, sp, setCursor, rectScreen, backToSelect } from './helpers';
+import { label, fmt, sp, setCursor, rectScreen, backToSelect, angleStep } from './helpers';
 import { blendShapes, blendPreview, basePaintColor, clipBaseId, svgToCanvas } from '../ops';
 import { pageToSVG } from '../render';
 import { fillLineArt, perspectiveSnap } from './detail';
@@ -176,14 +176,14 @@ function connectLine(at: EndRef, to: Pt, join: EndRef | null) {
 }
 registerTool({
   id: 'line', label: 'Line', key: 'l', icon: I.line, cursor: 'crosshair',
-  hint: 'Drag to draw a line · Start or end on the end of another line to connect them into one object · Shift snaps to 15° · Arrowheads in the mode bar',
+  hint: 'Drag to draw a line · Start or end on the end of another line to connect them into one object · Shift snaps the angle · Arrowheads in the mode bar',
   down(e) {
     lAttach = store.opts.lineArrowEnd || store.opts.lineArrowStart ? null : nearEnd(e);
     lStart = lAttach ? lAttach.p : snapPoint(e, [], e.ctrl); lCur = lStart; lJoin = null;
   },
   move(e) {
     lJoin = store.opts.lineArrowEnd || store.opts.lineArrowStart ? null : nearEnd(e, lAttach);
-    lCur = lJoin ? lJoin.p : e.shift && lStart ? snapAngle(lStart, e) : lStart && !e.ctrl ? perspectiveSnap(lStart, snapPoint(e, [], e.ctrl)) : snapPoint(e, [], e.ctrl);
+    lCur = lJoin ? lJoin.p : e.shift && lStart ? snapAngle(lStart, e, angleStep()) : lStart && !e.ctrl ? perspectiveSnap(lStart, snapPoint(e, [], e.ctrl)) : snapPoint(e, [], e.ctrl);
   },
   hover(e) { const h = nearEnd(e); if (JSON.stringify(h) !== JSON.stringify(lHoverEnd)) { lHoverEnd = h; requestOverlay(); } },
   up() {
@@ -310,6 +310,7 @@ let closing = false;
 
 // ---------- fill ----------
 let fillHover: string | null = null, fillOnStroke = false;
+let fillWhich: 'fill' | 'stroke' = 'fill';
 /**
  * What the Fill tool would paint at a point: shading / pattern layers resolve to the object they sit on,
  * clicking inside an unfilled closed outline still finds it, and a click that only touches an outline targets the outline.
@@ -362,10 +363,36 @@ function regionAt(pt: Pt): paper.PathItem | null {
   for (const g of geoms) if (!g.contains(ppt) && g.bounds.intersects(region.bounds)) region = region.subtract(g);
   return region;
 }
+/*
+ * Hover preview (as in Scratch): the shape under the pointer shows the new colour before you click. The
+ * object is changed only for display (store.live), and put back before anything is recorded.
+ */
+let fillPrev: { id: string; obj: Item; orig: string } | null = null;
+function restoreFillPreview() {
+  const fp = fillPrev; if (!fp) return;
+  fillPrev = null;
+  const f = store.find(fp.id);
+  // (an undo or another change may have replaced the object meanwhile: then there's nothing to put back)
+  if (f && f.item === fp.obj) { f.parent[f.index] = JSON.parse(fp.orig); store.live([fp.id]); }
+}
+function showFillPreview(id: string | null, which: 'fill' | 'stroke') {
+  if (fillPrev && fillPrev.id === id) return;
+  restoreFillPreview();
+  if (!id) return;
+  const it = store.get(id); if (!it || it.locked) return;
+  const p = which === 'stroke' ? (store.stroke.t === 'none' ? store.fill : store.stroke) : store.fill;
+  fillPrev = { id, obj: it, orig: JSON.stringify(it) };
+  applyPaint(it, which, p);
+  store.live([id]);
+}
 registerTool({
   id: 'fill', label: 'Fill', key: 'f', icon: I.fill, cursor: 'crosshair',
+  activate() { store.beforeCommit = restoreFillPreview; },
+  deactivate() { restoreFillPreview(); if (store.beforeCommit === restoreFillPreview) store.beforeCommit = null; fillHover = null; },
+  leave() { restoreFillPreview(); fillHover = null; },
   hint: 'Click a shape to fill it · Shift+click sets the outline · Alt+click fills the enclosed region formed by overlapping shapes as a new shape',
   down(e) {
+    restoreFillPreview(); fillHover = null;
     const paintP = store.fill;
     if (e.alt || store.opts.fillRegion) {
       const g = regionAt(e);
@@ -390,12 +417,21 @@ registerTool({
     applyPaint(it, which, which === 'stroke' ? (store.stroke.t === 'none' ? paintP : store.stroke) : paintP);
     store.commit(which === 'fill' ? 'Fill' : 'Outline colour');
   },
-  hover(e) { const t = fillTarget(e); const id = t?.id || null; if (id !== fillHover || !!t?.onStroke !== fillOnStroke) { fillHover = id; fillOnStroke = !!t?.onStroke; requestOverlay(); } },
+  hover(e) {
+    const t = e.alt || store.opts.fillRegion ? null : fillTarget(e);
+    const id = t?.id || null;
+    const which = e.shift || store.opts.fillMode === 'stroke' || t?.onStroke ? 'stroke' : 'fill';
+    if (id !== fillHover || !!t?.onStroke !== fillOnStroke || (fillPrev && which !== fillWhich)) {
+      fillHover = id; fillOnStroke = !!t?.onStroke;
+      if (fillPrev && which !== fillWhich) restoreFillPreview();
+      fillWhich = which;
+      showFillPreview(id, which);
+      requestOverlay();
+    }
+  },
   overlay() {
-    if (!fillHover) return '';
-    const b = store.bounds(fillHover); if (!b) return '';
-    const r = rectScreen(b);
-    return `<rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" class="ov-hover"/>` + (lastPointer ? label(lastPointer.sx, lastPointer.sy + 20, fillOnStroke || store.opts.fillMode === 'stroke' ? 'Outline' : 'Fill') : '');
+    if (!fillHover || !lastPointer) return '';
+    return label(lastPointer.sx, lastPointer.sy + 20, fillWhich === 'stroke' ? 'Outline' : 'Fill');
   },
 });
 
@@ -473,7 +509,7 @@ registerTool({
       f.stops[gDrag.stop!].o = Math.max(0, Math.min(1, ((e.sx - p1.x) * (p2.x - p1.x) + (e.sy - p1.y) * (p2.y - p1.y)) / L2));
       store.live([it.id]); return;
     }
-    gDrag.cur = e.shift ? snapAngle(gDrag.which === 'p2' || gDrag.which === 'new' ? (gDrag.which === 'new' ? gDrag.start : fromUnit(gDrag.id, { x: (store.get(gDrag.id) as any).fill.x1, y: (store.get(gDrag.id) as any).fill.y1 })) : e, e) : e;
+    gDrag.cur = e.shift ? snapAngle(gDrag.which === 'p2' || gDrag.which === 'new' ? (gDrag.which === 'new' ? gDrag.start : fromUnit(gDrag.id, { x: (store.get(gDrag.id) as any).fill.x1, y: (store.get(gDrag.id) as any).fill.y1 })) : e, e, angleStep()) : e;
     const it = store.get(gDrag.id) as PathItem;
     const u = toUnit(gDrag.id, gDrag.cur);
     if (gDrag.which === 'new') {

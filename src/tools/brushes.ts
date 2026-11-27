@@ -3,7 +3,7 @@ import { registerTool, PEvt, Tool } from './tool';
 import { store } from '../store';
 import { I } from '../ui/icons';
 import { hitTest, requestOverlay, lastPointer } from '../canvas';
-import { brushCursor, sp } from './helpers';
+import { brushCursor, sp, traditional } from './helpers';
 import { paper, fromPaper, toPaper, itemSub, mul, inv, Pt, subBounds, rectsIntersect, transformSub, subToD, simplifyTo } from '../geom';
 import type { Mat } from '../model';
 import { PathItem, Item, newPath, solid, NONE, uid, newGroup, SubPath, cloneItem } from '../model';
@@ -368,6 +368,11 @@ export const brushTool: Tool = {
         }
         if (inPlace && isPlain(keep)) {
           store.tilePaint = { key: keep.id, gone: hits.slice(1).map(h => h.it.id), items: [{ it: { ...keep, sub: fromPaper(stroked), m: [1, 0, 0, 1, 0, 0], rule: 'nonzero' } as PathItem, M: [1, 0, 0, 1, 0, 0] }] };
+        } else if (traditional()) {
+          // as in Scratch, the merged shape keeps its place in the stacking order (shading of absorbed shapes
+          // follows it)
+          const f = store.find(keep.id)!;
+          f.parent.splice(f.index + 1 + clipRun(f.parent, f.index).length, 0, ...moved);
         } else {
           // bring the merged shape and its shading to the top so the new stroke stays visible
           const f = store.find(keep.id)!;
@@ -579,12 +584,24 @@ export const eraserTool: Tool = {
     if (!g) return;
     const gb = g.bounds, gr = { x: gb.x, y: gb.y, w: gb.width, h: gb.height };
     let changed = false;
+    const touches = (it: PathItem, wg: paper.PathItem) => { try { return wg.intersects(g!) || wg.contains(g!.interiorPoint) || g!.contains(wg.interiorPoint); } catch { return true; } };
+    // as in Scratch: when the stroke touches something selected, only the selection is erased (handy in a busy
+    // drawing); otherwise everything it touches
+    let only: Set<string> | null = null;
+    if (store.selection.length) {
+      const ids = new Set<string>();
+      const add = (it: Item) => { if (it.type === 'group') it.children.forEach(add); else if (it.type === 'path') ids.add(it.id); };
+      store.selected().forEach(add);
+      const hit = [...ids].some(id => { const it = store.get(id) as PathItem | null; if (!it || it.locked || !it.visible) return false; const b = store.bounds(id); return !!b && rectsIntersect(b, gr) && touches(it, worldGeom(it)); });
+      if (hit) only = ids;
+    }
     const visit = (items: Item[], locked: boolean) => {
       for (let i = items.length - 1; i >= 0; i--) {
         const it = items[i];
         if (!it.visible || it.locked || locked) continue;
         if (it.type === 'group') { visit(it.children, false); if (!it.children.length) { items.splice(i, 1); changed = true; } continue; }
         if (it.type !== 'path') continue;
+        if (only && !only.has(it.id)) continue;
         const b = store.bounds(it.id); if (!b || !rectsIntersect(b, gr)) continue;
         const wg = worldGeom(it);
         const open = it.sub.some(s => !s.closed) && !it.shape;
@@ -592,7 +609,19 @@ export const eraserTool: Tool = {
         try { r = (wg as any).subtract(g, { trace: !open }); } catch { continue; }
         const subs = fromPaper(r);
         if (!subs.length || (!open && area(r) < 0.5)) { items.splice(i, 1); changed = true; continue; }
-        setFromWorld(it, r);
+        // pieces cut apart become separate objects (each with a copy of the shading clipped to it)
+        const parts = islands(r, open);
+        setFromWorld(it, parts[0]);
+        if (parts.length > 1) {
+          const run = clipRun(items, i);
+          let at = i + 1 + run.length;
+          for (const part of parts.slice(1)) {
+            const c = cloneItem(it) as PathItem;
+            items.splice(at++, 0, c);
+            setFromWorld(c, part);
+            for (const sh of run) items.splice(at++, 0, cloneItem(sh));
+          }
+        }
         changed = true;
       }
     };
@@ -606,6 +635,33 @@ export const eraserTool: Tool = {
     return s + stabOverlay() + brushCursor(sz(store.opts.eraserSize), lastPointer, 'ov-brush erase');
   },
 };
+
+/**
+ * The separate pieces of a shape: each outline with the holes inside it (filled shapes), or each open line.
+ * One piece comes back as the shape itself.
+ */
+function islands(r: paper.PathItem, open: boolean): paper.PathItem[] {
+  if (!(r instanceof paper.CompoundPath) || r.children.length < 2) return [r];
+  const kids = r.children.slice() as paper.Path[];
+  if (open) return kids.map(k => { const c = k.clone({ insert: false } as any) as paper.Path; return c; });
+  // a child is a hole when an odd number of the other children contain it
+  const depth = kids.map((k, i) => { const p = k.interiorPoint; let n = 0; kids.forEach((o, j) => { if (j !== i && o.bounds.contains(k.bounds) && o.contains(p)) n++; }); return n; });
+  const outers = kids.map((k, i) => ({ k, i })).filter(x => depth[x.i] % 2 === 0);
+  if (outers.length < 2) return [r];
+  const groups = new Map<number, paper.Path[]>(outers.map(o => [o.i, [o.k]]));
+  kids.forEach((k, i) => {
+    if (depth[i] % 2 === 0) return;
+    // the smallest outline holding this hole
+    let best = -1, ba = Infinity;
+    for (const o of outers) { const a = o.k.bounds.width * o.k.bounds.height; if (o.k.bounds.contains(k.bounds) && o.k.contains(k.interiorPoint) && a < ba) { best = o.i; ba = a; } }
+    (groups.get(best) || groups.get(outers[0].i)!).push(k);
+  });
+  return [...groups.values()].map(list => {
+    const c = new paper.CompoundPath({ children: list.map(x => x.clone({ insert: false } as any)), insert: false } as any) as paper.PathItem;
+    c.fillRule = r.fillRule;
+    return c;
+  });
+}
 
 // ---------- shade brush ----------
 let shadeTarget: { id: string | null; light: boolean; color: string } | null = null;

@@ -2,15 +2,15 @@ import { registerTool, PEvt, Tool } from './tool';
 import { store } from '../store';
 import { I } from '../ui/icons';
 import { hitTest, requestOverlay } from '../canvas';
-import { LiveEdit, TransformPreview, sp, setCursor, label, fmt, backToSelect } from './helpers';
-import { Pt, ptsBounds, ap, inv, apv, toPaper, transformSub, shapeToSub, dist, snapAngle, paper, inPoly, lassoD, translate, mul } from '../geom';
+import { LiveEdit, TransformPreview, sp, setCursor, label, fmt, backToSelect, traditional, angleStep } from './helpers';
+import { Pt, ptsBounds, ap, inv, apv, toPaper, transformSub, shapeToSub, dist, snapAngle, paper, inPoly, lassoD, translate, mul, itemSub } from '../geom';
 import { PathItem, PNode, IDENTITY, Mat } from '../model';
 import type { Rect } from '../geom';
 import { snapRect, guidesSvg, clearGuides } from '../snap';
 
 interface NodeRef { id: string; s: number; i: number }
 type Drag =
-  | { k: 'nodes'; start: Pt; live: LiveEdit; moved: boolean }
+  | { k: 'nodes'; start: Pt; live: LiveEdit; moved: boolean; added?: boolean }
   | { k: 'handle'; ref: NodeRef; which: 'in' | 'out'; live: LiveEdit; start: Pt }
   | { k: 'segment'; id: string; s: number; i: number; t: number; start: Pt; live: LiveEdit }
   | { k: 'marquee'; start: Pt; cur: Pt; add: boolean; lasso?: Pt[] }
@@ -25,20 +25,29 @@ const key = (r: NodeRef) => `${r.id}:${r.s}:${r.i}`;
 const isSel = (r: NodeRef) => sel.some(x => key(x) === key(r));
 
 function editable(): PathItem[] { return store.selectedPaths().filter(p => !p.locked); }
-/** Make sure the path's geometry is plain nodes with no shape meta and an identity matrix. */
+/**
+ * Make sure the path's geometry is plain nodes with no shape meta and an identity matrix. Only done when a
+ * point is actually edited (hovering or selecting must not turn a live rectangle into a plain path). A scale
+ * baked into the points no longer scales the outline, so its width is scaled to match.
+ */
 function normalize(it: PathItem) {
   if (it.shape) { it.sub = shapeToSub(it.shape); delete it.shape; }
-  if (it.m.some((v, i) => v !== IDENTITY[i])) { it.sub = transformSub(it.sub, it.m); it.m = [...IDENTITY] as Mat; }
+  if (it.m.some((v, i) => v !== IDENTITY[i])) {
+    const m = it.m, s = Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2]));
+    it.sub = transformSub(it.sub, it.m); it.m = [...IDENTITY] as Mat;
+    if (it.sw > 0 && isFinite(s) && Math.abs(s - 1) > 1e-6) it.sw *= s;
+  }
 }
+/** The points as drawn (shapes included), without changing anything. */
+const geomOf = (it: PathItem) => itemSub(it);
 function world(it: PathItem): Mat { return store.worldMatrix(it.id); }
 function nodeWorld(it: PathItem, s: number, i: number) { const n = it.sub[s].pts[i]; return ap(world(it), n.x, n.y); }
 
 function hitNode(e: PEvt): NodeRef | null {
   for (const it of editable()) {
-    normalize(it);
-    const W = world(it);
-    for (let s = 0; s < it.sub.length; s++) for (let i = 0; i < it.sub[s].pts.length; i++) {
-      const n = it.sub[s].pts[i]; const p = sp(ap(W, n.x, n.y));
+    const W = world(it), sub = geomOf(it);
+    for (let s = 0; s < sub.length; s++) for (let i = 0; i < sub[s].pts.length; i++) {
+      const n = sub[s].pts[i]; const p = sp(ap(W, n.x, n.y));
       if (Math.hypot(p.x - e.sx, p.y - e.sy) < 7) return { id: it.id, s, i };
     }
   }
@@ -60,9 +69,9 @@ function hitHandle(e: PEvt): { ref: NodeRef; which: 'in' | 'out' } | null {
 }
 function hitSegment(e: PEvt) {
   for (const it of editable()) {
-    const W = world(it);
-    for (let s = 0; s < it.sub.length; s++) {
-      const g = toPaper([it.sub[s]], W) as paper.Path;
+    const W = world(it), sub = geomOf(it);
+    for (let s = 0; s < sub.length; s++) {
+      const g = toPaper([sub[s]], W) as paper.Path;
       const loc = g.getNearestLocation(new paper.Point(e.x, e.y));
       if (!loc) continue;
       const pt = loc.point;
@@ -90,7 +99,14 @@ function insertNode(id: string, s: number, i: number, t: number): NodeRef | null
   const straight = !a.ox && !a.oy && !b.ix && !b.iy;
   a.ox = straight ? 0 : q0.x - a.x; a.oy = straight ? 0 : q0.y - a.y;
   b.ix = straight ? 0 : q2.x - b.x; b.iy = straight ? 0 : q2.y - b.y;
-  const nn: PNode = straight ? { x: m.x, y: m.y, ix: 0, iy: 0, ox: 0, oy: 0, k: 'corner' } : { x: m.x, y: m.y, ix: r0.x - m.x, iy: r0.y - m.y, ox: r1.x - m.x, oy: r1.y - m.y, k: 'smooth' };
+  // the new point is smooth (as in Scratch): on a straight side its handles lie along the side (a third of
+  // the way to each neighbour), so the side stays straight until the point is dragged, then bends smoothly
+  let nn: PNode;
+  if (straight) {
+    const dx = p3.x - p0.x, dy = p3.y - p0.y, l = Math.hypot(dx, dy) || 1, ux = dx / l, uy = dy / l;
+    const li = Math.hypot(m.x - p0.x, m.y - p0.y) / 3, lo = Math.hypot(p3.x - m.x, p3.y - m.y) / 3;
+    nn = { x: m.x, y: m.y, ix: -ux * li, iy: -uy * li, ox: ux * lo, oy: uy * lo, k: 'smooth' };
+  } else nn = { x: m.x, y: m.y, ix: r0.x - m.x, iy: r0.y - m.y, ox: r1.x - m.x, oy: r1.y - m.y, k: 'smooth' };
   sp_.pts.splice(i + 1, 0, nn);
   return { id, s, i: i + 1 };
 }
@@ -143,7 +159,7 @@ export function setSelectedPoint(x: number, y: number, final: boolean) {
 
 export const directTool: Tool = {
   id: 'direct', label: 'Reshape', key: 'a', icon: I.direct,
-  hint: 'Drag points/handles · Drag inside a shape to move it · Click a segment to add a point · Drag a segment to bend it · Double-click point to toggle smooth · Alt+drag handle breaks it · Del removes points',
+  get hint() { return 'Drag points/handles · Drag inside a shape to move it · Press on a side to add a point there and drag it · Ctrl+drag a side to bend it · ' + (traditional() ? 'Double-click a point to delete it · Alt+click toggles smooth/corner' : 'Double-click a point to toggle smooth · Del removes points') + ' · Alt+drag a handle breaks it'; },
   cursor: 'default',
   activate() { sel = []; },
   deactivate() { sel = []; },
@@ -152,6 +168,7 @@ export const directTool: Tool = {
     if (h) { drag = { k: 'handle', ref: h.ref, which: h.which, live: new LiveEdit([h.ref.id]), start: e }; return; }
     const n = hitNode(e);
     if (n) {
+      const nit = store.get(n.id) as PathItem; normalize(nit);
       if (e.alt) { toggleSmooth(n); store.commit('Point type'); return; }
       if (e.shift) { sel = isSel(n) ? sel.filter(x => key(x) !== key(n)) : [...sel, n]; }
       else if (!isSel(n)) sel = [n];
@@ -160,7 +177,15 @@ export const directTool: Tool = {
     }
     const seg = hitSegment(e);
     if (seg) {
-      drag = { k: 'segment', id: seg.id, s: seg.s, i: seg.i, t: seg.t, start: e, live: new LiveEdit([seg.id]) };
+      normalize(store.get(seg.id) as PathItem);
+      // Ctrl+drag bends the side without adding a point
+      if (e.ctrl) { drag = { k: 'segment', id: seg.id, s: seg.s, i: seg.i, t: seg.t, start: e, live: new LiveEdit([seg.id]) }; return; }
+      // as in Scratch: a smooth point is added where you press, and that point is what you drag
+      const r = insertNode(seg.id, seg.s, seg.i, seg.t);
+      if (!r) return;
+      sel = [r]; lastInsert = Date.now();
+      drag = { k: 'nodes', start: e, live: new LiveEdit([seg.id]), moved: false, added: true };
+      store.liveSel();
       return;
     }
     const id = hitTest(e.sx, e.sy, { deep: true, near: true });
@@ -193,7 +218,9 @@ export const directTool: Tool = {
     if (drag.k === 'nodes') {
       // points follow the pointer exactly: no grid / object snapping while reshaping
       let dx = e.x - drag.start.x, dy = e.y - drag.start.y;
-      if (e.shift) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }
+      // Shift: 45° directions with traditional controls, horizontal/vertical otherwise
+      if (e.shift && traditional()) { const q = snapAngle({ x: 0, y: 0 }, { x: dx, y: dy }, Math.PI / 4); dx = q.x; dy = q.y; }
+      else if (e.shift) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }
       moveSelected(dx, dy);
       drag.moved = true;
     } else if (drag.k === 'handle') {
@@ -202,7 +229,7 @@ export const directTool: Tool = {
       const W = world(it);
       const nw = ap(W, n.x, n.y);
       let tgt: Pt = e;
-      if (e.shift) tgt = snapAngle(nw, e);
+      if (e.shift) tgt = snapAngle(nw, e, angleStep());
       const local = ap(inv(W), tgt.x, tgt.y);
       const hx = local.x - n.x, hy = local.y - n.y;
       if (which === 'in') { n.ix = hx; n.iy = hy; } else { n.ox = hx; n.oy = hy; }
@@ -236,7 +263,9 @@ export const directTool: Tool = {
       for (const it of editable()) {
         const W = world(it);
         const lasso = d.lasso && d.lasso.length > 2 ? d.lasso : null;
-        it.sub.forEach((s, si) => s.pts.forEach((n, i) => { const p = ap(W, n.x, n.y); if (lasso ? inPoly(p, lasso) : p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h) found.push({ id: it.id, s: si, i }); }));
+        const before = found.length;
+        geomOf(it).forEach((s, si) => s.pts.forEach((n, i) => { const p = ap(W, n.x, n.y); if (lasso ? inPoly(p, lasso) : p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h) found.push({ id: it.id, s: si, i }); }));
+        if (found.length > before) normalize(it); // its points are about to be edited (same order as drawn)
       }
       if (!found.length && r.w * store.view.zoom < 3 && r.h * store.view.zoom < 3 && !d.add) {
         if (!hitTest(e.sx, e.sy, { deep: true, near: true })) { store.deselect(); sel = []; backToSelect(); return; }
@@ -248,7 +277,7 @@ export const directTool: Tool = {
       if (!d.moved) { d.prev.reset(); sel = []; requestOverlay(); return; }
       d.prev.commit('Move'); store.emit('selection'); return;
     }
-    if (d.k === 'nodes' && !d.moved) return;
+    if (d.k === 'nodes' && !d.moved) { if (d.added) store.commit('Add point'); return; }
     if (d.k === 'segment' && dist(d.start, e) * store.view.zoom < 2) {
       // a plain click on a segment adds a point there
       d.live.reset();
@@ -256,7 +285,7 @@ export const directTool: Tool = {
       if (r) { sel = [r]; lastInsert = Date.now(); store.commit('Add point'); }
       return;
     }
-    store.commit(d.k === 'handle' ? 'Edit handle' : d.k === 'segment' ? 'Bend segment' : 'Move points');
+    store.commit(d.k === 'handle' ? 'Edit handle' : d.k === 'segment' ? 'Bend segment' : d.added ? 'Add point' : 'Move points');
   },
   hover(e) {
     const prev = hoverSeg;
@@ -272,9 +301,14 @@ export const directTool: Tool = {
   dblclick(e) {
     if (Date.now() - lastInsert < 500) return; // the first click of this double-click already added a point
     const n = hitNode(e);
-    if (n) { toggleSmooth(n); store.commit('Point type'); return; }
+    if (n) {
+      normalize(store.get(n.id) as PathItem);
+      // traditional controls: double-click deletes the point (Alt+click toggles smooth/corner)
+      if (traditional()) { sel = [n]; deleteSelectedNodes(); return; }
+      toggleSmooth(n); store.commit('Point type'); return;
+    }
     const seg = hitSegment(e);
-    if (seg) { const r = insertNode(seg.id, seg.s, seg.i, seg.t); if (r) sel = [r]; store.commit('Add point'); return; }
+    if (seg) { normalize(store.get(seg.id) as PathItem); const r = insertNode(seg.id, seg.s, seg.i, seg.t); if (r) sel = [r]; store.commit('Add point'); return; }
     if (!hitTest(e.sx, e.sy, { deep: true, near: true })) store.setTool('select');
   },
   keydown(e) {
@@ -286,7 +320,7 @@ export const directTool: Tool = {
       store.commit('Nudge points'); return true;
     }
     if ((e.ctrl) && e.key.toLowerCase() === 'a' && editable().length) {
-      sel = []; editable().forEach(it => it.sub.forEach((s, si) => s.pts.forEach((_, i) => sel.push({ id: it.id, s: si, i }))));
+      sel = []; editable().forEach(it => { normalize(it); it.sub.forEach((s, si) => s.pts.forEach((_, i) => sel.push({ id: it.id, s: si, i }))); });
       requestOverlay(); return true;
     }
     return false;

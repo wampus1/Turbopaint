@@ -830,7 +830,7 @@ const endPointer = (e: PointerEvent) => {
 stage.addEventListener('pointerup', endPointer);
 stage.addEventListener('pointercancel', endPointer);
 stage.addEventListener('dblclick', e => { tools[activeToolId()]?.dblclick?.(mkEvt(e)); requestOverlay(); });
-stage.addEventListener('pointerleave', () => { if (!pressed) { lastPointer = null; requestOverlay(); } });
+stage.addEventListener('pointerleave', () => { if (!pressed) { lastPointer = null; tools[activeToolId()]?.leave?.(); requestOverlay(); } });
 stage.addEventListener('wheel', e => {
   e.preventDefault();
   const r = stageRect();
