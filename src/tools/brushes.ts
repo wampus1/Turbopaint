@@ -23,8 +23,30 @@ export const sz = (v: number) => (store.opts.sizeOnScreen ? v / store.view.zoom 
 let lazy: Pt | null = null;
 let penInput = false;
 function stabStart(e: PEvt) { lazy = { x: e.x, y: e.y }; penInput = e.pointerType === 'pen'; }
+/** The stabilizer is set per tool (a steady pencil for line art, a loose brush for colouring). */
+export function stabOf(tool = store.tool): number { const m = (store.opts as any).stabilizers as Record<string, number> | undefined; return m && m[tool] !== undefined ? m[tool] : store.opts.stabilizer; }
+/** Pen pressure through the chosen response (soft: light touches count more; firm: you need to press harder). */
+export function pr(p: number): number { const c = (store.opts as any).pressureCurve as string | undefined; return c === 'soft' ? Math.pow(p, 0.55) : c === 'firm' ? Math.pow(p, 1.8) : p; }
+/** Alt+click with a drawing tool picks the colour under the pointer (fill for brushes, outline for the pencil). */
+function pickColorAt(e: PEvt, which: 'fill' | 'stroke'): boolean {
+  const id = hitTest(e.sx, e.sy, { deep: true });
+  const it = id ? store.get(id) : null;
+  if (!it || it.type !== 'path') return false;
+  const src = (it.fill.t !== 'none' ? it.fill : it.stroke);
+  if (src.t === 'none') return false;
+  if (which === 'fill') store.fill = JSON.parse(JSON.stringify(src)); else store.stroke = JSON.parse(JSON.stringify(src));
+  store.emit('paint');
+  return true;
+}
+/** "Behind": a new stroke goes under the shapes it overlaps (colouring under line art). */
+function placeBehind(cont: Item[], it: Item) {
+  const b = subBounds(itemSub(it as PathItem), it.m);
+  let at = cont.length;
+  if (b) for (let i = 0; i < cont.length; i++) { const ob = store.bounds(cont[i].id); if (ob && rectsIntersect(ob, b) && !cont[i].clip) { at = i; break; } }
+  cont.splice(at, 0, it);
+}
 function stab(e: PEvt): Pt | null {
-  const r = store.opts.stabilizer / store.view.zoom;
+  const r = stabOf() / store.view.zoom;
   if (!lazy || r <= 0) return { x: e.x, y: e.y };
   const dx = e.x - lazy.x, dy = e.y - lazy.y, d = Math.hypot(dx, dy);
   if (d <= r) return null;
@@ -33,9 +55,9 @@ function stab(e: PEvt): Pt | null {
   return { ...lazy };
 }
 export function stabOverlay(): string {
-  if (!drawing || !lazy || !lastPointer || store.opts.stabilizer <= 0) return '';
+  if (!drawing || !lazy || !lastPointer || stabOf() <= 0) return '';
   const a = sp(lazy), b = sp(lastPointer);
-  return `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" class="ov-lazy"/><circle cx="${b.x}" cy="${b.y}" r="${store.opts.stabilizer}" class="ov-lazy-r"/>`;
+  return `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" class="ov-lazy"/><circle cx="${b.x}" cy="${b.y}" r="${stabOf()}" class="ov-lazy-r"/>`;
 }
 function outline(points: SP[], size: number, o: { taper?: number; pressure?: boolean; smoothing?: number; thin?: number } = {}): Pt[] {
   const sim = !!o.pressure && store.opts.brushSimulate && !penInput && store.opts.brushNib !== 'flat';
@@ -290,14 +312,15 @@ function container() { return store.scopeContainer(); }
 // ---------- brush ----------
 export const brushTool: Tool = {
   id: 'brush', label: 'Brush', key: 'b', icon: I.brush, cursor: 'crosshair',
-  hint: 'Draw filled strokes · Pen pressure supported · [ and ] change size · Shift+click draws a straight line from the last point',
+  hint: 'Draw filled strokes · Pen pressure supported · [ and ] change size · Shift+click draws a straight line from the last point · Alt+click picks a colour',
   down(e) {
+    if (e.alt && pickColorAt(e, 'fill')) { drawing = false; pts = []; return; }
     drawing = true;
     stabStart(e);
-    if (e.shift && lastEnd) pts = [[lastEnd.x, lastEnd.y, 0.5], [e.x, e.y, e.pressure]];
-    else pts = [[e.x, e.y, e.pressure]];
+    if (e.shift && lastEnd) pts = [[lastEnd.x, lastEnd.y, 0.5], [e.x, e.y, pr(e.pressure)]];
+    else pts = [[e.x, e.y, pr(e.pressure)]];
   },
-  move(e) { if (!drawing) return; const q = stab(e); if (q) pts.push([q.x, q.y, e.pressure]); },
+  move(e) { if (!drawing) return; const q = stab(e); if (q) pts.push([q.x, q.y, pr(e.pressure)]); },
   up() {
     drawing = false;
     const o = store.opts;
@@ -393,7 +416,7 @@ export const brushTool: Tool = {
     }
     const it = newPath(fromPaper(intoParent(g, P)), fillPaint, NONE, 0, 'Brush stroke');
     it.rule = 'nonzero'; // overlapping parts of the stroke stay filled, exactly like the preview
-    cont.push(it);
+    if ((o as any).brushBehind) placeBehind(cont, it); else cont.push(it);
     store.selection = [];
     store.commit('Brush');
   },
@@ -419,8 +442,9 @@ function previewColor(stroke = false) {
 let pencilEnd: Pt | null = null;
 export const pencilTool: Tool = {
   id: 'pencil', label: 'Pencil', key: 'n', icon: I.pencil, cursor: 'crosshair',
-  hint: 'Draw editable outlined lines for line art and details · Shift+click continues straight from the last point · Ends close the path when they meet',
+  hint: 'Draw editable outlined lines for line art and details · Shift+click continues straight from the last point · Ends close the path when they meet · Alt+click picks a colour',
   down(e) {
+    if (e.alt && pickColorAt(e, 'stroke')) { drawing = false; pts = []; return; }
     drawing = true; stabStart(e);
     pts = e.shift && pencilEnd ? [[pencilEnd.x, pencilEnd.y, 0.5], [e.x, e.y, 0.5]] : [[e.x, e.y, 0.5]];
   },
@@ -445,7 +469,7 @@ export const pencilTool: Tool = {
     const P = store.scope ? store.worldMatrix(store.scope) : [1, 0, 0, 1, 0, 0] as Mat;
     const it = newPath(fromPaper(intoParent(compound, P)), NONE, strokePaint, sz(o.pencilWidth), 'Pencil line');
     it.cap = 'round'; it.join = 'round';
-    container().push(it);
+    if ((o as any).brushBehind) placeBehind(container(), it); else container().push(it);
     store.selection = [];
     store.commit('Pencil');
   },
@@ -465,7 +489,42 @@ let smoothMoved = false;
 let smoothLast: Pt | null = null;
 /** The smooth brush is always sized on screen, so it behaves the same on tiny and huge shapes. */
 const smoothRadius = () => Math.max(2, store.opts.smoothSize / 2) / store.view.zoom;
+/** Simplify mode: removes the point under the brush that bends the path least, then re-fits its neighbours' handles. */
+function simplifyStep(c: Pt) {
+  const r = smoothRadius();
+  for (const id of smoothTargets) {
+    const it = store.get(id) as PathItem | null; if (!it) continue;
+    const Pi = inv(store.worldMatrix(id));
+    const cl = { x: Pi[0] * c.x + Pi[2] * c.y + Pi[4], y: Pi[1] * c.x + Pi[3] * c.y + Pi[5] };
+    const sc = Math.sqrt(Math.abs(Pi[0] * Pi[3] - Pi[1] * Pi[2])), rr = r * sc;
+    const tol = rr * (0.08 + 0.5 * store.opts.smoothStrength);
+    for (const sub of it.sub) {
+      const n = sub.pts.length; if (n < (sub.closed ? 4 : 3)) continue;
+      let best = -1, bd = Infinity;
+      for (let i = 0; i < n; i++) {
+        if (!sub.closed && (i === 0 || i === n - 1)) continue;
+        const q = sub.pts[i]; if (Math.hypot(q.x - cl.x, q.y - cl.y) > rr) continue;
+        const a = sub.pts[(i - 1 + n) % n], b = sub.pts[(i + 1) % n];
+        const L = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+        const dev = Math.abs((b.x - a.x) * (a.y - q.y) - (a.x - q.x) * (b.y - a.y)) / L;
+        if (dev < bd) { bd = dev; best = i; }
+      }
+      if (best < 0 || bd > tol) continue;
+      sub.pts.splice(best, 1);
+      const m = sub.pts.length;
+      for (const j of [(best - 1 + m) % m, best % m]) {
+        if (!sub.closed && (j === 0 || j === m - 1)) continue;
+        const q = sub.pts[j], a = sub.pts[(j - 1 + m) % m], b = sub.pts[(j + 1) % m];
+        const tx = b.x - a.x, ty = b.y - a.y, tl = Math.hypot(tx, ty) || 1;
+        const da = Math.hypot(q.x - a.x, q.y - a.y) / 3, db = Math.hypot(b.x - q.x, b.y - q.y) / 3;
+        q.ix = (-tx / tl) * da; q.iy = (-ty / tl) * da; q.ox = (tx / tl) * db; q.oy = (ty / tl) * db; q.k = 'smooth';
+      }
+      smoothMoved = true;
+    }
+  }
+}
 function smoothStep(c: Pt, amount: number) {
+  if ((store.opts as any).smoothMode === 'simplify') return simplifyStep(c);
   const r = smoothRadius();
   for (const id of smoothTargets) {
     const it = store.get(id) as PathItem | null; if (!it) continue;
@@ -520,7 +579,7 @@ function smoothStep(c: Pt, amount: number) {
 }
 export const smoothTool: Tool = {
   id: 'smooth', label: 'Smooth', key: 'shift+n', icon: I.smoothTool, cursor: 'crosshair',
-  hint: 'Drag over a path to smooth out jagged points in that spot · The brush keeps its on-screen size, so zoom in for small details',
+  hint: 'Drag over a path to smooth out jagged points in that spot (Simplify mode removes extra points instead) · The brush keeps its on-screen size, so zoom in for small details',
   down(e) {
     smoothTargets = store.selectedPaths().filter(p => !p.locked).map(p => p.id);
     const hit = hitTest(e.sx, e.sy, { deep: true }); const hi = hit ? store.get(hit) : null;
@@ -602,6 +661,10 @@ export const eraserTool: Tool = {
         if (it.type === 'group') { visit(it.children, false); if (!it.children.length) { items.splice(i, 1); changed = true; } continue; }
         if (it.type !== 'path') continue;
         if (only && !only.has(it.id)) continue;
+        // "Lines only" leaves filled shapes alone (clean up line art over colour), "Fills only" the reverse
+        const what = (store.opts as any).eraserWhat as string | undefined;
+        const isLine = it.fill.t === 'none';
+        if ((what === 'lines' && !isLine) || (what === 'fills' && isLine)) continue;
         const b = store.bounds(it.id); if (!b || !rectsIntersect(b, gr)) continue;
         const wg = worldGeom(it);
         const open = it.sub.some(s => !s.closed) && !it.shape;
@@ -688,9 +751,9 @@ export const shadeTool: Tool = {
     shadeTarget = null;
     if (!base && !store.opts.shadeAcross) return;
     shadeTarget = { id: base?.id || null, light, color: base ? shadeColor(base, light) : (light ? '#fff2c8' : '#3b2d6b') };
-    drawing = true; stabStart(e); pts = [[e.x, e.y, e.pressure]];
+    drawing = true; stabStart(e); pts = [[e.x, e.y, pr(e.pressure)]];
   },
-  move(e) { if (!drawing) return; const q = stab(e); if (q) pts.push([q.x, q.y, e.pressure]); },
+  move(e) { if (!drawing) return; const q = stab(e); if (q) pts.push([q.x, q.y, pr(e.pressure)]); },
   up() {
     drawing = false;
     const t = shadeTarget; shadeTarget = null;
@@ -736,9 +799,9 @@ export const patternBrushTool: Tool = {
     const it = id ? store.get(id) : null;
     const base = it ? (it.clip ? baseOf(it) : it.type === 'path' && it.fill.t !== 'none' ? it : null) : null;
     patTarget = { id: base?.id || null };
-    drawing = true; stabStart(e); pts = [[e.x, e.y, e.pressure]];
+    drawing = true; stabStart(e); pts = [[e.x, e.y, pr(e.pressure)]];
   },
-  move(e) { if (!drawing) return; const q = stab(e); if (q) pts.push([q.x, q.y, e.pressure]); },
+  move(e) { if (!drawing) return; const q = stab(e); if (q) pts.push([q.x, q.y, pr(e.pressure)]); },
   up() {
     drawing = false;
     const t = patTarget; patTarget = null;

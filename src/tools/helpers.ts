@@ -6,7 +6,7 @@ import type { Mat } from '../model';
 import { cursorUpdate, setFullFilterRegions } from '../canvas';
 import { settleAfter, cancelSettle } from '../idle';
 import { perfOn, noteAction } from '../perfmodel';
-import { clipRun, withClipRuns, transformSelection } from '../ops';
+import { clipRun, withClipRuns, transformSelection, applyTransform } from '../ops';
 import { splitForDrag, Split } from '../split';
 
 /** Remembers original item states so a drag can be re-applied from scratch every frame. */
@@ -47,6 +47,26 @@ export function duplicateInPlace(ids: string[]): string[] {
     out.push(copies[0].id);
   }
   return out;
+}
+/**
+ * Symmetry (the mode bar's mirror / radial setting) for whole objects: mirrored or rotated copies of a newly
+ * drawn shape, line or path, around the page centre. Returns the copies' ids.
+ */
+export function addSymmetryCopies(it: Item, cont: Item[]): string[] {
+  const mode = store.opts.symmetry; if (!mode || mode === 'off') return [];
+  const cx = store.page.w / 2, cy = store.page.h / 2;
+  const mats: Mat[] = [];
+  if (mode === 'x' || mode === 'xy') mats.push([-1, 0, 0, 1, 2 * cx, 0]);
+  if (mode === 'y' || mode === 'xy') mats.push([1, 0, 0, -1, 0, 2 * cy]);
+  if (mode === 'xy') mats.push([-1, 0, 0, -1, 2 * cx, 2 * cy]);
+  if (mode === 'radial') {
+    const n = Math.max(2, store.opts.symmetryN);
+    for (let k = 1; k < n; k++) { const a = (k * 2 * Math.PI) / n, c = Math.cos(a), s = Math.sin(a); mats.push([c, s, -s, c, cx - c * cx + s * cy, cy - s * cx - c * cy]); }
+  }
+  const ids: string[] = [];
+  let at = cont.indexOf(it) + 1;
+  for (const M of mats) { const c = cloneItem(it); applyTransform(c, M, false); cont.splice(at++, 0, c); ids.push(c.id); }
+  return ids;
 }
 /** With the "return to Select" preference on, switches back to the Select tool. */
 export function backToSelect(): boolean {

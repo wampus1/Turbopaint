@@ -87,7 +87,26 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
   - onion skin (Alt+O)
   - playback preview (Alt+P) with FPS, loop and ping-pong
   - export straight to a **.sprite3** that TurboWarp or Scratch can load (vector, or 2× bitmap), and import .sprite3 files
-  - export a sprite-sheet PNG
+  - export a sprite-sheet PNG, or import one and slice it into costumes (File → Scratch / TurboWarp → Import sprite sheet…)
+  - **Tween to next costume…** adds in-between costumes that morph shapes, colours, outlines and effects
+  - **Set rotation centre** (drag the crosshair; it snaps to the page and selection centres). It is used for .sprite3 export and read on import.
+  - **Selection to new costume** moves the selected art onto a new costume in the same place
+- **More in the existing tools** (kept in the mode bar, popovers and menus rather than new toolbox buttons):
+  - **Reshape**: click a side to add a smooth point, Alt+click for a sharp one. Drag the dot inside a selected corner to round it. Dragged points snap to other points and centres (Ctrl: free). Split at point (Alt+X) and Join ends (Ctrl+J).
+  - **Select**: Ctrl+drag a corner to **free distort**. Moves snap to the page centre. Dragging an edge past the opposite edge flips the object.
+  - **Brush / Pencil**: per-tool stabilizer and pressure curve (Precision popover), Alt+click to pick a colour, and Draw behind.
+  - **Eraser**: erase everything, lines only or fills only. **Fill**: closes small gaps in line art.
+  - **Smooth**: a **Simplify** mode that removes points that barely change the shape.
+  - **Shapes**: Polygon also makes live arrows, speech bubbles and hearts. Polygon sides and star points stay editable in Properties.
+  - **Line / Pen**: dashed and dotted lines. Pen has Curve mode, and starting on the end of an open line continues it.
+  - **Symmetry** (mirror, quad or radial) works for shapes, lines and pen paths as well as brushes.
+  - **Text**: put text on a path, Title style (thick outline and shadow), and convert text to shapes.
+  - **Tool presets**: save and recall a tool's settings from its mode bar.
+- **Menu tools:**
+  - **Object → Repeat along path…**: copies spaced along a path, optionally turned to follow it.
+  - **Object → Stamp selection**: click or drag to stamp copies.
+  - **Object → Transform → Puppet warp**: pin a shape, then drag the pins to bend it.
+  - **View → Measure**: shows distance, angle and offset.
 
 **Textures**: Pattern / Hatching offers dots, lines, diagonal, crosshatch, grid, checker, waves, scales, bricks, triangles and your own patterns. It can be an overlay, multiply, screen, cut-out, knock-out or use the tile's own colours. **Surface Texture** offers paper, canvas, wood, marble, stone, brushed metal, clouds, leather and sand. There are also Edge Wear / Chalk, Stipple / Dissolve and Grain.
 

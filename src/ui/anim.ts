@@ -65,12 +65,12 @@ async function costumeAsset(p: Page, format: 'svg' | 'png') {
   if (format === 'svg') {
     const data = enc.encode(pageToSVG(store.doc, p, { bg: true, outScale: k }));
     const id = md5(data);
-    return { data, id, ext: 'svg', res: 1, cx: w / 2, cy: hh / 2 };
+    return { data, id, ext: 'svg', res: 1, cx: (p.rc ? p.rc.x : p.w / 2) * k, cy: (p.rc ? p.rc.y : p.h / 2) * k };
   }
   const c = await svgToCanvas(pageToSVG(store.doc, p, { bg: true }), Math.round(w * 2), Math.round(hh * 2), null);
   const blob = await new Promise<Blob>(r => c.toBlob(b => r(b!), 'image/png'));
   const data = new Uint8Array(await blob.arrayBuffer());
-  return { data, id: md5(data), ext: 'png', res: 2, cx: w, cy: hh };
+  return { data, id: md5(data), ext: 'png', res: 2, cx: (p.rc ? p.rc.x : p.w / 2) * k * 2, cy: (p.rc ? p.rc.y : p.h / 2) * k * 2 };
 }
 export async function exportSprite3(format: 'svg' | 'png', name = store.doc.name || 'Sprite1') {
   const pages = costumePages();
@@ -108,6 +108,7 @@ export async function importSprite3() {
       const pr = store.doc.res || 1, wm = text.match(/<svg[^>]*\swidth="([\d.]+)/);
       const svgScale = wm && vb[2] ? +wm[1] / vb[2] : 1;
       if (pr !== 1 && Math.abs(svgScale * pr - 1) > 0.01) scalePage(page, pr);
+      if (typeof c.rotationCenterX === 'number' && vb[2] && vb[3]) page.rc = { x: c.rotationCenterX * page.w / vb[2], y: c.rotationCenterY * page.h / vb[3] };
     } else {
       const url = await new Promise<string>(r => { const fr = new FileReader(); fr.onload = () => r(fr.result as string); fr.readAsDataURL(new Blob([data as BlobPart], { type: 'image/' + c.dataFormat })); });
       const img = new Image(); await new Promise(r => { img.onload = r; img.src = url; });
@@ -116,6 +117,7 @@ export async function importSprite3() {
       const aid = uid('A'); store.doc.assets[aid] = url;
       const it = newImage(aid, w, hh); it.name = c.name || 'Bitmap';
       page.layers[0].items.push(it);
+      if (typeof c.rotationCenterX === 'number') page.rc = { x: c.rotationCenterX / res * pr, y: c.rotationCenterY / res * pr };
       store.doc.pages.push(page);
     }
     added++;

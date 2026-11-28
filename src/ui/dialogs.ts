@@ -1,7 +1,7 @@
 import { h, numInput, select, checkbox, segmented, slider } from './dom';
 import { store } from '../store';
 import { doExport, exportBox, exportSize, ExportOpts, ExportFormat, newDocument, renderExport } from '../io';
-import { autoShade, autoShadeDefaults, AutoShadeOpts, stepRepeat, RepeatOpts, offsetPath, roughen, wiggle, castShadow, simplify } from '../ops';
+import { autoShade, autoShadeDefaults, AutoShadeOpts, stepRepeat, RepeatOpts, offsetPath, roughen, wiggle, castShadow, simplify, repeatAlongPath, tweenToNextCostume, importSpriteSheet } from '../ops';
 import { I } from './icons';
 import { projectRes, setProjectResolution } from '../resolution';
 
@@ -189,11 +189,11 @@ export function repeatDialog(radial = false) {
 }
 
 // ---------- simple parametric path dialogs ----------
-export function paramDialog(title: string, fields: { key: string; label: string; v: number; min?: number; max?: number; step?: number; unit?: string }[], run: (vals: Record<string, number>) => void) {
+export function paramDialog(title: string, fields: { key: string; label: string; v: number; min?: number; max?: number; step?: number; unit?: string; bool?: boolean }[], run: (vals: Record<string, number>) => void) {
   const vals: Record<string, number> = {}; fields.forEach(f => (vals[f.key] = f.v));
   let previewing = false;
   const apply = () => { if (previewing) store.undo(); run(vals); previewing = true; };
-  const body = h('div', { class: 'grid1' }, fields.map(f => numInput(f.v, v => { vals[f.key] = v; apply(); }, { min: f.min, max: f.max, step: f.step, label: f.label, unit: f.unit })));
+  const body = h('div', { class: 'grid1' }, fields.map(f => f.bool ? checkbox(!!f.v, f.label, v => { vals[f.key] = v ? 1 : 0; apply(); }) : numInput(f.v, v => { vals[f.key] = v; apply(); }, { min: f.min, max: f.max, step: f.step, label: f.label, unit: f.unit })));
   apply();
   modal(title, body, [{ label: 'Cancel', run: () => { if (previewing) store.undo(); } }, { label: 'Apply', primary: true }]);
 }
@@ -203,6 +203,14 @@ export const roughenDialog = () => paramDialog('Roughen', [{ key: 's', label: 'S
 export const zigzagDialog = () => paramDialog('Zig-zag', [{ key: 'a', label: 'Size', v: 5, min: 0, max: 100, unit: 'px' }, { key: 'f', label: 'Spacing', v: 10, min: 2, max: 200, unit: 'px' }], v => wiggle(v.a, v.f));
 export const simplifyDialog = () => paramDialog('Simplify', [{ key: 't', label: 'Tolerance', v: 2.5, min: 0.1, max: 50, step: 0.1 }], v => simplify(v.t));
 export const castShadowDialog = () => paramDialog('Cast Shadow', [{ key: 'a', label: 'Lean', v: 35, min: -80, max: 80, unit: '°' }, { key: 'l', label: 'Length', v: 50, min: 5, max: 200, unit: '%' }, { key: 'o', label: 'Opacity', v: 30, min: 0, max: 100, unit: '%' }, { key: 'b', label: 'Blur', v: 3, min: 0, max: 40, unit: 'px' }], v => castShadow(v.a, v.l / 100, v.o / 100, v.b));
+
+export const alongPathDialog = () => paramDialog('Repeat along path', [{ key: 'n', label: 'Copies', v: 8, min: 1, max: 500 }, { key: 'r', label: 'Turn to follow the path', v: 1, bool: true }], v => repeatAlongPath(v.n, !!v.r));
+export const tweenDialog = () => paramDialog('Tween to next costume', [{ key: 'n', label: 'In-between costumes', v: 3, min: 1, max: 60 }], v => tweenToNextCostume(Math.round(v.n)));
+export function spriteSheetDialog(file: File) {
+  const v = { c: 4, r: 1 };
+  const body = h('div', { class: 'grid1' }, numInput(v.c, x => { v.c = Math.max(1, Math.round(x)); }, { min: 1, max: 64, label: 'Columns', precision: 0 }), numInput(v.r, x => { v.r = Math.max(1, Math.round(x)); }, { min: 1, max: 64, label: 'Rows', precision: 0 }));
+  modal('Import sprite sheet', body, [{ label: 'Cancel' }, { label: 'Import', primary: true, run: () => { void importSpriteSheet(file, v.c, v.r); } }]);
+}
 
 export function confirmDialog(title: string, text: string, ok: string, run: () => void) {
   modal(title, h('p', { class: 'para' }, text), [{ label: 'Cancel' }, { label: ok, primary: true, run }]);

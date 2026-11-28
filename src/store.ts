@@ -5,7 +5,7 @@ import { Rect, mul, unionRect, rectCorners, ptsBounds, Pt } from './geom';
 type Listener = (what: string) => void;
 
 export interface ToolOpts {
-  brushSize: number; brushSmoothing: number; brushTaper: number; brushPressure: boolean; brushMerge: boolean;
+  /** Line / Pen dashes */ lineDash?: 'solid' | 'dash' | 'dot'; /** Pen: clicks make a smooth curve */ penCurve?: boolean; /** Polygon tool's shape: polygon, arrow, speech bubble or heart */ polyKind?: 'polygon' | 'arrow' | 'bubble' | 'heart'; brushSize: number; brushSmoothing: number; brushTaper: number; brushPressure: boolean; brushMerge: boolean;
   brushInside: boolean; symmetry: 'off' | 'x' | 'y' | 'xy' | 'radial'; symmetryN: number;
   eraserSize: number; eraserMode: 'shapes' | 'all';
   shadeSize: number; shadeAmount: number; shadeMode: 'shadow' | 'light'; shadeBlend: 'normal' | 'multiply' | 'screen' | 'overlay' | 'soft-light'; shadeSoft: number;

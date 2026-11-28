@@ -263,6 +263,32 @@ export function shapeToSub(s: ShapeMeta): SubPath[] {
     corner(0, h, r[3], sx, 0, 0, -sy);
     return [{ closed: true, pts }];
   }
+  if (s.k === 'arrow') {
+    const { w, h } = s, sh = h * Math.max(0.05, Math.min(1, s.sh)), hl = w * Math.max(0.05, Math.min(0.95, s.hl));
+    const y0 = (h - sh) / 2, y1 = (h + sh) / 2, x = w - hl;
+    return [{ closed: true, pts: [P(0, y0), P(x, y0), P(x, 0), P(w, h / 2), P(x, h), P(x, y1), P(0, y1)] }];
+  }
+  if (s.k === 'heart') {
+    const { w, h } = s, q = (x: number, y: number, ix: number, iy: number, ox: number, oy: number) => P(x * w, y * h, ix * w, iy * h, ox * w, oy * h);
+    return [{ closed: true, pts: [
+      q(0.5, 0.25, 0, -0.15, 0, -0.15), q(0.25, 0, 0.1, 0, -0.15, 0), q(0, 0.3, 0, -0.18, 0, 0.25),
+      q(0.5, 1, -0.2, -0.25, 0.2, -0.25), q(1, 0.3, 0, 0.25, 0, -0.18), q(0.75, 0, 0.15, 0, -0.1, 0)] }];
+  }
+  if (s.k === 'bubble') {
+    // a rounded box with a tail from its bottom edge (the tail's foot stays on the edge wherever its tip goes)
+    const { w, h } = s, bh = h * 0.78, r = Math.min(w, bh) * 0.22;
+    const tip = Math.max(0, Math.min(1, s.tx)) * w;
+    const foot = Math.max(r + w * 0.08, Math.min(w - r - w * 0.08, tip * 0.6 + w * 0.2)), half = w * 0.07;
+    const pts: PNode[] = [];
+    const corner = (cx: number, cy: number, ax: number, ay: number, bx: number, by: number) => {
+      pts.push(P(cx + ax * r, cy + ay * r, 0, 0, -ax * r * K, -ay * r * K));
+      pts.push(P(cx + bx * r, cy + by * r, -bx * r * K, -by * r * K, 0, 0));
+    };
+    corner(0, 0, 0, 1, 1, 0); corner(w, 0, -1, 0, 0, 1); corner(w, bh, 0, -1, -1, 0);
+    pts.push(P(foot + half, bh), P(tip, h), P(foot - half, bh));
+    corner(0, bh, 1, 0, 0, -1);
+    return [{ closed: true, pts }];
+  }
   if (s.k === 'ellipse') {
     const rx = s.w / 2, ry = s.h / 2, cx = rx, cy = ry;
     return [{ closed: true, pts: [

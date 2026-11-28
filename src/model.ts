@@ -31,7 +31,7 @@ export interface PNode {
   x: number; y: number;
   ix: number; iy: number; // incoming handle, relative to the point
   ox: number; oy: number; // outgoing handle, relative to the point
-  k?: 'corner' | 'smooth' | 'sym';
+  k?: 'corner' | 'smooth' | 'sym' | 'auto';
 }
 export interface SubPath { closed: boolean; pts: PNode[] }
 
@@ -39,7 +39,12 @@ export type ShapeMeta =
   | { k: 'rect'; w: number; h: number; r: number[] }
   | { k: 'ellipse'; w: number; h: number }
   | { k: 'polygon'; r: number; n: number; cr: number }
-  | { k: 'star'; r: number; ir: number; n: number; cr: number };
+  | { k: 'star'; r: number; ir: number; n: number; cr: number }
+  /** pointing right; sh: shaft thickness (share of the height), hl: head length (share of the width) */
+  | { k: 'arrow'; w: number; h: number; sh: number; hl: number }
+  /** speech bubble: body is the top part, the tail's tip at tx (share of the width) on the bottom edge */
+  | { k: 'bubble'; w: number; h: number; tx: number }
+  | { k: 'heart'; w: number; h: number };
 
 export type Blend =
   | 'normal' | 'multiply' | 'screen' | 'overlay' | 'darken' | 'lighten' | 'color-dodge' | 'color-burn'
@@ -73,6 +78,7 @@ export interface TextItem extends BaseItem {
   text: string; font: string; size: number; weight: number; italic: boolean;
   align: 'start' | 'middle' | 'end'; ls: number; lh: number;
   fill: Paint; stroke: Paint; sw: number;
+  /** set along this path (its id), starting at this share of its length */ onPath?: string; pathStart?: number;
 }
 export interface ImageItem extends BaseItem { type: 'image'; asset: string; w: number; h: number; pixelated?: boolean }
 export interface GroupItem extends BaseItem { type: 'group'; children: Item[]; morph?: { a: string; b: string; steps: number } }
@@ -88,7 +94,7 @@ export interface Layer {
 }
 export type PatternRepeat = 'grid' | 'brick' | 'halfdrop';
 /** `pattern` marks a page as a pattern tile: the editor shows repeats around it and wraps art across its edges. */
-export interface Page { id: string; name: string; w: number; h: number; bg: string | null; layers: Layer[]; pattern?: { repeat: PatternRepeat; preview?: boolean }; symbol?: boolean; brush?: boolean; guides?: Guide[]; /** perspective guides: vanishing points in page units */ persp?: { vps: { x: number; y: number }[]; on: boolean } }
+export interface Page { id: string; name: string; w: number; h: number; bg: string | null; layers: Layer[]; /** costume rotation centre (Scratch), page units; the page centre if unset */ rc?: { x: number; y: number }; pattern?: { repeat: PatternRepeat; preview?: boolean }; symbol?: boolean; brush?: boolean; guides?: Guide[]; /** perspective guides: vanishing points in page units */ persp?: { vps: { x: number; y: number }[]; on: boolean } }
 /** A ruler guide: a vertical line at x (o = 'v') or a horizontal line at y (o = 'h'). */
 export interface Guide { o: 'v' | 'h'; v: number }
 /** A user-made repeating tile. `body` is SVG markup drawn in the `vb` viewBox. */

@@ -1,6 +1,6 @@
-import { Doc, Item, Layer, Page, Paint, fontCss, Effect, PatternPaint, CustomPattern, PathItem, SubPath } from './model';
+import { Doc, Item, Layer, Page, Paint, fontCss, Effect, PatternPaint, CustomPattern, PathItem, SubPath, Mat } from './model';
 import { itemSig } from './fastjson';
-import { itemSub, matStr, subToD as subToDRaw, isIdentity, subBounds, decimateSub, clipSubToRect } from './geom';
+import { itemSub, matStr, subToD as subToDRaw, isIdentity, subBounds, decimateSub, clipSubToRect, mul, inv, transformSub } from './geom';
 import { subJSONKey } from './fastjson';
 import { buildFilter, syncPatterns, customPatterns, builtinBody } from './effects';
 import { widthOutlineD } from './width';
@@ -70,6 +70,27 @@ function renderContextKey0(doc: Doc, outline: boolean): string {
   let h1 = 0x811c9dc5, h2 = 0x01000193;
   for (let i = 0; i < k.length; i++) { const c = k.charCodeAt(i); h1 = Math.imul(h1 ^ c, 16777619); h2 = Math.imul(h2 ^ c, 2246822507); }
   return (h1 >>> 0).toString(36) + (h2 >>> 0).toString(36) + k.length.toString(36);
+}
+/** An item anywhere in the drawing, with its page-space placement. */
+function findWorld(doc: Doc, id: string): { it: Item; W: Mat } | null {
+  const visit = (items: Item[], M: Mat): { it: Item; W: Mat } | null => {
+    for (const it of items) {
+      const W = mul(M, it.m);
+      if (it.id === id) return { it, W };
+      if (it.type === 'group') { const r = visit(it.children, W); if (r) return r; }
+    }
+    return null;
+  };
+  for (const pg of doc.pages) for (const l of pg.layers) { const r = visit(l.items, [1, 0, 0, 1, 0, 0]); if (r) return r; }
+  return null;
+}
+/** Path data of `pathId`'s outline in the coordinates of text `textId` (for textPath), or null. */
+function pathFor(doc: Doc, textId: string, pathId: string): string | null {
+  const t = findWorld(doc, textId), p = findWorld(doc, pathId);
+  if (!t || !p || p.it.type !== 'path') return null;
+  const M = mul(inv(t.W), p.W);
+  const sub = itemSub(p.it as PathItem);
+  return subToD(transformSub(sub.slice(0, 1), M));
 }
 /** A short content hash (for ids and keys; samples long strings). */
 function shortHash(str: string): string {
@@ -219,7 +240,13 @@ class Ctx {
       const e = epochKeys.get(it);
       if (e && e.epoch === dataEpoch()) k = e.k;
       // (its JSON with point lists replaced by their checksums: changes whenever anything in it does)
-      else { k = itemSig(it); epochKeys.set(it, { epoch: dataEpoch(), k }); }
+      else {
+        k = itemSig(it);
+        // text on a path depends on the path's shape too
+        const tp = (it as any).onPath as string | undefined;
+        if (tp) { const f = findWorld(this.doc, tp); if (f) k += '|' + itemSig(f.it) + f.W.join(','); }
+        epochKeys.set(it, { epoch: dataEpoch(), k });
+      }
       this.keys.set(it, k);
     }
     return k;
@@ -275,6 +302,16 @@ class Ctx {
         return `<path${idA}${tr} d="${d}"${this.fillAttrs(it)}${it.rule === 'evenodd' ? ' fill-rule="evenodd"' : ''}${this.strokeAttrs(it, it)}${this.common(it)}/>`;
       }
       case 'text': {
+        // text along a path: the path's outline (in the text's own coordinates) carries one line of text
+        const along = it.onPath ? pathFor(this.doc, it.id, it.onPath) : null;
+        if (along) {
+          const pid = 'tpp-' + it.id;
+          this.defs.push(`<path id="${pid}" d="${along}"/>`);
+          const off = it.align === 'middle' ? 50 : it.align === 'end' ? 100 : (it.pathStart || 0) * 100;
+          const anchor = it.align === 'start' ? '' : ` text-anchor="${it.align}"`;
+          const ff = esc(fontCss(it.font));
+          return `<text${idA}${tr} xml:space="preserve" font-family="${ff}" font-size="${it.size}" font-weight="${it.weight}"${it.italic ? ' font-style="italic"' : ''}${it.ls ? ` letter-spacing="${it.ls}"` : ''}${anchor}${this.fillAttrs(it)}${this.strokeAttrs(it, { join: 'round' })} paint-order="stroke"${this.common(it)}><textPath href="#${pid}" startOffset="${off}%">${esc(it.text.replace(/\n/g, ' '))}</textPath></text>`;
+        }
         const lines = it.text.split('\n');
         const anchor = it.align === 'start' ? '' : ` text-anchor="${it.align}"`;
         const tsp = lines.map((l, i) => `<tspan x="0" dy="${i === 0 ? it.size * 0.85 : it.size * it.lh}">${esc(l) || ' '}</tspan>`).join('');

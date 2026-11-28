@@ -4,9 +4,9 @@ import { store } from '../store';
 import { I } from '../ui/icons';
 import { hitTest, requestOverlay, lastPointer } from '../canvas';
 import { TransformPreview, rectScreen, setCursor, label, fmt, duplicateInPlace, sp, traditional, angleStep } from './helpers';
-import { Rect, Pt, translate, scaleM, rotateM, ptsBounds, rectsIntersect, rectCorners, mul, inv, inPoly, lassoD, paper, toPaper, itemSub } from '../geom';
+import { Rect, Pt, translate, scaleM, rotateM, ptsBounds, rectsIntersect, rectCorners, mul, inv, inPoly, lassoD, paper, toPaper, itemSub, transformSub } from '../geom';
 import { clipBaseId, clipRun } from '../ops';
-import type { Mat, PathItem } from '../model';
+import type { Mat, PathItem, SubPath, Item } from '../model';
 import { snapRect, snapPoint, guidesSvg, clearGuides } from '../snap';
 import { editText } from './text';
 import { editSymbol } from '../ui/symbols';
@@ -19,6 +19,7 @@ type Mode =
   | { k: 'radius'; id: string; corner: number; all: boolean }
   | { k: 'skew'; h: string; start: Pt; live: TransformPreview; b0: Rect }
   | { k: 'pivot' }
+  | { k: 'distort'; h: string; b0: Rect; q: Pt[]; items: { id: string; orig: string; sub: SubPath[]; P: Mat }[]; moved: boolean }
   | null;
 
 const HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
@@ -135,7 +136,7 @@ function hitRadius(e: PEvt): number {
 }
 export const selectTool: Tool = {
   id: 'select', label: 'Select', key: 'v', icon: I.select,
-  get hint() { return 'Click to select · Shift adds · Alt+drag duplicates · ' + (traditional() ? 'Corners keep proportions (Shift: free, Alt: from center)' : 'Drag corners to scale (Shift: keep ratio, Alt: from center)') + ' · Ctrl+drag a side handle to skew · Ctrl+drag the centre crosshair to move the rotation pivot · Double-click to enter groups'; },
+  get hint() { return 'Click to select · Shift adds · Alt+drag duplicates · ' + (traditional() ? 'Corners keep proportions (Shift: free, Alt: from center)' : 'Drag corners to scale (Shift: keep ratio, Alt: from center)') + ' · Ctrl+drag a side handle to skew, a corner to distort · Ctrl+drag the centre crosshair to move the rotation pivot · Double-click to enter groups'; },
   cursor: 'default',
   down(e) {
     const rc = hitRadius(e);
@@ -145,8 +146,9 @@ export const selectTool: Tool = {
     const b0 = store.selectionBounds();
     if (hh && b0) {
       const live = new TransformPreview(store.selection);
-      // Ctrl+drag a side handle skews
+      // Ctrl+drag a side handle skews; Ctrl+drag a corner distorts freely (the box becomes any four-sided shape)
       if (hh.k === 'scale' && e.ctrl && hh.h.length === 1) mode = { k: 'skew', h: hh.h, start: e, live, b0 };
+      else if (hh.k === 'scale' && e.ctrl && hh.h.length === 2) { live.reset(); mode = startDistort(hh.h, b0); }
       else if (hh.k === 'scale') mode = { k: 'scale', h: hh.h, start: e, live, b0 };
       else { const c = currentPivot(b0); mode = { k: 'rotate', start: e, live, b0, c, ang: 0 }; }
       return;
@@ -178,6 +180,7 @@ export const selectTool: Tool = {
       pivot = q; pivotKey = store.selection.join(); info = 'Rotation pivot';
       requestOverlay(); return;
     }
+    if (mode.k === 'distort') { moveDistort(mode, e.shift ? snapPoint(e, [], false) : { x: e.x, y: e.y }); info = 'Free distort'; requestOverlay(); return; }
     if (mode.k === 'skew') {
       const b = mode.b0, h = mode.h;
       const anchor = handlePos(b, opposite(h)), hp = handlePos(b, h);
@@ -242,6 +245,7 @@ export const selectTool: Tool = {
     clearGuides();
     if (m.k === 'radius') { store.commit('Corner radius'); return; }
     if (m.k === 'pivot') { requestOverlay(); return; }
+    if (m.k === 'distort') { if (m.moved) store.commit('Free distort'); else restoreDistort(m); store.emit('selection'); return; }
     if (m.k === 'skew') { if (m.live.moved()) m.live.commit('Skew'); else m.live.reset(); store.emit('selection'); return; }
     if (m.k === 'marquee') {
       const r = ptsBounds(m.lasso && m.lasso.length > 2 ? m.lasso : [m.start, m.cur]);
@@ -295,7 +299,8 @@ export const selectTool: Tool = {
     else if (it.type === 'path') { store.select([id]); store.setTool('direct'); }
   },
   keydown(e) {
-    if (e.key === 'Escape' && mode && mode.k !== 'marquee' && mode.k !== 'radius' && mode.k !== 'pivot') { mode.live.reset(); const d = mode.k === 'move' && mode.dup; mode = null; if (d) store.commit('Duplicate'); else requestOverlay(); return true; }
+    if (e.key === 'Escape' && mode?.k === 'distort') { restoreDistort(mode); mode = null; requestOverlay(); return true; }
+    if (e.key === 'Escape' && mode && mode.k !== 'marquee' && mode.k !== 'radius' && mode.k !== 'pivot' && mode.k !== 'distort') { mode.live.reset(); const d = mode.k === 'move' && mode.dup; mode = null; if (d) store.commit('Duplicate'); else requestOverlay(); return true; }
     if (e.key === 'Escape' && store.scope) { const g = store.scope; store.scope = null; store.select([g]); return true; }
     return false;
   },
@@ -312,7 +317,8 @@ export const selectTool: Tool = {
       if (d) s += `<path d="${d}" class="ov-hover"/>`;
       else { const b = store.bounds(hover); if (b) { const r = rectScreen(b); s += `<rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" class="ov-hover"/>`; } }
     }
-    s += selectionOverlay(mode?.k === 'rotate' ? mode : null, true, mode && 'live' in mode ? mode.live.W : undefined);
+    if (mode?.k === 'distort') { const q = mode.q.map(sp); s += `<polygon points="${q.map(p => `${p.x},${p.y}`).join(' ')}" class="ov-sel"/>` + q.map(p => `<rect x="${p.x - 4.5}" y="${p.y - 4.5}" width="9" height="9" rx="2" class="ov-handle"/>`).join(''); }
+    else s += selectionOverlay(mode?.k === 'rotate' ? mode : null, true, mode && 'live' in mode ? mode.live.W : undefined);
     // rotation pivot crosshair
     if (store.selection.length && (!mode || mode.k === 'pivot' || mode.k === 'rotate')) {
       const b = store.selectionBounds();
@@ -359,4 +365,47 @@ export function selectionOverlay(rot: { b0: Rect; c: Pt; ang: number } | null = 
   return s;
 }
 void mul;
+
+// ---------- free distort (Ctrl+drag a corner) ----------
+const CORNER_IDX: Record<string, number> = { nw: 0, ne: 1, se: 2, sw: 3 };
+function startDistort(h: string, b0: Rect): Mode {
+  const items: { id: string; orig: string; sub: SubPath[]; P: Mat }[] = [];
+  const visit = (it: Item) => {
+    if (it.locked) return;
+    if (it.type === 'group') { for (const c of it.children) visit(c); return; }
+    if (it.type !== 'path') return;
+    const orig = JSON.stringify({ sub: it.sub, shape: it.shape, m: it.m });
+    const W = store.worldMatrix(it.id);
+    const P = store.parentMatrix(it.id);
+    items.push({ id: it.id, orig, sub: transformSub(itemSub(it), W), P });
+  };
+  for (const id of store.selection) { const it = store.get(id); if (it) visit(it); }
+  const q = [{ x: b0.x, y: b0.y }, { x: b0.x + b0.w, y: b0.y }, { x: b0.x + b0.w, y: b0.y + b0.h }, { x: b0.x, y: b0.y + b0.h }];
+  return { k: 'distort', h, b0, q, items, moved: false };
+}
+function moveDistort(m: Extract<Mode, { k: 'distort' }>, p: Pt) {
+  m.q[CORNER_IDX[m.h]] = { x: p.x, y: p.y };
+  const b = m.b0, [A, B, C, D] = m.q;
+  const map = (x: number, y: number): Pt => {
+    const u = (x - b.x) / (b.w || 1), v = (y - b.y) / (b.h || 1);
+    const tx = A.x + (B.x - A.x) * u, ty = A.y + (B.y - A.y) * u, bx = D.x + (C.x - D.x) * u, by = D.y + (C.y - D.y) * u;
+    return { x: tx + (bx - tx) * v, y: ty + (by - ty) * v };
+  };
+  for (const e of m.items) {
+    const it = store.get(e.id) as PathItem | null; if (!it) continue;
+    const Pi = inv(e.P);
+    const loc = (w: Pt): Pt => ({ x: Pi[0] * w.x + Pi[2] * w.y + Pi[4], y: Pi[1] * w.x + Pi[3] * w.y + Pi[5] });
+    it.sub = e.sub.map(sb => ({ closed: sb.closed, pts: sb.pts.map(q => {
+      const c = loc(map(q.x, q.y)), i = loc(map(q.x + q.ix, q.y + q.iy)), o = loc(map(q.x + q.ox, q.y + q.oy));
+      return { ...q, x: c.x, y: c.y, ix: i.x - c.x, iy: i.y - c.y, ox: o.x - c.x, oy: o.y - c.y };
+    }) }));
+    delete it.shape; it.m = [1, 0, 0, 1, 0, 0];
+  }
+  m.moved = true;
+  store.live(m.items.map(e => e.id));
+}
+function restoreDistort(m: Extract<Mode, { k: 'distort' }>) {
+  for (const e of m.items) { const it = store.get(e.id) as PathItem | null; if (!it) continue; const o = JSON.parse(e.orig); it.sub = o.sub; it.m = o.m; if (o.shape) it.shape = o.shape; else delete it.shape; }
+  store.live(m.items.map(e => e.id));
+}
 registerTool(selectTool);

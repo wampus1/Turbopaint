@@ -8,6 +8,7 @@ import './tools/shapes';
 import './tools/text';
 import './tools/advanced';
 import './tools/detail';
+import './tools/extra';
 import './commands';
 import { buildApp } from './ui/app';
 import { registerDocFonts } from './ui/fonts';

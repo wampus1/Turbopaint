@@ -4,13 +4,14 @@ import { I } from '../ui/icons';
 import { hitTest, requestOverlay } from '../canvas';
 import { LiveEdit, TransformPreview, sp, setCursor, label, fmt, backToSelect, traditional, angleStep } from './helpers';
 import { Pt, ptsBounds, ap, inv, apv, toPaper, transformSub, shapeToSub, dist, snapAngle, paper, inPoly, lassoD, translate, mul, itemSub } from '../geom';
-import { PathItem, PNode, IDENTITY, Mat } from '../model';
+import { PathItem, PNode, IDENTITY, Mat, SubPath, cloneItem } from '../model';
 import type { Rect } from '../geom';
 import { snapRect, guidesSvg, clearGuides } from '../snap';
 
 interface NodeRef { id: string; s: number; i: number }
 type Drag =
-  | { k: 'nodes'; start: Pt; live: LiveEdit; moved: boolean; added?: boolean }
+  | { k: 'nodes'; start: Pt; live: LiveEdit; moved: boolean; added?: boolean; primary?: NodeRef; snaps?: Pt[]; origin?: Pt }
+  | { k: 'round'; ref: NodeRef; start: Pt; live: LiveEdit; c: Pt; u1: Pt; u2: Pt; max: number; bis: Pt }
   | { k: 'handle'; ref: NodeRef; which: 'in' | 'out'; live: LiveEdit; start: Pt }
   | { k: 'segment'; id: string; s: number; i: number; t: number; start: Pt; live: LiveEdit }
   | { k: 'marquee'; start: Pt; cur: Pt; add: boolean; lasso?: Pt[] }
@@ -89,7 +90,7 @@ function moveSelected(dx: number, dy: number) {
     const n = it.sub[r.s].pts[r.i]; n.x += d.x; n.y += d.y;
   }
 }
-function insertNode(id: string, s: number, i: number, t: number): NodeRef | null {
+function insertNode(id: string, s: number, i: number, t: number, corner = false): NodeRef | null {
   const it = store.get(id) as PathItem; if (!it) return null;
   const sp_ = it.sub[s]; const a = sp_.pts[i], b = sp_.pts[(i + 1) % sp_.pts.length];
   // de Casteljau split
@@ -107,6 +108,8 @@ function insertNode(id: string, s: number, i: number, t: number): NodeRef | null
     const li = Math.hypot(m.x - p0.x, m.y - p0.y) / 3, lo = Math.hypot(p3.x - m.x, p3.y - m.y) / 3;
     nn = { x: m.x, y: m.y, ix: -ux * li, iy: -uy * li, ox: ux * lo, oy: uy * lo, k: 'smooth' };
   } else nn = { x: m.x, y: m.y, ix: r0.x - m.x, iy: r0.y - m.y, ox: r1.x - m.x, oy: r1.y - m.y, k: 'smooth' };
+  // a corner instead (Alt): no handles on a straight side; on a curve the handles are kept but move independently
+  if (corner) { if (straight) { nn.ix = nn.iy = nn.ox = nn.oy = 0; } nn.k = 'corner'; }
   sp_.pts.splice(i + 1, 0, nn);
   return { id, s, i: i + 1 };
 }
@@ -157,13 +160,111 @@ export function setSelectedPoint(x: number, y: number, final: boolean) {
   final ? store.commit('Move point') : store.liveSel();
 }
 
+let snapMark: Pt | null = null;
+/** A point's position on the page. */
+function nodePos(r: NodeRef): Pt { const it = store.get(r.id) as PathItem; const n = it.sub[r.s].pts[r.i]; return ap(world(it), n.x, n.y); }
+/** Points a dragged point can snap to: every point of other visible paths, and the unselected points of these. */
+function snapTargets(): Pt[] {
+  const out: Pt[] = [];
+  const selKeys = new Set(sel.map(key));
+  for (const { item } of store.allItemsFlat()) {
+    if (item.type !== 'path' || !item.visible) continue;
+    const W = world(item as PathItem), sub = geomOf(item as PathItem);
+    sub.forEach((s, si) => s.pts.forEach((n, i) => { if (!selKeys.has(`${item.id}:${si}:${i}`)) out.push(ap(W, n.x, n.y)); }));
+    if (out.length > 30000) break;
+  }
+  return out;
+}
+/** The corner-rounding dot of a single selected sharp corner (inside the corner, along its bisector). */
+function roundDot(): { ref: NodeRef; dot: Pt; c: Pt; u1: Pt; u2: Pt; max: number; bis: Pt } | null {
+  if (sel.length !== 1) return null;
+  const r = sel[0], it = store.get(r.id) as PathItem | null; const sb = it?.sub?.[r.s]; if (!it || !sb) return null;
+  const N = sb.pts.length, n = sb.pts[r.i];
+  if (!n || n.ix || n.iy || n.ox || n.oy || N < 3 || (!sb.closed && (r.i === 0 || r.i === N - 1))) return null;
+  const W = world(it), c = ap(W, n.x, n.y);
+  const a = sb.pts[(r.i - 1 + N) % N], b = sb.pts[(r.i + 1) % N];
+  const pa = ap(W, a.x, a.y), pb = ap(W, b.x, b.y);
+  const la = Math.hypot(pa.x - c.x, pa.y - c.y), lb = Math.hypot(pb.x - c.x, pb.y - c.y); if (la < 1e-6 || lb < 1e-6) return null;
+  const u1 = { x: (pa.x - c.x) / la, y: (pa.y - c.y) / la }, u2 = { x: (pb.x - c.x) / lb, y: (pb.y - c.y) / lb };
+  const bx = u1.x + u2.x, by = u1.y + u2.y, bl = Math.hypot(bx, by); if (bl < 1e-3) return null; // a straight-through point
+  const bis = { x: bx / bl, y: by / bl }, off = 14 / store.view.zoom;
+  return { ref: r, dot: { x: c.x + bis.x * off, y: c.y + bis.y * off }, c, u1, u2, max: Math.min(la, lb) * 0.5, bis };
+}
+/** Replaces a sharp corner with a round one: two points `d` along each side, with handles towards the corner. */
+function roundCorner(r: NodeRef, d: number, c: Pt, u1: Pt, u2: Pt) {
+  const it = store.get(r.id) as PathItem; const sb = it.sub[r.s];
+  const Wi = inv(world(it));
+  const k = 0.5523;
+  const p1 = { x: c.x + u1.x * d, y: c.y + u1.y * d }, p2 = { x: c.x + u2.x * d, y: c.y + u2.y * d };
+  const l1 = ap(Wi, p1.x, p1.y), l2 = ap(Wi, p2.x, p2.y), lc = ap(Wi, c.x, c.y);
+  const n1: PNode = { x: l1.x, y: l1.y, ix: 0, iy: 0, ox: (lc.x - l1.x) * k, oy: (lc.y - l1.y) * k, k: 'corner' };
+  const n2: PNode = { x: l2.x, y: l2.y, ix: (lc.x - l2.x) * k, iy: (lc.y - l2.y) * k, ox: 0, oy: 0, k: 'corner' };
+  sb.pts.splice(r.i, 1, n1, n2);
+}
+/** Splits paths at the selected points: a closed outline opens there; an open line becomes two objects. */
+export function splitAtSelectedPoints(): boolean {
+  if (!sel.length) return false;
+  const refs = [...sel].sort((a, b) => b.s - a.s || b.i - a.i);
+  for (const r of refs) {
+    const f = store.find(r.id); if (!f) continue;
+    const it = f.item as PathItem; normalize(it);
+    const sb = it.sub[r.s]; if (!sb) continue;
+    const pts = sb.pts, i = r.i;
+    if (sb.closed) {
+      // start (and end) the outline at this point
+      const rot = [...pts.slice(i), ...pts.slice(0, i)];
+      const first = rot[0];
+      it.sub[r.s] = { closed: false, pts: [{ ...first, ix: 0, iy: 0 }, ...rot.slice(1), { ...first, ox: 0, oy: 0 }] };
+    } else {
+      if (i === 0 || i === pts.length - 1) continue;
+      const a = [...pts.slice(0, i), { ...pts[i], ox: 0, oy: 0 }], b = [{ ...pts[i], ix: 0, iy: 0 }, ...pts.slice(i + 1)];
+      it.sub[r.s] = { closed: false, pts: a };
+      const c = cloneItem(it) as PathItem;
+      c.sub = [{ closed: false, pts: b }];
+      f.parent.splice(f.index + 1, 0, c);
+    }
+  }
+  sel = [];
+  store.commit('Split path');
+  return true;
+}
+/** Joins two selected end points: the same line closes, two lines (even in different objects) become one. */
+export function joinSelectedEnds(): boolean {
+  if (sel.length !== 2) return false;
+  const [A, B] = sel;
+  const ia = store.get(A.id) as PathItem, ib = store.get(B.id) as PathItem;
+  if (!ia || !ib) return false;
+  normalize(ia); normalize(ib);
+  const sa = ia.sub[A.s], sb = ib.sub[B.s];
+  const endOf = (s: SubPath, i: number) => !s.closed && (i === 0 || i === s.pts.length - 1);
+  if (!endOf(sa, A.i) || !endOf(sb, B.i)) return false;
+  if (ia === ib && A.s === B.s) { sa.closed = true; sel = []; store.commit('Join'); return true; }
+  // a's end meets b's start
+  const ap_ = A.i === 0 ? [...sa.pts].reverse().map(revNode) : sa.pts;
+  const bp = B.i === 0 ? sb.pts : [...sb.pts].reverse().map(revNode);
+  const joined: SubPath = { closed: false, pts: [...ap_, ...bp] };
+  // (b's points into a's coordinates)
+  if (ia !== ib) { const M = mul(inv(world(ia)), world(ib)); joined.pts = [...ap_, ...transformSub([{ closed: false, pts: bp }], M)[0].pts]; }
+  ia.sub[A.s] = joined;
+  if (ia === ib) ia.sub.splice(B.s, 1);
+  else { ib.sub.splice(B.s, 1); if (!ib.sub.length) store.remove(ib.id); }
+  sel = [];
+  store.commit('Join');
+  return true;
+}
+const revNode = (n: PNode): PNode => ({ ...n, ix: n.ox, iy: n.oy, ox: n.ix, oy: n.iy });
 export const directTool: Tool = {
   id: 'direct', label: 'Reshape', key: 'a', icon: I.direct,
-  get hint() { return 'Drag points/handles · Drag inside a shape to move it · Press on a side to add a point there and drag it · Ctrl+drag a side to bend it · ' + (traditional() ? 'Double-click a point to delete it · Alt+click toggles smooth/corner' : 'Double-click a point to toggle smooth · Del removes points') + ' · Alt+drag a handle breaks it'; },
+  get hint() { return 'Drag points/handles (they snap to other points; Ctrl: no snap) · Press on a side to add a point and drag it (Alt: a corner) · Ctrl+drag a side to bend it · Drag the dot inside a selected corner to round it · Alt+X splits at points, Ctrl+J joins two ends · ' + (traditional() ? 'Double-click a point to delete it · Alt+click toggles smooth/corner' : 'Double-click a point to toggle smooth · Del removes points') + ' · Alt+drag a handle breaks it'; },
   cursor: 'default',
   activate() { sel = []; },
   deactivate() { sel = []; },
   down(e) {
+    const rd = roundDot();
+    if (rd && Math.hypot(sp(rd.dot).x - e.sx, sp(rd.dot).y - e.sy) < 7) {
+      drag = { k: 'round', ref: rd.ref, start: e, live: new LiveEdit([rd.ref.id]), c: rd.c, u1: rd.u1, u2: rd.u2, max: rd.max, bis: rd.bis };
+      return;
+    }
     const h = hitHandle(e);
     if (h) { drag = { k: 'handle', ref: h.ref, which: h.which, live: new LiveEdit([h.ref.id]), start: e }; return; }
     const n = hitNode(e);
@@ -172,7 +273,7 @@ export const directTool: Tool = {
       if (e.alt) { toggleSmooth(n); store.commit('Point type'); return; }
       if (e.shift) { sel = isSel(n) ? sel.filter(x => key(x) !== key(n)) : [...sel, n]; }
       else if (!isSel(n)) sel = [n];
-      drag = { k: 'nodes', start: e, live: new LiveEdit([...new Set(sel.map(r => r.id))]), moved: false };
+      drag = { k: 'nodes', start: e, live: new LiveEdit([...new Set(sel.map(r => r.id))]), moved: false, primary: n, snaps: snapTargets(), origin: nodePos(n) };
       return;
     }
     const seg = hitSegment(e);
@@ -181,10 +282,11 @@ export const directTool: Tool = {
       // Ctrl+drag bends the side without adding a point
       if (e.ctrl) { drag = { k: 'segment', id: seg.id, s: seg.s, i: seg.i, t: seg.t, start: e, live: new LiveEdit([seg.id]) }; return; }
       // as in Scratch: a smooth point is added where you press, and that point is what you drag
-      const r = insertNode(seg.id, seg.s, seg.i, seg.t);
+      // (Alt: a sharp corner instead of a smooth point)
+      const r = insertNode(seg.id, seg.s, seg.i, seg.t, e.alt);
       if (!r) return;
       sel = [r]; lastInsert = Date.now();
-      drag = { k: 'nodes', start: e, live: new LiveEdit([seg.id]), moved: false, added: true };
+      drag = { k: 'nodes', start: e, live: new LiveEdit([seg.id]), moved: false, added: true, primary: r, snaps: snapTargets(), origin: nodePos(r) };
       store.liveSel();
       return;
     }
@@ -221,6 +323,14 @@ export const directTool: Tool = {
       // Shift: 45° directions with traditional controls, horizontal/vertical otherwise
       if (e.shift && traditional()) { const q = snapAngle({ x: 0, y: 0 }, { x: dx, y: dy }, Math.PI / 4); dx = q.x; dy = q.y; }
       else if (e.shift) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }
+      // the point being dragged snaps onto other points nearby (Ctrl: no snapping)
+      snapMark = null;
+      if (!e.ctrl && !e.shift && drag.origin && drag.snaps?.length) {
+        const tx = drag.origin.x + dx, ty = drag.origin.y + dy, thr = 7 / store.view.zoom;
+        let best: Pt | null = null, bd = thr;
+        for (const q of drag.snaps) { const d = Math.hypot(q.x - tx, q.y - ty); if (d < bd) { bd = d; best = q; } }
+        if (best) { dx = best.x - drag.origin.x; dy = best.y - drag.origin.y; snapMark = best; }
+      }
       moveSelected(dx, dy);
       drag.moved = true;
     } else if (drag.k === 'handle') {
@@ -241,6 +351,11 @@ export const directTool: Tool = {
         const mx = (-hx / hl) * l, my = (-hy / hl) * l;
         if (which === 'in') { n.ox = mx; n.oy = my; } else { n.ix = mx; n.iy = my; }
       }
+    } else if (drag.k === 'round') {
+      // rounding a corner: the corner is replaced by an arc whose size follows the dot along the bisector
+      const along = (e.x - drag.c.x) * drag.bis.x + (e.y - drag.c.y) * drag.bis.y;
+      const d = Math.max(0, Math.min(drag.max, along * 1.6));
+      if (d > 0.01) roundCorner(drag.ref, d, drag.c, drag.u1, drag.u2);
     } else if (drag.k === 'segment') {
       const it = store.get(drag.id) as PathItem; const sub = it.sub[drag.s];
       const a = sub.pts[drag.i], b = sub.pts[(drag.i + 1) % sub.pts.length];
@@ -277,6 +392,8 @@ export const directTool: Tool = {
       if (!d.moved) { d.prev.reset(); sel = []; requestOverlay(); return; }
       d.prev.commit('Move'); store.emit('selection'); return;
     }
+    snapMark = null;
+    if (d.k === 'round') { sel = []; store.commit('Round corner'); return; }
     if (d.k === 'nodes' && !d.moved) { if (d.added) store.commit('Add point'); return; }
     if (d.k === 'segment' && dist(d.start, e) * store.view.zoom < 2) {
       // a plain click on a segment adds a point there
@@ -345,6 +462,9 @@ export const directTool: Tool = {
       }));
     }
     if (hoverSeg && !drag) { const p = sp(hoverSeg.p); s += `<circle cx="${p.x}" cy="${p.y}" r="3.5" class="ov-segdot"/>`; }
+    const rd = drag ? null : roundDot();
+    if (rd) { const q = sp(rd.dot); s += `<circle cx="${q.x}" cy="${q.y}" r="4" class="ov-radius"/>`; }
+    if (snapMark) { const q = sp(snapMark); s += `<circle cx="${q.x}" cy="${q.y}" r="7" class="ov-snap"/>`; }
     if (drag?.k === 'marquee' && drag.lasso) s += `<path d="${lassoD(drag.lasso, sp)}" class="ov-marquee"/>`;
     else if (drag?.k === 'marquee') {
       const a = sp(drag.start), b = sp(drag.cur);

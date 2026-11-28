@@ -142,3 +142,26 @@ export async function traceImage(img: ImageItem, o: TraceOpts): Promise<string |
   img.visible = false;
   return grp.id;
 }
+
+/**
+ * Outlines of everything drawn (alpha above half) in an RGBA image, as one shape in the image's pixel units
+ * scaled by `k` (e.g. text drawn large, turned into editable shapes). Holes come out as holes.
+ */
+export function traceAlpha(data: Uint8ClampedArray, w: number, h: number, smooth = 0.6): paper.PathItem | null {
+  const n = w * h, mask = new Uint8Array(n);
+  let any = false;
+  for (let i = 0; i < n; i++) if (data[i * 4 + 3] > 127) { mask[i] = 1; any = true; }
+  if (!any) return null;
+  const paths: paper.Path[] = [];
+  for (const loop of contours(mask, w, h)) {
+    if (loopArea(loop) < 4) continue;
+    const pts = dropCollinear(loop); if (pts.length < 3) continue;
+    const p = new paper.Path({ segments: pts.map(([x, y]) => [x, y]), closed: true, insert: false } as any);
+    if (smooth > 0) p.simplify(smooth);
+    paths.push(p);
+  }
+  if (!paths.length) return null;
+  const g = new paper.CompoundPath({ children: paths, insert: false } as any);
+  g.fillRule = 'evenodd';
+  return g;
+}

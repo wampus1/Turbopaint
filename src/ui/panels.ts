@@ -81,7 +81,7 @@ function buildProps() {
   propsEl.append(actionsSection(sel));
   propsEl.scrollTop = scroll;
 }
-const kindLabel = (i: Item) => i.type === 'path' ? (i.shape ? { rect: 'Rectangle', ellipse: 'Ellipse', polygon: 'Polygon', star: 'Star' }[i.shape.k] : 'Path') : i.type === 'text' ? 'Text' : i.type === 'image' ? 'Bitmap' : i.type === 'symbol' ? 'Symbol' : 'Group';
+const kindLabel = (i: Item) => i.type === 'path' ? (i.shape ? { rect: 'Rectangle', ellipse: 'Ellipse', polygon: 'Polygon', star: 'Star', arrow: 'Arrow', bubble: 'Speech bubble', heart: 'Heart' }[i.shape.k] : 'Path') : i.type === 'text' ? 'Text' : i.type === 'image' ? 'Bitmap' : i.type === 'symbol' ? 'Symbol' : 'Group';
 
 function pointSection() {
   const p = selectedPoint(); if (!p) return null;
@@ -149,6 +149,12 @@ function shapeSection(sel: Item[]) {
       slider((s.ir / s.r) * 100, 1, 100, 1, (v, f) => set(p => { if (p.shape?.k === 'star') p.shape.ir = (p.shape.r * v) / 100; }, f, 'Inner radius')));
     kids.push(numInput(s.cr, (v, f) => set(p => { if (p.shape && (p.shape.k === 'polygon' || p.shape.k === 'star')) p.shape.cr = v; }, f, 'Round corners'), { label: 'Rounding', min: 0, max: 500, unit: 'px' }));
   }
+  if (s.k === 'arrow') {
+    kids.push(numInput(s.sh * 100, (v, f) => set(p => { if (p.shape?.k === 'arrow') p.shape.sh = v / 100; }, f, 'Arrow shaft'), { label: 'Shaft', min: 5, max: 100, unit: '%' }));
+    kids.push(numInput(s.hl * 100, (v, f) => set(p => { if (p.shape?.k === 'arrow') p.shape.hl = v / 100; }, f, 'Arrow head'), { label: 'Head', min: 5, max: 95, unit: '%' }));
+  }
+  if (s.k === 'bubble') kids.push(numInput(s.tx * 100, (v, f) => set(p => { if (p.shape?.k === 'bubble') p.shape.tx = v / 100; }, f, 'Bubble tail'), { label: 'Tail', min: 0, max: 100, unit: '%' }),
+    slider(s.tx * 100, 0, 100, 1, (v, f) => set(p => { if (p.shape?.k === 'bubble') p.shape.tx = v / 100; }, f, 'Bubble tail')));
   kids.push(h('button', { class: 'btn small', onclick: () => ops.convertToPath() }, 'Convert to editable path'));
   return section('Shape', kids);
 }

@@ -2,7 +2,7 @@ import { registerTool, PEvt, Tool } from './tool';
 import { store } from '../store';
 import { I } from '../ui/icons';
 import { hitTest, lastPointer, requestOverlay, zoomAt, zoomToRect } from '../canvas';
-import { label, fmt, sp, setCursor, rectScreen, backToSelect, angleStep } from './helpers';
+import { label, fmt, sp, setCursor, rectScreen, backToSelect, angleStep, addSymmetryCopies } from './helpers';
 import { blendShapes, blendPreview, basePaintColor, clipBaseId, svgToCanvas } from '../ops';
 import { pageToSVG } from '../render';
 import { fillLineArt, perspectiveSnap } from './detail';
@@ -36,13 +36,19 @@ function shapeTool(id: 'rect' | 'ellipse' | 'polygon' | 'star', lbl: string, key
     const o = store.opts;
     if (id === 'rect') { const r = Math.min(o.rectRadius, w / 2, h / 2); shape = { k: 'rect', w, h, r: [r, r, r, r] }; m = [1, 0, 0, 1, x, y]; }
     else if (id === 'ellipse') { shape = { k: 'ellipse', w, h }; m = [1, 0, 0, 1, x, y]; }
-    else {
+    else if (id === 'polygon' && o.polyKind && o.polyKind !== 'polygon') {
+      // more live shapes in the Polygon tool (no extra toolbox buttons): arrow, speech bubble, heart
+      const k = o.polyKind;
+      shape = k === 'arrow' ? { k, w, h, sh: 0.45, hl: 0.4 } : k === 'bubble' ? { k, w, h, tx: 0.2 } : { k: 'heart', w, h };
+      m = [1, 0, 0, 1, x, y];
+    } else {
       const r = Math.min(w, h) / 2 || 1;
       shape = id === 'polygon' ? { k: 'polygon', r, n: o.polySides, cr: 0 } : { k: 'star', r, ir: r * o.starInner, n: o.starPoints, cr: 0 };
       // non-uniform drag stretches the radial shape
       m = [w / 2 / r, 0, 0, h / 2 / r, x + w / 2, y + h / 2];
     }
-    const it = newPath([], store.defaultFill(), store.defaultStroke(), store.strokeWidth, lbl);
+    const kindName = id === 'polygon' && o.polyKind && o.polyKind !== 'polygon' ? ({ arrow: 'Arrow', bubble: 'Speech bubble', heart: 'Heart' } as Record<string, string>)[o.polyKind] : lbl;
+    const it = newPath([], store.defaultFill(), store.defaultStroke(), store.strokeWidth, kindName || lbl);
     it.shape = shape; it.m = m; it.join = 'round';
     if (store.fill.t === 'none' && store.strokeWidth === 0) it.stroke = solid('#000000ff');
     return it;
@@ -73,6 +79,7 @@ function shapeTool(id: 'rect' | 'ellipse' | 'polygon' | 'star', lbl: string, key
       // radial shapes keep live params only when drawn uniformly
       if (it.shape && (it.shape.k === 'polygon' || it.shape.k === 'star') && Math.abs(it.m[0] - it.m[3]) < 1e-6) { const s = it.m[0]; it.shape.r *= s; if (it.shape.k === 'star') it.shape.ir *= s; it.m = [1, 0, 0, 1, it.m[4], it.m[5]]; }
       place(it);
+      const f = store.find(it.id); if (f) addSymmetryCopies(it, f.parent);
       store.selection = [it.id];
       store.commit('Draw ' + lbl.toLowerCase());
       store.emit('selection');
@@ -205,8 +212,10 @@ registerTool({
     const stroke: Paint = store.stroke.t === 'none' ? (store.fill.t === 'none' ? solid('#000000ff') : JSON.parse(JSON.stringify(store.fill))) : store.defaultStroke();
     const it = newPath(sub, NONE, stroke.t === 'none' ? solid('#000000ff') : stroke, sw, 'Line');
     if (arrows) it.arrows = true;
+    applyDash(it, store.opts.lineDash);
     const pi = parentInv(); if (pi) it.sub = it.sub.map(s => ({ ...s, pts: s.pts.map(p => { const q = ap(pi, p.x, p.y); return { ...p, x: q.x, y: q.y }; }) }));
     container().push(it);
+    addSymmetryCopies(it, container());
     lStart = lCur = null; clearGuides();
     store.selection = [it.id];
     store.commit('Draw line'); store.emit('selection');
@@ -226,36 +235,103 @@ registerTool({
   deactivate() { lHoverEnd = null; },
 });
 
+/** Dashed or dotted outlines from the Line / Pen mode bar (dots are round caps on tiny dashes). */
+export function applyDash(it: PathItem, kind: string | undefined) {
+  const w = it.sw || 2;
+  if (kind === 'dash') { it.dash = [w * 3, w * 2]; }
+  else if (kind === 'dot') { it.dash = [0.01, w * 2]; it.cap = 'round'; }
+}
 // ---------- pen ----------
-let penPath: { pts: PNode[]; id: string | null } | null = null;
+let penPath: { pts: PNode[]; id: string | null; s?: number } | null = null;
+/** Curve mode: smooth handles worked out from the neighbouring points (a curve through the clicks). */
+function autoSmooth(pts: PNode[], closed: boolean) {
+  const n = pts.length;
+  for (let i = 0; i < n; i++) {
+    const p = pts[i]; if (p.k !== 'auto') continue;
+    const a = pts[i - 1] || (closed ? pts[n - 1] : null), b = pts[i + 1] || (closed ? pts[0] : null);
+    if (!a || !b) { p.ix = p.iy = p.ox = p.oy = 0; continue; }
+    const tx = (b.x - a.x) / 6, ty = (b.y - a.y) / 6;
+    p.ix = -tx; p.iy = -ty; p.ox = tx; p.oy = ty;
+  }
+}
+/** An open line end near the pointer (the Pen continues it). */
+function openEndAt(e: PEvt): { id: string; s: number; first: boolean } | null {
+  for (const it of [...container()].reverse()) {
+    if (it.type !== 'path' || !it.visible || it.locked || it.shape) continue;
+    const W = store.worldMatrix(it.id);
+    for (let s = 0; s < it.sub.length; s++) {
+      const sb = it.sub[s]; if (sb.closed || sb.pts.length < 2) continue;
+      for (const first of [false, true]) {
+        const n = first ? sb.pts[0] : sb.pts[sb.pts.length - 1];
+        const q = sp(ap(W, n.x, n.y));
+        if (Math.hypot(q.x - e.sx, q.y - e.sy) < 8) return { id: it.id, s, first };
+      }
+    }
+  }
+  return null;
+}
 let penDrag: { idx: number; start: Pt; alt: boolean } | null = null;
 let penHover: Pt | null = null;
+let penPath0: { id: string | null; s?: number } | null = null;
 function penFinish(close: boolean) {
   if (!penPath) return;
   const pts = penPath.pts;
+  if (store.opts.penCurve) autoSmooth(pts, close);
+  penPath0 = { id: penPath.id, s: penPath.s };
   penPath = null; penDrag = null;
   if (pts.length < 2) { store.live(); return; }
+  for (const p of pts) if (p.k === 'auto') p.k = 'smooth';
+  // continuing an existing line: its points are replaced by the longer path (in its own coordinates)
+  const cont0 = penPath0;
+  penPath0 = null;
+  if (cont0 && cont0.id) {
+    const f = store.find(cont0.id);
+    if (f && f.item.type === 'path') {
+      const it = f.item as PathItem;
+      const Wi = inv(store.worldMatrix(it.id));
+      it.sub[cont0.s ?? 0] = { closed: close, pts: pts.map(p => { const q = ap(Wi, p.x, p.y); const hi = { x: Wi[0] * p.ix + Wi[2] * p.iy, y: Wi[1] * p.ix + Wi[3] * p.iy }, ho = { x: Wi[0] * p.ox + Wi[2] * p.oy, y: Wi[1] * p.ox + Wi[3] * p.oy }; return { ...p, x: q.x, y: q.y, ix: hi.x, iy: hi.y, ox: ho.x, oy: ho.y }; }) };
+      if (close && it.fill.t === 'none') it.fill = store.defaultFill();
+      store.selection = [it.id];
+      store.commit('Continue path'); store.emit('selection');
+      return;
+    }
+  }
   const it = newPath([{ closed: close, pts }], close ? store.defaultFill() : NONE, store.defaultStroke(), store.strokeWidth || 2, 'Path');
+  if (!close) applyDash(it, store.opts.lineDash);
   if (it.stroke.t === 'none' && !close) { it.stroke = solid('#000000ff'); it.sw = 2; }
   const pi = parentInv();
   if (pi) it.sub = it.sub.map(s => ({ ...s, pts: s.pts.map(p => { const q = ap(pi, p.x, p.y); const hi = { x: pi[0] * p.ix + pi[2] * p.iy, y: pi[1] * p.ix + pi[3] * p.iy }, ho = { x: pi[0] * p.ox + pi[2] * p.oy, y: pi[1] * p.ox + pi[3] * p.oy }; return { ...p, x: q.x, y: q.y, ix: hi.x, iy: hi.y, ox: ho.x, oy: ho.y }; }) }));
   container().push(it);
+  addSymmetryCopies(it, container());
   store.selection = [it.id];
   store.commit('Pen path'); store.emit('selection');
 }
 registerTool({
   id: 'pen', label: 'Pen', key: 'p', icon: I.pen, cursor: 'crosshair',
-  hint: 'Click for corners, drag for curves · Click the first point to close · Enter/Esc finishes · Alt+drag breaks the handle · Shift snaps to 45°',
+  hint: 'Click for corners, drag for curves (Curve mode: clicks make a smooth curve) · Start on the end of an open line to continue it · Click the first point to close · Enter/Esc finishes · Alt+drag breaks the handle · Shift snaps to 45°',
   down(e) {
     let p: Pt = snapPoint(e, [], e.ctrl);
-    if (!penPath) penPath = { pts: [], id: null };
+    if (!penPath) {
+      // starting on the end of an open line continues it
+      const end = openEndAt(e);
+      if (end) {
+        const it = store.get(end.id) as PathItem, W = store.worldMatrix(it.id);
+        let wp = it.sub[end.s].pts.map(n => { const q = ap(W, n.x, n.y); return { ...n, x: q.x, y: q.y, ix: W[0] * n.ix + W[2] * n.iy, iy: W[1] * n.ix + W[3] * n.iy, ox: W[0] * n.ox + W[2] * n.oy, oy: W[1] * n.ox + W[3] * n.oy }; });
+        if (end.first) wp = wp.reverse().map(n => ({ ...n, ix: n.ox, iy: n.oy, ox: n.ix, oy: n.iy }));
+        penPath = { pts: wp, id: end.id, s: end.s };
+        penDrag = null;
+        return;
+      }
+      penPath = { pts: [], id: null };
+    }
     const pts = penPath.pts;
     if (pts.length && e.shift) p = snapAngle(pts[pts.length - 1], p, Math.PI / 4);
     if (pts.length > 1) {
       const f = sp(pts[0]);
       if (Math.hypot(f.x - e.sx, f.y - e.sy) < 8) { penDrag = { idx: 0, start: pts[0], alt: e.alt }; closing = true; return; }
     }
-    pts.push(P(p.x, p.y, 0, 0, 0, 0, 'corner'));
+    pts.push(P(p.x, p.y, 0, 0, 0, 0, store.opts.penCurve ? 'auto' : 'corner'));
+    if (store.opts.penCurve) autoSmooth(pts, false);
     penDrag = { idx: pts.length - 1, start: p, alt: e.alt };
   },
   move(e) {

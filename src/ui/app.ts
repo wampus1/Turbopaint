@@ -8,7 +8,7 @@ import { commands, run, shortcutFor, keysFor, keyLabel, eventKey, cmdMap, rebuil
 import { paintCss, paintPicker } from './colorpicker';
 import { toast } from '../ops';
 import { paintButton, propsEl, layersEl, historyEl, renderProps, renderLayers, renderHistory } from './panels';
-import { modal } from './dialogs';
+import { modal, promptDialog } from './dialogs';
 import { pageToSVG } from '../render';
 import { patternRasterVersion } from '../patternraster';
 import { tilesSnapshot, tilesActive } from '../tiles';
@@ -25,13 +25,24 @@ import { finishText } from '../tools/text';
 import { symbolPages, insertSymbol, symbolUses } from './symbols';
 import { mountRulers } from '../guides';
 import { editPattern as editPat, patternReturnPage, backFromPattern, currentPattern, pageToBrush, stopPageBrush, newBrushPage, brushPages, goToPage } from './patterns';
-import { BUILTIN_TIPS, tipPreviewSvg } from '../tools/brushes';
+import { BUILTIN_TIPS, tipPreviewSvg, stabOf } from '../tools/brushes';
 import { setNodeType, deleteSelectedNodes } from '../tools/direct';
 
 // Tool palette order mirrors the Scratch / TurboWarp paint editor, followed by the extra tools.
 // Even-sized groups so the two-column grid never leaves a lone tool in a row.
 const TOOL_ORDER = ['select', 'direct', 'brush', 'pencil', 'eraser', 'fill', 'text', 'line', 'pen', 'eyedropper', 'rect', 'ellipse', 'polygon', 'star', 'shapeBuilder', 'width', 'shade', 'lassoFill', 'colorSpot', 'spray', 'patternBrush', 'gradient', 'blend', 'smooth', 'knife', 'perspective', 'zoom'];
 const TOOL_SEP_BEFORE = new Set(['rect', 'shade']);
+/** The settings a tool preset remembers, per tool (colours and outline width are always included). */
+const PRESET_KEYS: Record<string, string[]> = {
+  brush: ['brushSize', 'brushSmoothing', 'brushTaper', 'brushPressure', 'brushTip', 'brushNib', 'nibAngle', 'nibThin', 'brushMerge', 'brushInside', 'brushBehind', 'stabilizers', 'pressureCurve', 'symmetry', 'symmetryN'],
+  pencil: ['pencilWidth', 'pencilSmoothing', 'brushBehind', 'stabilizers', 'symmetry', 'symmetryN'],
+  eraser: ['eraserSize', 'eraserMode', 'eraserWhat', 'stabilizers'],
+  shade: ['shadeSize', 'shadeMode', 'shadeAmount', 'shadeAcross', 'shadeUnified'],
+  spray: ['spraySize'],
+  rect: ['rectRadius'], ellipse: [], polygon: ['polySides', 'polyKind'], star: ['starPoints', 'starInner'],
+  line: ['lineArrowStart', 'lineArrowEnd', 'lineDash'], pen: ['penCurve', 'lineDash'],
+  text: ['textFont', 'textSize'],
+};
 
 export function buildApp(root: HTMLElement) {
   registerToolCommands();
@@ -43,12 +54,12 @@ export function buildApp(root: HTMLElement) {
   // ---------------- menu bar ----------------
   const menus: Record<string, () => MenuItem[]> = {
     File: () => [c('file.new'), c('file.open'), c('file.save'), c('file.saveAs'), sep(), c('file.import'), c('file.addFont'), sep(), c('file.export'),
-      { label: 'Quick export PNG', sub: [c('file.export1k'), c('file.export2k'), c('file.export3k'), c('file.export4k')] }, c('file.exportSvg'), c('file.copyPng'), sep(), { label: 'Scratch / TurboWarp', sub: [c('file.exportSprite3'), c('file.exportSprite3Png'), c('file.importSprite3'), sep(), c('file.spriteSheet')] }, sep(), c('page.size'), c('doc.resolution'), c('page.new'), c('page.duplicate'), c('page.delete')],
+      { label: 'Quick export PNG', sub: [c('file.export1k'), c('file.export2k'), c('file.export3k'), c('file.export4k')] }, c('file.exportSvg'), c('file.copyPng'), sep(), { label: 'Scratch / TurboWarp', sub: [c('file.exportSprite3'), c('file.exportSprite3Png'), c('file.importSprite3'), sep(), c('file.spriteSheet'), c('page.importSheet'), sep(), c('page.tween'), c('page.fromSelection'), c('page.rotationCentre')] }, sep(), c('page.size'), c('doc.resolution'), c('page.new'), c('page.duplicate'), c('page.delete')],
     Edit: () => [c('edit.undo'), c('edit.redo'), sep(), c('edit.cut'), c('edit.copy'), c('edit.paste'), c('edit.pasteInPlace'), c('edit.duplicate'), c('edit.delete'), sep(), c('edit.selectAll'), c('edit.deselect'), c('edit.invert'), c('edit.sameFill'), c('edit.sameStroke'), sep(), c('fx.copy'), c('fx.paste'), sep(), c('app.prefs')],
     Object: () => [c('obj.group'), c('obj.ungroup'), sep(), { label: 'Arrange', sub: [c('obj.front'), c('obj.forward'), c('obj.backward'), c('obj.back')] },
       { label: 'Align', sub: ['left', 'hcenter', 'right', 'top', 'vcenter', 'bottom'].map(k => c('align.' + k)).concat([sep(), c('align.distH'), c('align.distV'), c('align.center')]) },
-      { label: 'Transform', sub: [c('obj.flipH'), c('obj.flipV'), c('obj.rotCW'), c('obj.rotCCW'), c('obj.bake')] },
-      sep(), c('obj.repeat'), c('obj.radial'), sep(), c('obj.clip'), c('obj.clipGroup'), sep(), c('obj.lock'), c('obj.unlockAll'), c('obj.hide'), c('obj.showAll'), sep(), c('obj.rasterize'),
+      { label: 'Transform', sub: [c('obj.flipH'), c('obj.flipV'), c('obj.rotCW'), c('obj.rotCCW'), c('obj.bake'), sep(), c('obj.puppet')] },
+      sep(), c('obj.repeat'), c('obj.radial'), c('obj.alongPath'), c('obj.stamp'), sep(), c('obj.clip'), c('obj.clipGroup'), sep(), c('obj.lock'), c('obj.unlockAll'), c('obj.hide'), c('obj.showAll'), sep(), c('obj.rasterize'),
       { label: 'Layer', sub: [c('layer.new'), c('layer.duplicate'), c('layer.mergeDown'), c('layer.delete')] },
       sep(), { label: 'Symbols', sub: [c('symbol.make'), c('symbol.edit'), c('symbol.detach'), sep(), ...(symbolPages().length ? symbolPages().map(pg => ({ label: 'Insert “' + pg.name + '”', run: () => insertSymbol(pg.id) })) : [{ label: 'No symbols yet', disabled: true }])] },
       c('obj.warp'), c('obj.trace')],
@@ -64,7 +75,7 @@ export function buildApp(root: HTMLElement) {
     Effects: () => [...['Shading', 'Light', 'Texture', 'Stylize', 'Color', 'Blur & Distort'].map(g => ({ label: g, sub: EFFECTS.filter(e => e.group === g).map(e => c('fx.' + e.type, e.label)) })), sep(), c('fx.clear'), c('fx.copy'), c('fx.paste')],
     View: () => [c('view.zoomIn'), c('view.zoomOut'), c('view.fit'), c('view.actual'), c('view.selection'), sep(),
       { ...c('view.grid'), checked: store.prefs.showGrid }, { ...c('view.snapGrid'), checked: store.prefs.snapGrid }, { ...c('view.snapObj'), checked: store.prefs.snapObjects }, { ...c('view.snapPixel'), checked: store.prefs.snapPixel }, sep(),
-      { ...c('view.outline'), checked: store.prefs.outlineView }, { ...c('view.dim'), checked: store.prefs.dimOutside }, { ...c('view.panels'), checked: !store.prefs.dockCollapsed }, { ...c('pref.returnToSelect'), checked: store.prefs.returnToSelect }, { ...c('view.rulers'), checked: store.prefs.rulers }, { ...c('anim.onion'), checked: store.prefs.onion }, c('anim.play'), { label: 'Lock guides', checked: store.prefs.guidesLocked, run: () => { store.prefs.guidesLocked = !store.prefs.guidesLocked; store.savePrefs(); } }, c('view.clearGuides'), { label: 'Navigator when zoomed in', checked: store.prefs.navigator, run: () => { store.prefs.navigator = !store.prefs.navigator; store.savePrefs(); store.emit('prefs'); } }, { label: 'Pixel grid at high zoom', checked: store.prefs.pixelGrid, run: () => { store.prefs.pixelGrid = !store.prefs.pixelGrid; store.savePrefs(); requestOverlay(); } }, sep(),
+      { ...c('view.outline'), checked: store.prefs.outlineView }, { ...c('view.dim'), checked: store.prefs.dimOutside }, { ...c('view.panels'), checked: !store.prefs.dockCollapsed }, { ...c('pref.returnToSelect'), checked: store.prefs.returnToSelect }, { ...c('view.rulers'), checked: store.prefs.rulers }, { ...c('anim.onion'), checked: store.prefs.onion }, c('anim.play'), { label: 'Lock guides', checked: store.prefs.guidesLocked, run: () => { store.prefs.guidesLocked = !store.prefs.guidesLocked; store.savePrefs(); } }, c('view.clearGuides'), c('view.measure'), { label: 'Navigator when zoomed in', checked: store.prefs.navigator, run: () => { store.prefs.navigator = !store.prefs.navigator; store.savePrefs(); store.emit('prefs'); } }, { label: 'Pixel grid at high zoom', checked: store.prefs.pixelGrid, run: () => { store.prefs.pixelGrid = !store.prefs.pixelGrid; store.savePrefs(); requestOverlay(); } }, sep(),
       { label: 'Theme', sub: [{ label: 'Dark', checked: store.prefs.theme === 'dark', run: () => setTheme('dark') }, { label: 'Light', checked: store.prefs.theme === 'light', run: () => setTheme('light') }] },
       { label: 'Accent', sub: (['red', 'purple', 'blue', 'green'] as const).map(a => ({ label: a[0].toUpperCase() + a.slice(1), checked: store.prefs.accent === a, run: () => { store.prefs.accent = a; store.savePrefs(); applyTheme(); } })) }],
     Help: () => [c('help.shortcuts'), c('help.palette'), sep(), { label: 'About TurboPaint', run: about }],
@@ -550,11 +561,14 @@ export function buildApp(root: HTMLElement) {
       });
       return h('div', { class: 'mgroup' }, btn);
     };
-    const precision = () => optPop('Precision', [o.stabilizer > 0 && `Steady ${o.stabilizer}`, o.sizeOnScreen && 'Screen size'], () => {
-      const val = h('span', { class: 'mlabel' }, String(o.stabilizer));
+    const precision = () => optPop('Precision', [stabOf(t) > 0 && `Steady ${stabOf(t)}`, o.sizeOnScreen && 'Screen size', (o as any).pressureCurve && (o as any).pressureCurve !== 'normal' && ((o as any).pressureCurve === 'soft' ? 'Soft' : 'Firm')], () => {
+      const val = h('span', { class: 'mlabel' }, String(stabOf(t)));
+      // the stabilizer is remembered for each tool
+      const setStab = (v: number) => { const m = ((o as any).stabilizers ||= {}) as Record<string, number>; m[t] = v; store.savePrefs(); val.textContent = String(v); };
       return [
-        h('div', { class: 'row' }, lbl('Stabilizer'), slider(o.stabilizer, 0, 60, 1, v => { set('stabilizer', v); val.textContent = String(v); }), val),
-        h('div', { class: 'hint' }, 'The line trails your cursor on a string, smoothing out shaky hands. Great for clean details.'),
+        h('div', { class: 'row' }, lbl('Stabilizer'), slider(stabOf(t), 0, 60, 1, setStab), val),
+        h('div', { class: 'hint' }, 'The line trails your cursor on a string, smoothing out shaky hands. Great for clean details. Set for this tool only.'),
+        h('div', { class: 'row' }, lbl('Pen pressure'), segmented((o as any).pressureCurve || 'normal', [{ v: 'soft', l: 'Soft' }, { v: 'normal', l: 'Normal' }, { v: 'firm', l: 'Firm' }], v => { (o as any).pressureCurve = v; store.savePrefs(); })),
         checkbox(o.sizeOnScreen, 'Keep brush size constant on screen (zoom in for finer strokes)', v => set('sizeOnScreen', v)),
         checkbox(o.brushSimulate, 'Simulate pen pressure from mouse speed', v => set('brushSimulate', v)),
       ];
@@ -563,6 +577,7 @@ export function buildApp(root: HTMLElement) {
       select(o.symmetry, [{ v: 'off', l: 'No symmetry' }, { v: 'x', l: 'Mirror ↔' }, { v: 'y', l: 'Mirror ↕' }, { v: 'xy', l: 'Quad' }, { v: 'radial', l: 'Radial' }], v => { set('symmetry', v); renderModeBar(); }),
       o.symmetry === 'radial' ? numInput(o.symmetryN, v => set('symmetryN', Math.round(v)), { min: 2, max: 32, width: '2.6rem', precision: 0 }) : null);
     const lbl = (s: string) => h('span', { class: 'mlabel' }, s);
+    const dashSel = () => h('div', { class: 'mgroup', 'data-tip': 'Outline style of new lines' }, select(o.lineDash || 'solid', [{ v: 'solid', l: 'Solid' }, { v: 'dash', l: 'Dashed' }, { v: 'dot', l: 'Dotted' }], v => set('lineDash', v as any)));
     const editBtns = () => [
       iconBtn(I.copy, 'Copy', () => run('edit.copy'), { label: 'Copy', cls: 'lbtn', key: shortcutFor('edit.copy') }),
       iconBtn(I.paste, 'Paste', () => run('edit.paste'), { label: 'Paste', cls: 'lbtn', key: shortcutFor('edit.paste') }),
@@ -584,9 +599,10 @@ export function buildApp(root: HTMLElement) {
         h('div', { class: 'mgroup' }, checkbox(o.brushPressure, 'Pressure', v => set('brushPressure', v))),
         precision(),
         tipPicker(),
-        optPop('Options', [o.brushInside && 'Inside', !o.brushMerge && 'No merge'], () => [
+        optPop('Options', [o.brushInside && 'Inside', !o.brushMerge && 'No merge', (o as any).brushBehind && 'Behind'], () => [
           checkbox(o.brushMerge, 'Merge with touching shapes of the same colour', v => set('brushMerge', v)),
-          checkbox(o.brushInside, 'Draw inside the selected shape only', v => set('brushInside', v))]),
+          checkbox(o.brushInside, 'Draw inside the selected shape only', v => set('brushInside', v)),
+          checkbox(!!(o as any).brushBehind, 'Draw behind (new strokes go under the shapes they overlap)', v => { (o as any).brushBehind = v; store.savePrefs(); })]),
         symm()]; break;
       case 'patternBrush': kids = [sizeCtl('brushSize', I.patternBrush),
         h('div', { class: 'mgroup' }, (() => {
@@ -597,11 +613,13 @@ export function buildApp(root: HTMLElement) {
         })(), lbl('Pattern')),
         h('div', { class: 'mgroup' }, checkbox(o.shadeAcross, 'Across shapes', v => set('shadeAcross', v)), checkbox(o.brushPressure, 'Pressure', v => set('brushPressure', v))),
         precision(), hintEl('Stays inside the shape you start on')]; break;
-      case 'smooth': kids = [sizeCtl('smoothSize' as any, I.smoothTool), h('div', { class: 'mgroup' }, lbl('Strength'), slider(o.smoothStrength, 0.05, 1, 0.05, v => set('smoothStrength', v), 'short')), hintEl('Drag along a jagged path')]; break;
+      case 'smooth': kids = [sizeCtl('smoothSize' as any, I.smoothTool), h('div', { class: 'mgroup' }, lbl('Strength'), slider(o.smoothStrength, 0.05, 1, 0.05, v => set('smoothStrength', v), 'short')), h('div', { class: 'mgroup', 'data-tip': 'Simplify removes points that barely change the shape, instead of smoothing them' }, segmented((o as any).smoothMode || 'smooth', [{ v: 'smooth', l: 'Smooth' }, { v: 'simplify', l: 'Simplify' }], v => { (o as any).smoothMode = v; store.savePrefs(); })), hintEl('Drag along a jagged path')]; break;
       case 'pencil': kids = [sizeCtl('pencilWidth', I.pencil),
         h('div', { class: 'mgroup' }, lbl('Smoothing'), slider(o.pencilSmoothing, 0, 1, 0.05, v => set('pencilSmoothing', v), 'short')),
-        precision(), symm(), hintEl('Uses the Outline colour')]; break;
-      case 'eraser': kids = [sizeCtl('eraserSize', I.eraser), h('div', { class: 'mgroup' }, segmented(o.eraserMode, [{ v: 'shapes', l: 'Active layer' }, { v: 'all', l: 'All layers' }], v => set('eraserMode', v))), precision(), symm()]; break;
+        precision(), optPop('Options', [(o as any).brushBehind && 'Behind'], () => [checkbox(!!(o as any).brushBehind, 'Draw behind (new lines go under the shapes they overlap)', v => { (o as any).brushBehind = v; store.savePrefs(); })]), symm(), hintEl('Uses the Outline colour')]; break;
+      case 'eraser': kids = [sizeCtl('eraserSize', I.eraser), h('div', { class: 'mgroup' }, segmented(o.eraserMode, [{ v: 'shapes', l: 'Active layer' }, { v: 'all', l: 'All layers' }], v => set('eraserMode', v))),
+        h('div', { class: 'mgroup', 'data-tip': 'What the eraser cuts: everything, only lines (shapes without a fill), or only filled shapes' }, select((o as any).eraserWhat || 'all', [{ v: 'all', l: 'Erase everything' }, { v: 'lines', l: 'Lines only' }, { v: 'fills', l: 'Fills only' }], v => { (o as any).eraserWhat = v; store.savePrefs(); })),
+        precision(), symm()]; break;
       case 'shade': kids = [sizeCtl('shadeSize', I.shade),
         h('div', { class: 'mgroup', 'data-tip': 'Hold Alt while painting to swap' }, segmented(o.shadeMode, [{ v: 'shadow', l: 'Shadow' }, { v: 'light', l: 'Light' }], v => set('shadeMode', v))),
         h('div', { class: 'mgroup' }, lbl('Strength'), slider(o.shadeAmount, 0.05, 1, 0.05, v => set('shadeAmount', v), 'short')),
@@ -622,12 +640,14 @@ export function buildApp(root: HTMLElement) {
         h('div', { class: 'mgroup' }, lbl('Variation'), slider(o.sprayVar, 0, 1, 0.05, v => set('sprayVar', v), 'short')),
         h('div', { class: 'mgroup' }, checkbox(o.sprayClip, 'Inside shape', v => set('sprayClip', v)), checkbox(o.sprayShade, 'Shade tone', v => set('sprayShade', v)))]; break;
       case 'blend': kids = [h('div', { class: 'mgroup' }, lbl('Steps'), numInput(o.blendSteps, v => set('blendSteps', Math.max(1, Math.round(v))), { min: 1, max: 100, width: '2.8rem', precision: 0 }), slider(o.blendSteps, 1, 30, 1, v => set('blendSteps', v), 'short')), hintEl('Click a shape, then a second shape')]; break;
-      case 'rect': kids = [h('div', { class: 'mgroup' }, lbl('Corner radius'), numInput(o.rectRadius, v => set('rectRadius', v), { min: 0, max: 1000, width: '3.2rem' }), slider(o.rectRadius, 0, 100, 1, v => set('rectRadius', v), 'short')), hintEl('Shift: square · Alt: from centre')]; break;
-      case 'ellipse': kids = [hintEl('Shift: circle · Alt: from centre')]; break;
-      case 'polygon': kids = [h('div', { class: 'mgroup' }, lbl('Sides'), numInput(o.polySides, v => set('polySides', Math.round(v)), { min: 3, max: 64, width: '2.8rem', precision: 0 }), slider(o.polySides, 3, 16, 1, v => set('polySides', v), 'short'))]; break;
+      case 'rect': kids = [h('div', { class: 'mgroup' }, lbl('Corner radius'), numInput(o.rectRadius, v => set('rectRadius', v), { min: 0, max: 1000, width: '3.2rem' }), slider(o.rectRadius, 0, 100, 1, v => set('rectRadius', v), 'short')), symm(), hintEl('Shift: square · Alt: from centre')]; break;
+      case 'ellipse': kids = [symm(), hintEl('Shift: circle · Alt: from centre')]; break;
+      case 'polygon': kids = [h('div', { class: 'mgroup', 'data-tip': 'More live shapes: arrow, speech bubble, heart' }, select(o.polyKind || 'polygon', [{ v: 'polygon', l: 'Polygon' }, { v: 'arrow', l: 'Arrow' }, { v: 'bubble', l: 'Speech bubble' }, { v: 'heart', l: 'Heart' }], v => { o.polyKind = v as any; store.savePrefs(); renderModeBar(); })),
+        (!o.polyKind || o.polyKind === 'polygon') ? h('div', { class: 'mgroup' }, lbl('Sides'), numInput(o.polySides, v => set('polySides', Math.round(v)), { min: 3, max: 64, width: '2.8rem', precision: 0 }), slider(o.polySides, 3, 16, 1, v => set('polySides', v), 'short')) : hintEl('Shift: keep proportions · Alt: from centre · adjust it in Properties'), symm()]; break;
       case 'star': kids = [h('div', { class: 'mgroup' }, lbl('Points'), numInput(o.starPoints, v => set('starPoints', Math.round(v)), { min: 3, max: 64, width: '2.8rem', precision: 0 })),
-        h('div', { class: 'mgroup' }, lbl('Inner'), slider(o.starInner, 0.1, 0.95, 0.01, v => set('starInner', v), 'short'))]; break;
-      case 'line': kids = [h('div', { class: 'mgroup' }, checkbox(o.lineConnect, 'Connect to line ends', v => set('lineConnect', v))), h('div', { class: 'mgroup' }, checkbox(o.lineArrowStart, 'Arrow start', v => set('lineArrowStart', v)), checkbox(o.lineArrowEnd, 'Arrow end', v => set('lineArrowEnd', v))), hintEl('Start or end on a line end to connect · Shift snaps to 15°')]; break;
+        h('div', { class: 'mgroup' }, lbl('Inner'), slider(o.starInner, 0.1, 0.95, 0.01, v => set('starInner', v), 'short')), symm()]; break;
+      case 'line': kids = [h('div', { class: 'mgroup' }, checkbox(o.lineConnect, 'Connect to line ends', v => set('lineConnect', v))), h('div', { class: 'mgroup' }, checkbox(o.lineArrowStart, 'Arrow start', v => set('lineArrowStart', v)), checkbox(o.lineArrowEnd, 'Arrow end', v => set('lineArrowEnd', v))), dashSel(), symm(), hintEl('Start or end on a line end to connect · Shift snaps the angle')]; break;
+      case 'pen': kids = [h('div', { class: 'mgroup', 'data-tip': 'Curve: each click adds a smooth point and the path curves through them (drag still sets handles yourself)' }, segmented(o.penCurve ? 'curve' : 'corner', [{ v: 'corner', l: 'Corners' }, { v: 'curve', l: 'Curve' }], v => set('penCurve', v === 'curve'))), dashSel(), symm(), hintEl('Start on the end of an open line to continue it')]; break;
       case 'fill': kids = [h('div', { class: 'mgroup' }, segmented(o.fillMode, [{ v: 'fill', l: 'Fill' }, { v: 'stroke', l: 'Outline' }], v => set('fillMode', v))), h('div', { class: 'mgroup' }, checkbox(o.fillRegion, 'Fill overlap regions', v => set('fillRegion', v))),
         h('div', { class: 'mgroup', 'data-tip': 'Clicking inside an area enclosed by lines fills it, even if the lines have small gaps' }, lbl('Close gaps'), slider(o.fillGap, 0, 20, 1, v => set('fillGap', v), 'short'), h('span', { class: 'mlabel' }, 'px')),
         hintEl('Click between lines to fill the enclosed area · Alt+click: overlap region · Ctrl+click empty page: background')]; break;
@@ -649,11 +669,40 @@ export function buildApp(root: HTMLElement) {
         break;
       }
       case 'gradient': kids = [h('div', { class: 'mgroup' }, segmented(o.gradientType, [{ v: 'linear', l: 'Linear' }, { v: 'radial', l: 'Radial' }], v => set('gradientType', v))), hintEl('Edit stops in the Fill colour picker')]; break;
-      case 'text': kids = [h('div', { class: 'mgroup' }, fontSelect(o.textFont, v => set('textFont', v)), numInput(o.textSize, v => set('textSize', v), { min: 4, max: 800, width: '3.2rem', unit: 'px' }))]; break;
+      case 'text': kids = [h('div', { class: 'mgroup' }, fontSelect(o.textFont, v => set('textFont', v)), numInput(o.textSize, v => set('textSize', v), { min: 4, max: 800, width: '3.2rem', unit: 'px' })), iconBtn(I.text, 'Title style: thick outline and a drop shadow on the selected text', () => run('text.title'), { label: 'Title style', cls: 'lbtn' })]; break;
       case 'zoom': case 'hand': kids = [iconBtn(I.zoomOut, 'Zoom out', () => zoomAt(0.8), { cls: 'lbtn', label: 'Out' }), iconBtn(I.zoomReset, 'Fit', () => fit(), { cls: 'lbtn', label: 'Fit' }), iconBtn(I.zoomIn, 'Zoom in', () => zoomAt(1.25), { cls: 'lbtn', label: 'In' }), iconBtn(I.zoomReset, '100%', () => zoomTo(1), { cls: 'lbtn', label: '100%' })]; break;
       default: kids = [hintEl(tools[t]?.hint || '')];
     }
+    // saved setups for this tool (size, tip, smoothing… and the colours), one compact button
+    if (PRESET_KEYS[t]) kids.push(presetsCtl(t));
     modeBar.append(...kids.filter(Boolean) as HTMLElement[]);
+  };
+  const presetsCtl = (t: string) => {
+    const o = store.opts as any;
+    const all = (o.toolPresets ||= {}) as Record<string, { name: string; opts: Record<string, unknown>; fill: unknown; stroke: unknown; sw: number }[]>;
+    const list = all[t] || [];
+    const btn = h('button', { class: 'mini-btn opt-btn', 'data-tip': 'Tool presets: save this setup (with its colours) and switch back to it in one click' }, 'Presets', h('span', { class: 'paint-caret', html: I.chevronDown }));
+    btn.addEventListener('click', () => {
+      const rows = list.map((pr, i) => h('div', { class: 'row preset-row' },
+        h('button', { class: 'mini-btn', style: { flex: '1', justifyContent: 'flex-start' }, onclick: () => {
+          Object.assign(o, JSON.parse(JSON.stringify(pr.opts)));
+          store.fill = JSON.parse(JSON.stringify(pr.fill)); store.stroke = JSON.parse(JSON.stringify(pr.stroke)); store.strokeWidth = pr.sw;
+          store.savePrefs(); store.emit('paint'); closePopover(); renderModeBar(); requestOverlay();
+        } }, pr.name),
+        h('button', { class: 'mini-btn', 'data-tip': 'Delete preset', html: I.close, onclick: () => { list.splice(i, 1); all[t] = list; store.savePrefs(); closePopover(); } })));
+      const save = h('button', { class: 'btn small', onclick: () => {
+        closePopover();
+        promptDialog('Save preset', `${tools[t]?.label || t} ${list.length + 1}`, name => {
+          if (!name) return;
+          const snap: Record<string, unknown> = {};
+          for (const k of PRESET_KEYS[t]) if (o[k] !== undefined) snap[k] = JSON.parse(JSON.stringify(o[k]));
+          list.push({ name, opts: snap, fill: JSON.parse(JSON.stringify(store.fill)), stroke: JSON.parse(JSON.stringify(store.stroke)), sw: store.strokeWidth });
+          all[t] = list; store.savePrefs();
+        });
+      } }, 'Save current setup…');
+      popover(btn, h('div', { class: 'opt-pop' }, ...(rows.length ? rows : [h('div', { class: 'hint' }, 'No presets yet.')]), save), { cls: 'menu-pop' });
+    });
+    return h('div', { class: 'mgroup' }, btn);
   };
   const hintEl = (s: string) => h('span', { class: 'mhint' }, s);
   const syncTool = () => {

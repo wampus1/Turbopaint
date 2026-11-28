@@ -1,9 +1,10 @@
 import { store } from './store';
-import { Item, PathItem, Mat, Effect, IDENTITY, SubPath, GroupItem, newGroup, cloneItem, newPath, solid, NONE, Paint, newLayer, Layer, uid, newImage } from './model';
+import { Item, PathItem, Mat, Effect, IDENTITY, SubPath, GroupItem, newGroup, cloneItem, newPath, solid, NONE, Paint, newLayer, Layer, uid, newImage, TextItem, newPage } from './model';
 import { mul, inv, translate, scaleM, rotateM, decompose, transformSub, itemSub, toPaper, fromPaper, paper, apv, Rect, shapeToSub, subBounds, simplifyTo } from './geom';
 import { PaperOffset } from 'paperjs-offset';
 import { uniteInWorkers, inWorker, toGeo, fromGeo, workersAvailable } from './boolpool';
 import { busy } from './busy';
+import { traceAlpha } from './trace';
 import { shade, parseColor, normHex, mix } from './color';
 import { newEffect } from './effects';
 import { pageToSVG } from './render';
@@ -31,11 +32,13 @@ export function applyTransform(it: Item, M: Mat, scaleStrokes = store.opts.scale
       const d = decompose(full);
       const orth = Math.abs(full[0] * full[2] + full[1] * full[3]) < 1e-6 * (d.sx * d.sx + 1);
       const s = it.shape;
-      if (orth && (s.k === 'rect' || s.k === 'ellipse')) {
-        s.w *= d.sx; s.h *= d.sy;
-        movePaints([d.sx, 0, 0, d.sy, 0, 0]);
-        const c = Math.cos(d.rot), sn = Math.sin(d.rot);
-        it.m = [c, sn, -sn, c, full[4], full[5]];
+      if (orth && (s.k === 'rect' || s.k === 'ellipse' || s.k === 'arrow' || s.k === 'heart' || s.k === 'bubble')) {
+        // a mirror stays a mirror (a flip in the placement, like polygons), not a half turn with a negative size:
+        // what's drawn inside (gradients, effects such as a drop shadow's direction) stays the right way round
+        s.w *= Math.abs(d.sx); s.h *= Math.abs(d.sy);
+        movePaints([Math.abs(d.sx), 0, 0, Math.abs(d.sy), 0, 0]);
+        const c = Math.cos(d.rot), sn = Math.sin(d.rot), fl = d.sx * d.sy < 0 ? -1 : 1;
+        it.m = [c, sn, -sn * fl, c * fl, full[4], full[5]];
         return;
       }
       if (orth && Math.abs(d.sx - Math.abs(d.sy)) < 1e-6 && (s.k === 'polygon' || s.k === 'star')) {
@@ -1163,3 +1166,211 @@ export function mergeShapes() {
   booleanOp('unite');
 }
 export const canMerge = () => store.selection.length > 1 || store.selected().some(i => i.type === 'group');
+
+// ---------- text ----------
+/** Text along a path: one text and one path selected; the text follows the path's outline. */
+export function textOnPath() {
+  const sel = store.selected();
+  const t = sel.find(i => i.type === 'text') as TextItem | undefined, p = sel.find(i => i.type === 'path') as PathItem | undefined;
+  if (!t || !p) { toast('Select one text and one path'); return; }
+  t.onPath = p.id; t.pathStart = t.pathStart || 0;
+  store.selection = [t.id];
+  store.commit('Text on path'); store.emit('selection');
+}
+export function releaseTextPath() {
+  const ts = store.selected().filter(i => i.type === 'text' && (i as TextItem).onPath) as TextItem[];
+  if (!ts.length) { toast('Select text that follows a path'); return; }
+  ts.forEach(t => { delete t.onPath; delete t.pathStart; });
+  store.commit('Release text from path');
+}
+/** A game-title look for the selected text: a thick dark outline drawn behind the letters and a drop shadow. */
+export function titleStyle() {
+  const ts = store.selected().filter(i => i.type === 'text') as TextItem[];
+  if (!ts.length) { toast('Select text first'); return; }
+  for (const t of ts) {
+    t.stroke = solid('#1a1038ff'); t.sw = Math.max(2, t.size * 0.14);
+    if (!t.fx.some(e => e.type === 'dropShadow')) t.fx.push({ ...newEffect('dropShadow'), p: { x: 0, y: t.size * 0.08, blur: t.size * 0.04, color: '#000000', opacity: 0.5 } });
+  }
+  store.commit('Title style');
+}
+/**
+ * Text into editable shapes. Browsers don't hand out a font's letter outlines, so the text is drawn large
+ * (fill only, no effects) and its outline traced back into curves; the shapes keep the text's look.
+ */
+export async function textToShapes() {
+  const ts = store.selected().filter(i => i.type === 'text') as TextItem[];
+  if (!ts.length) { toast('Select text first'); return; }
+  const out: string[] = [];
+  for (const t of ts) {
+    const b = store.bounds(t.id); if (!b) continue;
+    const pad = t.size * 0.3 + t.sw;
+    const box = { x: b.x - pad, y: b.y - pad, w: b.w + pad * 2, h: b.h + pad * 2 };
+    // about 160 px per letter height, within a sane canvas size
+    const k = Math.min(160 / Math.max(1, t.size * Math.sqrt(Math.abs(store.worldMatrix(t.id)[0] * store.worldMatrix(t.id)[3]))), 4096 / Math.max(box.w, box.h));
+    const W = Math.max(2, Math.round(box.w * k)), H = Math.max(2, Math.round(box.h * k));
+    const clone = cloneItem(t) as TextItem;
+    clone.m = store.worldMatrix(t.id); clone.fx = []; clone.stroke = NONE; clone.sw = 0; clone.fill = solid('#000000ff'); clone.opacity = 1; clone.visible = true;
+    const page = { ...store.page, layers: [{ ...store.page.layers[0], items: [clone], visible: true, opacity: 1, blend: 'normal' as const, fx: [], clip: false }] };
+    const svg = pageToSVG(store.doc, page as any, { bg: false, box, outScale: k });
+    const img = new Image();
+    const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+    try {
+      img.src = url; await img.decode();
+      const c = document.createElement('canvas'); c.width = W; c.height = H;
+      const ctx = c.getContext('2d', { willReadFrequently: true })!;
+      ctx.drawImage(img, 0, 0, W, H);
+      const g = traceAlpha(ctx.getImageData(0, 0, W, H).data, W, H, 0.7);
+      if (!g) continue;
+      // pixels back to page units, then into the text's parent's coordinates
+      g.transform(new paper.Matrix(1 / k, 0, 0, 1 / k, box.x, box.y));
+      const f = store.find(t.id); if (!f) continue;
+      const P = store.parentMatrix(t.id);
+      g.transform(new paper.Matrix(inv(P) as any));
+      const it = newPath(fromPaper(g), JSON.parse(JSON.stringify(t.fill)), JSON.parse(JSON.stringify(t.stroke)), t.sw, 'Text shapes');
+      it.rule = 'evenodd'; it.join = 'round';
+      it.fx = t.fx.map(e => ({ ...e, id: uid('fx'), p: { ...e.p } })); it.opacity = t.opacity; it.blend = t.blend;
+      f.parent.splice(f.index, 1, it);
+      out.push(it.id);
+    } finally { URL.revokeObjectURL(url); }
+  }
+  if (!out.length) return;
+  store.selection = out;
+  store.commit('Text to shapes'); store.emit('selection');
+}
+
+// ---------- costume tweening ----------
+const lerpM = (a: Mat, b: Mat, t: number): Mat => a.map((v, i) => lerpN(v, b[i], t)) as Mat;
+/** One in-between of two objects at t (0..1): shapes morph, colours/effects/placement blend, groups pair children. */
+function tweenItem(a: Item, b: Item, t: number): Item {
+  if (a.type === 'path' && b.type === 'path') {
+    const sa = transformSub(itemSub(a), a.m).filter(x => x.pts.length > 1), sb = transformSub(itemSub(b), b.m).filter(x => x.pts.length > 1);
+    const c = cloneItem(a) as PathItem; delete c.shape; c.m = [...IDENTITY] as Mat;
+    if (sa.length && sb.length) {
+      const n = Math.max(sa.length, sb.length), subs: SubPath[] = [];
+      for (let i = 0; i < n; i++) {
+        const x = sa[Math.min(i, sa.length - 1)], y = alignStart(sb[Math.min(i, sb.length - 1)], x);
+        subs.push(morphSub(x, y, t, Math.min(160, Math.max(48, Math.max(x.pts.length, y.pts.length) * 4))));
+      }
+      c.sub = subs;
+    }
+    c.fill = lerpPaint(a.fill, b.fill, t); c.stroke = lerpPaint(a.stroke, b.stroke, t);
+    c.sw = lerpN(a.sw, b.sw, t); c.opacity = lerpN(a.opacity, b.opacity, t); c.fx = lerpEffects(a.fx, b.fx, t);
+    return c;
+  }
+  if (a.type === 'group' && b.type === 'group') {
+    const g = cloneItem(a) as GroupItem;
+    g.m = lerpM(a.m, b.m, t); g.opacity = lerpN(a.opacity, b.opacity, t);
+    g.children = a.children.map((ch, i) => (b.children[i] ? tweenItem(ch, b.children[i], t) : cloneItem(ch)));
+    return g;
+  }
+  if (a.type === b.type) { const c = cloneItem(a); c.m = lerpM(a.m, b.m, t); c.opacity = lerpN(a.opacity, b.opacity, t); return c; }
+  return cloneItem(t < 0.5 ? a : b);
+}
+/**
+ * In-between costumes from the current costume to the next one: objects are paired by their order (layer by
+ * layer), shapes morph, and placement, colours and effects blend. Works best when the next costume is a
+ * duplicate of this one that was then changed.
+ */
+export function tweenToNextCostume(steps: number) {
+  const pages = store.doc.pages, i0 = store.pageIdx;
+  const isCostume = (p: typeof pages[number]) => !p.pattern && !p.symbol && !p.brush;
+  const j = pages.findIndex((p, k) => k > i0 && isCostume(p));
+  if (j < 0) { toast('Add the costume to tween to after this one'); return; }
+  const A = pages[i0], B = pages[j];
+  const made = [];
+  for (let s = 1; s <= steps; s++) {
+    const t = s / (steps + 1);
+    const pg = newPage(`${A.name} ${s}`, A.w, A.h);
+    pg.bg = A.bg;
+    pg.layers = A.layers.map((la, li) => { const lb = B.layers[li]; const l = { ...JSON.parse(JSON.stringify({ ...la, items: [] })), id: uid('L') }; l.items = la.items.map((it, k) => (lb && lb.items[k] ? tweenItem(it, lb.items[k], t) : cloneItem(it))); return l; });
+    made.push(pg);
+  }
+  pages.splice(i0 + 1, 0, ...made);
+  store.commit('Tween costumes');
+  store.emit('pages');
+  toast(`Added ${steps} in-between costume${steps > 1 ? 's' : ''}`);
+}
+
+// ---------- sprite sheets ----------
+/** Cuts an image into a grid of costumes (one image each), skipping empty cells. */
+export async function importSpriteSheet(file: File, cols: number, rows: number) {
+  const url: string = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result as string); fr.readAsDataURL(file); });
+  const img = new Image(); img.src = url; await img.decode();
+  const cw = Math.floor(img.naturalWidth / cols), ch = Math.floor(img.naturalHeight / rows);
+  if (cw < 1 || ch < 1) { toast('The grid is finer than the image'); return; }
+  const c = document.createElement('canvas'); c.width = cw; c.height = ch;
+  const ctx = c.getContext('2d', { willReadFrequently: true })!;
+  const base = file.name.replace(/\.[^.]+$/, '');
+  const made = [];
+  let n = 0;
+  for (let r = 0; r < rows; r++) for (let q = 0; q < cols; q++) {
+    ctx.clearRect(0, 0, cw, ch);
+    ctx.drawImage(img, q * cw, r * ch, cw, ch, 0, 0, cw, ch);
+    const px = ctx.getImageData(0, 0, cw, ch).data;
+    let any = false; for (let i = 3; i < px.length; i += 4) if (px[i] > 8) { any = true; break; }
+    if (!any) continue;
+    const aid = uid('A'); store.doc.assets[aid] = c.toDataURL('image/png');
+    const pg = newPage(`${base} ${++n}`, cw, ch);
+    const im = newImage(aid, cw, ch); im.pixelated = cw <= 128 && ch <= 128;
+    pg.layers[0].items.push(im);
+    made.push(pg);
+  }
+  if (!made.length) { toast('No costumes found in that image'); return; }
+  store.doc.pages.splice(store.pageIdx + 1, 0, ...made);
+  store.commit('Import sprite sheet');
+  store.emit('pages');
+  toast(`Added ${made.length} costumes`);
+}
+
+/**
+ * Repeat along a path: copies of the selected objects spaced evenly along the selected guide path (the topmost
+ * selected path), turned to follow it when `rotate` is set. The guide stays as it was.
+ */
+export function repeatAlongPath(count: number, rotate: boolean) {
+  const sel = store.selected();
+  const guide = [...sel].reverse().find(i => i.type === 'path') as PathItem | undefined;
+  const objs = sel.filter(i => i !== guide);
+  if (!guide || !objs.length) { toast('Select the object(s) to repeat and a path to repeat them along'); return; }
+  const g = toPaper(itemSub(guide), store.worldMatrix(guide.id), guide.rule) as any;
+  const path: paper.Path = g.children ? g.children[0] : g;
+  if (!path || !path.length) return;
+  const b0 = store.selectionBounds(objs.map(o => o.id)); if (!b0) return;
+  const c0 = { x: b0.x + b0.w / 2, y: b0.y + b0.h / 2 };
+  const n = Math.max(1, Math.round(count));
+  const closed = path.closed;
+  const t0 = path.getTangentAt(0); const a0 = Math.atan2(t0.y, t0.x);
+  const made: string[] = [];
+  for (let k = 0; k < n; k++) {
+    const off = path.length * (closed ? k / n : n === 1 ? 0.5 : k / (n - 1));
+    const p = path.getPointAt(Math.min(off, path.length)); if (!p) continue;
+    const t = path.getTangentAt(Math.min(off, path.length));
+    const a = rotate && t ? Math.atan2(t.y, t.x) - a0 : 0;
+    const M = mul(translate(p.x, p.y), mul(rotateM(a, 0, 0), translate(-c0.x, -c0.y)));
+    for (const o of objs) {
+      const f = store.find(o.id); if (!f) continue;
+      const c = cloneItem(o); applyTransform(c, M, false); f.parent.push(c); made.push(c.id);
+    }
+  }
+  store.selection = made;
+  store.commit('Repeat along path');
+}
+
+/** Moves the selection onto a new costume right after this one, at the same place. */
+export function selectionToCostume() {
+  const ids = store.selection.slice(); if (!ids.length) return;
+  const p = newPage(store.page.name + ' part', store.page.w, store.page.h);
+  const moved: Item[] = [];
+  for (const id of ids) {
+    const f = store.find(id); if (!f) continue;
+    const W = store.worldMatrix(id), it = f.parent[f.index];
+    f.parent.splice(f.index, 1);
+    it.m = W; moved.push(it);
+  }
+  p.layers[0].items.push(...moved);
+  store.doc.pages.splice(store.pageIdx + 1, 0, p);
+  store.selection = [];
+  store.commit('Selection to new costume');
+  store.setPage(store.pageIdx + 1);
+  store.select(moved.map(i => i.id));
+  store.emit('pages');
+}

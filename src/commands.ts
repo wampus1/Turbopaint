@@ -12,7 +12,7 @@ import { tools, KEvt } from './tools/tool';
 import { EFFECTS, newEffect } from './effects';
 import { newPage, cloneItem, uid } from './model';
 import { shade } from './color';
-import { setNodeType, deleteSelectedNodes, directSelectionCount } from './tools/direct';
+import { setNodeType, deleteSelectedNodes, directSelectionCount, splitAtSelectedPoints, joinSelectedEnds } from './tools/direct';
 
 export interface Command { id: string; label: string; cat: string; keys: string[]; run: () => void; when?: () => boolean }
 export const commands: Command[] = [];
@@ -100,12 +100,16 @@ add('path.exclude', 'Exclude overlap', 'Path', ['mod+alt+x'], () => ops.booleanO
 add('path.divide', 'Divide into pieces', 'Path', ['mod+alt+/'], () => ops.booleanOp('divide'), two);
 add('path.compound', 'Make compound path', 'Path', ['mod+8'], () => ops.makeCompound(), two);
 add('path.break', 'Break apart', 'Path', ['mod+shift+8'], () => ops.breakApart(), hasPaths);
-add('path.outline', 'Outline stroke', 'Path', ['mod+shift+o'], () => ops.outlineStroke(), hasPaths);
+add('path.outline', 'Outline stroke', 'Path', ['mod+shift+o'], () => { if (store.selected().some(i => i.type === 'text')) void ops.textToShapes(); else ops.outlineStroke(); }, () => hasPaths() || store.selected().some(i => i.type === 'text'));
 add('path.offset', 'Offset path…', 'Path', ['mod+alt+o'], () => dlg.offsetDialog(), hasPaths);
 add('path.simplify', 'Simplify…', 'Path', ['alt+shift+s'], () => dlg.simplifyDialog(), hasPaths);
 add('path.smooth', 'Smooth', 'Path', ['alt+shift+m'], () => ops.smooth(), hasPaths);
 add('obj.trace', 'Image trace (bitmap to vector)…', 'Object', ['mod+alt+t'], () => { void art().then(m => m.traceDialog()); }, () => store.selected().some(i => i.type === 'image'));
 add('color.recolor', 'Recolor artwork…', 'Colour', ['mod+shift+r'], () => { void art().then(m => m.recolorDialog()); });
+add('text.onPath', 'Text on path (select a text and a path)', 'Object', [], () => ops.textOnPath(), () => store.selected().some(i => i.type === 'text') && store.selected().some(i => i.type === 'path'));
+add('text.release', 'Release text from path', 'Object', [], () => ops.releaseTextPath(), () => store.selected().some(i => i.type === 'text' && !!(i as any).onPath));
+add('text.title', 'Title style (outline + shadow)', 'Object', [], () => ops.titleStyle(), () => store.selected().some(i => i.type === 'text'));
+add('text.toShapes', 'Convert text to shapes', 'Object', [], () => { void ops.textToShapes(); }, () => store.selected().some(i => i.type === 'text'));
 add('obj.warp', 'Warp / envelope…', 'Object', ['mod+alt+w'], () => { void art().then(m => m.warpDialog()); }, has);
 add('symbol.make', 'Make symbol from selection', 'Symbols', ['mod+alt+k'], () => sym.makeSymbol(), has);
 add('symbol.edit', 'Edit symbol', 'Symbols', [], () => sym.editSymbol(), () => store.selected()[0]?.type === 'symbol');
@@ -119,6 +123,8 @@ add('path.close', 'Close / open path', 'Path', ['mod+shift+j'], () => ops.toggle
 add('path.convert', 'Convert shape to path', 'Path', ['mod+shift+p'], () => ops.convertToPath(), hasPaths);
 add('path.corner', 'Points: make corner', 'Path', [], () => setNodeType('corner'));
 add('path.smoothPts', 'Points: make smooth', 'Path', [], () => setNodeType('smooth'));
+add('path.splitAt', 'Points: split path here', 'Path', ['alt+x'], () => { if (!splitAtSelectedPoints()) ops.toast('Select points with Reshape first'); }, () => store.tool === 'direct' && directSelectionCount() > 0);
+add('path.joinEnds', 'Points: join two ends', 'Path', ['mod+j'], () => { if (!joinSelectedEnds()) ops.toast('Select two end points of open lines with Reshape'); }, () => store.tool === 'direct' && directSelectionCount() === 2);
 
 // ---------- shading ----------
 add('shade.auto', 'Auto shade…', 'Shading', ['shift+s', 'mod+shift+k'], () => dlg.autoShadeDialog(), hasPaths);
@@ -142,6 +148,14 @@ add('brush.fromPage', 'Use this costume as a brush', 'Library', [], () => pat.pa
 add('brush.stopPage', 'Stop using this costume as a brush', 'Library', [], () => pat.stopPageBrush(), () => !!store.page.brush);
 add('pattern.back', 'Back to costume', 'Page', ['shift+`'], () => pat.backFromPattern(), () => !!pat.patternReturnPage());
 add('brush.fromSelection', 'Make brush tip from selection', 'Library', ['mod+alt+j'], () => pat.brushFromSelection(), has);
+add('page.tween', 'Tween to next costume…', 'Page', [], () => dlg.tweenDialog());
+add('page.importSheet', 'Import sprite sheet…', 'Page', [], async () => { const [f] = await io.pickFile('image/*'); if (f) dlg.spriteSheetDialog(f); });
+add('page.rotationCentre', 'Set rotation centre', 'Page', [], () => store.setTool('rcenter'));
+add('page.fromSelection', 'Selection to new costume', 'Page', [], () => ops.selectionToCostume(), has);
+add('obj.alongPath', 'Repeat along path…', 'Object', [], () => dlg.alongPathDialog(), () => store.selection.length > 1);
+add('obj.stamp', 'Stamp selection', 'Object', [], () => store.setTool('stamp'), has);
+add('obj.puppet', 'Puppet warp', 'Object', [], () => store.setTool('puppet'), () => store.selectedPaths().length > 0 || store.selected().some(i => i.type === 'group'));
+add('view.measure', 'Measure', 'View', [], () => store.setTool('measure'));
 add('page.toggleLast', 'Switch to previous page', 'Page', ['`'], () => pat.togglePreviousPage());
 add('page.makeCostume', 'Make this a normal costume', 'Page', [], () => pat.makeCostume(), () => !pat.isCostume(store.page));
 add('fx.clear', 'Clear effects', 'Effects', [], () => { store.selected().forEach(i => (i.fx = [])); store.commit('Clear effects'); store.emit('selection'); }, has);

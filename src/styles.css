@@ -230,6 +230,7 @@ kbd { font-family: inherit; font-size: 0.625rem; font-weight: bold; padding: 1px
 .ov-hline { stroke: var(--sel); stroke-width: 1; }
 .ov-hdot { fill: var(--sel); stroke: #fff; stroke-width: 1; }
 .ov-segdot { fill: var(--sel); }
+.ov-snap { fill: none; stroke: var(--accent); stroke-width: 1.5; }
 .ov-preview { fill: none; stroke: var(--sel); stroke-width: 1.5; }
 .ov-rubber { fill: none; stroke: var(--sel); stroke-width: 1; stroke-dasharray: 4 3; }
 .ov-stroke { opacity: 0.75; }
