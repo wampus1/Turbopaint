@@ -5,7 +5,10 @@ import { store } from '../store';
 import { run } from '../commands';
 import { tools } from '../tools/tool';
 import { I } from './icons';
-import { requestOverlay, setViewRotation, viewRotation } from '../canvas';
+import { requestOverlay, setViewRotation, viewRotation, preDown } from '../canvas';
+import type { PEvt } from '../tools/tool';
+import { sampleVisible } from '../tools/shapes';
+import { normHex } from '../color';
 import { toast } from '../ops';
 
 export interface WheelItem {
@@ -142,45 +145,135 @@ const cmd = (id: string, label: string, icon?: string, keep = false): WheelItem 
 const symm: WheelItem = cycle('symmetry', [['off', 'No symmetry'], ['x', 'Mirror ↔'], ['y', 'Mirror ↕'], ['xy', 'Quad'], ['radial', 'Radial']]);
 const hasSel = () => store.selection.length > 0;
 
+/*
+ * Layout: slices go clockwise from the top. Every tool's wheel keeps the same directions for the things you
+ * reach for most, so a flick becomes muscle memory: right = bigger, left = smaller, down = pick a colour (or the
+ * main back/forth action), up = the tool's main mode. The diagonals hold the next most used settings.
+ * 8 slices: 0 up, 1 up-right, 2 right, 3 down-right, 4 down, 5 down-left, 6 left, 7 up-left.
+ */
+const W8 = (n: WheelItem, ne: WheelItem, e: WheelItem, se: WheelItem, s: WheelItem, sw: WheelItem, w: WheelItem, nw: WheelItem) => [n, ne, e, se, s, sw, w, nw];
+const W4 = (n: WheelItem, e: WheelItem, s: WheelItem, w: WheelItem) => [n, e, s, w];
+
+/** One click on the canvas picks the colour you see there (fill, or outline for line tools). */
+const pickColour = (which: 'fill' | 'stroke' = 'fill'): WheelItem => ({
+  label: 'Pick colour', icon: I.eyedropper,
+  run: () => {
+    toast('Click anywhere to pick a colour');
+    const h = (e: PEvt) => {
+      const i = preDown.indexOf(h); if (i >= 0) preDown.splice(i, 1);
+      void sampleVisible(e).then(c => {
+        if (!c) return;
+        const p = { t: 'solid' as const, c: normHex(c) };
+        if (which === 'stroke') { store.stroke = p; if (!store.strokeWidth) store.strokeWidth = 2; } else store.fill = p;
+        store.pushRecent(p.c); store.emit('paint');
+      });
+      return true;
+    };
+    preDown.push(h);
+  },
+});
+/** The colour used before the current one (from the recent colours), for flipping between two. */
+const lastColour = (which: 'fill' | 'stroke' = 'fill'): WheelItem => ({
+  label: 'Last colour', off: () => store.recentColors.length < 2,
+  run: () => { const cur = normHex(((which === 'fill' ? store.fill : store.stroke) as any).c || ''); const c = store.recentColors.find(x => x !== cur); if (!c) return; const p = { t: 'solid' as const, c }; if (which === 'fill') store.fill = p; else store.stroke = p; store.pushRecent(c); store.emit('paint'); },
+});
+const swapColours: WheelItem = { label: 'Swap fill ↔ outline', icon: I.swap, run: () => run('color.swap') };
+/** Switch tools from the wheel, remembering where you came from (for "Back to …"). */
+let prevTool = 'brush';
+const toTool = (id: string, label = tools[id]?.label || id): WheelItem => ({ label, icon: tools[id]?.icon, run: () => { prevTool = store.tool; store.setTool(id); } });
+const backTool = (): WheelItem => ({ label: `Back to ${tools[prevTool]?.label || 'Brush'}`, icon: tools[prevTool]?.icon, run: () => { const t = prevTool; prevTool = store.tool; store.setTool(t); } });
+/** Outline width steppers (line, pen, shapes). */
+const width = (d: number, label: string): WheelItem => ({ label, keep: true, run: () => { store.strokeWidth = Math.max(0, Math.min(200, +(store.strokeWidth + d).toFixed(2))); store.emit('paint'); toast(`Outline ${store.strokeWidth} px`); } });
+/** Scratch's filled / outlined shape modes: no fill and an outline, or the fill back. */
+let keptFill: any = null;
+const filledToggle: WheelItem = {
+  label: () => (store.fill.t === 'none' ? 'Outlined' : 'Filled'), on: () => store.fill.t !== 'none',
+  run: () => {
+    if (store.fill.t !== 'none') { keptFill = store.fill; store.fill = { t: 'none' }; if (store.stroke.t === 'none') store.stroke = { t: 'solid', c: '#000000ff' }; if (!store.strokeWidth) store.strokeWidth = 4; }
+    else store.fill = keptFill || { t: 'solid', c: '#9966ffff' };
+    store.emit('paint');
+  },
+};
+/** The four shape tools on the four directions; the current one shows as on (Polygon cycles its kinds). */
+const shapeTool = (id: 'rect' | 'ellipse' | 'polygon' | 'star'): WheelItem => ({
+  label: () => (id === 'polygon' && store.tool === 'polygon' && o().polyKind && o().polyKind !== 'polygon' ? ({ arrow: 'Arrow', bubble: 'Speech bubble', heart: 'Heart' } as any)[o().polyKind] : tools[id]?.label || id),
+  icon: tools[id]?.icon, on: () => store.tool === id,
+  run: () => {
+    if (id === 'polygon' && store.tool === 'polygon') { const k = ['polygon', 'arrow', 'bubble', 'heart'], i = k.indexOf(o().polyKind || 'polygon'); o().polyKind = k[(i + 1) % k.length]; save(); return; }
+    store.setTool(id);
+  },
+});
+const selText = () => store.selected().filter(i => i.type === 'text') as any[];
+const smoothing = (k: string): WheelItem => cycle(k, [[0.2, 'Low'], [0.5, 'Medium'], [0.8, 'High']], 'Smoothing: ');
+const none: WheelItem = { label: '', off: () => true, run: () => {} };
+
 function toolItems(t: string): WheelItem[] {
   switch (t) {
-    case 'select': return [cmd('edit.copy', 'Copy', I.copy), cmd('edit.paste', 'Paste', I.paste), cmd('edit.duplicate', 'Duplicate', I.duplicate), { ...cmd('edit.delete', 'Delete', I.trash), off: () => !hasSel() },
-      cmd('obj.flipH', 'Flip ↔', I.flipH), cmd('obj.flipV', 'Flip ↕', I.flipV), { ...cmd('obj.group', 'Group', I.group), off: () => store.selection.length < 2 }, flip('lassoSelect', 'Lasso select', I.lasso)];
-    case 'direct': return [cmd('path.corner', 'Corner points'), cmd('path.smoothPts', 'Smooth points'), cmd('path.splitAt', 'Split at point'), cmd('path.joinEnds', 'Join ends'),
-      { label: 'Delete point', icon: I.trash, run: () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete' })) }, flip('lassoSelect', 'Lasso', I.lasso), cmd('path.simplify', 'Simplify'), cmd('path.close', 'Close / open')];
-    case 'brush': return [step('brushSize', -2, 0.25, 500, 'Smaller'), step('brushSize', 2, 0.25, 500, 'Bigger'), flip('brushPressure', 'Pressure', I.pressure), flip('brushMerge', 'Merge'),
-      flip('brushInside', 'Draw inside'), flip('brushBehind', 'Draw behind'), flip('brushEditable', 'Editable strokes'), symm];
-    case 'pencil': return [step('pencilWidth', -0.5, 0.25, 200, 'Thinner'), step('pencilWidth', 0.5, 0.25, 200, 'Thicker'), flip('pencilFill', 'Fill closed'), flip('brushBehind', 'Draw behind'), flip('brushPressure', 'Pressure', I.pressure), symm];
-    case 'eraser': return [step('eraserSize', -2, 1, 500, 'Smaller'), step('eraserSize', 2, 1, 500, 'Bigger'), cycle('eraserWhat', [['all', 'Erase everything'], ['lines', 'Lines only'], ['fills', 'Fills only']]), cycle('eraserMode', [['shapes', 'Active layer'], ['all', 'All layers']]), symm];
-    case 'fill': return [cycle('fillMode', [['fill', 'Fill'], ['stroke', 'Outline']]), flip('fillRegion', 'Overlap regions'), cycle('fillGap', [[0, 'none'], [4, '4 px'], [8, '8 px'], [14, '14 px'], [20, '20 px']], 'Gaps: ')];
-    case 'text': return [step('textSize', -4, 4, 800, 'Smaller'), step('textSize', 4, 4, 800, 'Bigger'), { ...cmd('text.title', 'Title style'), off: () => !hasSel() }, { ...cmd('text.toShapes', 'To shapes'), off: () => !hasSel() }, { ...cmd('text.onPath', 'Onto path'), off: () => store.selection.length < 2 }];
-    case 'line': return [flip('lineArrowStart', 'Arrow start'), flip('lineArrowEnd', 'Arrow end'), cycle('arrowStyle', [['open', 'Open head'], ['triangle', 'Triangle head'], ['dot', 'Dot head'], ['bar', 'Bar head']]), cycle('lineDash', [['solid', 'Solid'], ['dash', 'Dashed'], ['dot', 'Dotted']]), flip('lineConnect', 'Connect'), symm];
-    case 'pen': return [cycle('penCurve', [[false, 'Corners'], [true, 'Curve']]), cycle('lineDash', [['solid', 'Solid'], ['dash', 'Dashed'], ['dot', 'Dotted']]), symm];
-    case 'eyedropper': return [cycle('eyedropVisible', [[true, 'What you see'], [false, 'Object paint']]), cycle('eyedropArea', [[1, '1 px'], [3, '3×3 average'], [5, '5×5 average'], [9, '9×9 average']]),
-      ...('EyeDropper' in window ? [{ label: 'From screen', icon: I.eyedropper, run: async () => { try { const r = await new (window as any).EyeDropper().open(); store.fill = { t: 'solid', c: r.sRGBHex + 'ff' }; store.emit('paint'); } catch { /* cancelled */ } } }] : [])];
-    case 'rect': return [step('rectRadius', -4, 0, 1000, 'Sharper'), step('rectRadius', 4, 0, 1000, 'Rounder'), symm];
-    case 'ellipse': return [symm, { label: 'Circle: hold Shift', off: () => true, run: () => {} }];
-    case 'polygon': return [cycle('polyKind', [['polygon', 'Polygon'], ['arrow', 'Arrow'], ['bubble', 'Speech bubble'], ['heart', 'Heart']]), step('polySides', -1, 3, 64, 'Fewer sides'), step('polySides', 1, 3, 64, 'More sides'), symm];
-    case 'star': return [step('starPoints', -1, 3, 64, 'Fewer points'), step('starPoints', 1, 3, 64, 'More points'), step('starInner', -0.05, 0.05, 0.95, 'Spikier'), step('starInner', 0.05, 0.05, 0.95, 'Fatter'), symm];
-    case 'shade': return [cycle('shadeMode', [['shadow', 'Shadow'], ['light', 'Light'], ['auto', 'Auto']]), step('shadeSize', -3, 1, 500, 'Smaller'), step('shadeSize', 3, 1, 500, 'Bigger'), step('shadeAmount', 0.05, 0.05, 1, 'Stronger'), step('shadeAmount', -0.05, 0.05, 1, 'Softer'),
-      flip('shadeAcross', 'Across shapes'), flip('shadeUnified', 'Unified tone'), cycle('shadeStyle', [['solid', 'Solid'], ['hatch', 'Hatched'], ['crosshatch', 'Cross-hatched'], ['dots', 'Dots'], ['stipple', 'Stipple']])];
-    case 'lassoFill': return [cycle('lassoStraight', [[false, 'Freehand'], [true, 'Straight']]), flip('lassoClip', 'Shade inside shapes')];
-    case 'colorSpot': return [step('spotSoft', -0.1, 0.1, 1.5, 'Harder'), step('spotSoft', 0.1, 0.1, 1.5, 'Softer'), cycle('spotBlend', [['normal', 'Normal'], ['multiply', 'Multiply'], ['screen', 'Screen'], ['overlay', 'Overlay'], ['soft-light', 'Soft light']])];
-    case 'spray': return [step('spraySize', -4, 2, 500, 'Smaller'), step('spraySize', 4, 2, 500, 'Bigger'), step('sprayDensity', 2, 1, 60, 'Denser'), step('sprayDensity', -2, 1, 60, 'Sparser'), flip('sprayClip', 'Inside shape'), flip('sprayShade', 'Shade tone')];
-    case 'patternBrush': return [step('brushSize', -2, 0.25, 500, 'Smaller'), step('brushSize', 2, 0.25, 500, 'Bigger'), flip('shadeAcross', 'Across shapes'), flip('patFollow', 'Follow stroke')];
-    case 'gradient': return [cycle('gradientType', [['linear', 'Linear'], ['radial', 'Radial']])];
-    case 'blend': return [step('blendSteps', -1, 1, 100, 'Fewer steps'), step('blendSteps', 1, 1, 100, 'More steps')];
-    case 'smooth': return [cycle('smoothMode', [['smooth', 'Smooth'], ['simplify', 'Simplify']]), flip('smoothKeepCorners', 'Keep corners'), step('smoothStrength', -0.1, 0.05, 1, 'Gentler'), step('smoothStrength', 0.1, 0.05, 1, 'Stronger'), step('smoothSize', -4, 4, 400, 'Smaller'), step('smoothSize', 4, 4, 400, 'Bigger')];
-    case 'knife': return [cycle('knifeGap', [[0, 'No gap'], [2, 'Gap 2 px'], [6, 'Gap 6 px'], [12, 'Gap 12 px']])];
-    case 'shapeBuilder': return [cycle('sbPaint', [[false, 'Merge'], [true, 'Paint']])];
-    case 'perspective': return [{ label: 'Show guides', on: () => !!store.page.persp?.on, run: () => { const p = store.page.persp; if (p) { p.on = !p.on; store.commit('Perspective guides'); } } }, flip('perspSnap', 'Snap lines'), { ...cmd('obj.perspPlane', 'Selection onto plane'), off: () => !hasSel() }];
-    case 'stamp': return [step('stampSize', 0.1, 0, 0.9, 'Vary size more'), step('stampAngle', 15, 0, 180, 'Vary angle more'), step('stampHue', 15, 0, 180, 'Vary colour more'), { label: 'No variation', run: () => { o().stampSize = 0; o().stampAngle = 0; o().stampHue = 0; save(); } }];
-    case 'zoom': case 'hand': return [cmd('view.zoomIn', 'Zoom in', I.zoomIn, true), cmd('view.zoomOut', 'Zoom out', I.zoomOut, true), cmd('view.fit', 'Fit', I.zoomReset), cmd('view.actual', '100%')];
+    case 'brush': return W8(flip('brushMerge', 'Merge shapes'), smoothing('brushSmoothing'), step('brushSize', 2, 0.25, 500, 'Bigger'), flip('brushInside', 'Draw inside'),
+      pickColour(), toTool('eraser', 'Eraser'), step('brushSize', -2, 0.25, 500, 'Smaller'), flip('brushPressure', 'Pressure', I.pressure));
+    case 'pencil': return W8(smoothing('pencilSmoothing'), flip('pencilFill', 'Fill closed'), step('pencilWidth', 0.5, 0.25, 200, 'Thicker'), symm,
+      pickColour('stroke'), toTool('eraser', 'Eraser'), step('pencilWidth', -0.5, 0.25, 200, 'Thinner'), flip('brushPressure', 'Pressure', I.pressure));
+    case 'eraser': return W8(cycle('eraserWhat', [['all', 'Erase everything'], ['lines', 'Lines only'], ['fills', 'Fills only']]), cycle('eraserMode', [['shapes', 'Active layer'], ['all', 'All layers']]), step('eraserSize', 2, 1, 500, 'Bigger'), symm,
+      backTool(), toTool('knife', 'Knife'), step('eraserSize', -2, 1, 500, 'Smaller'), { ...cmd('edit.deselect', 'Erase everywhere'), off: () => !hasSel() });
+    case 'select': return W8(cmd('edit.paste', 'Paste', I.paste), { ...cmd('obj.front', 'To front', I.front), off: () => !hasSel() }, { ...cmd('obj.flipH', 'Flip ↔', I.flipH), off: () => !hasSel() }, { ...cmd('obj.back', 'To back', I.back), off: () => !hasSel() },
+      { ...cmd('edit.delete', 'Delete', I.trash), off: () => !hasSel() },
+      { label: () => (store.selection.length === 1 && store.selected()[0].type === 'group' ? 'Ungroup' : 'Group'), icon: I.group, off: () => !hasSel(), run: () => run(store.selection.length === 1 && store.selected()[0].type === 'group' ? 'obj.ungroup' : 'obj.group') },
+      cmd('edit.selectAll', 'Select all'), { ...cmd('edit.duplicate', 'Duplicate', I.duplicate), off: () => !hasSel() });
+    case 'direct': return W8(cmd('path.smoothPts', 'Smooth points'), cmd('path.joinEnds', 'Join ends'), { label: 'Delete points', icon: I.trash, run: () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete' })) }, cmd('path.close', 'Close / open'),
+      cmd('path.corner', 'Corner points'), flip('lassoSelect', 'Lasso', I.lasso), { label: 'All points', run: () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true })) }, cmd('path.splitAt', 'Split at point'));
+    case 'fill': return W8(cycle('fillMode', [['fill', 'Fill'], ['stroke', 'Outline']]), swapColours, cycle('fillGap', [[0, 'none'], [3, '3 px'], [6, '6 px'], [10, '10 px'], [16, '16 px']], 'Gaps: '), toTool('gradient', 'Gradient'),
+      pickColour(), lastColour(), flip('fillRegion', 'Overlap regions'), { label: 'Fill background', run: () => { store.page.bg = store.fill.t === 'solid' ? store.fill.c : null; store.commit('Background'); } });
+    case 'text': {
+      const setSel = (f: (t: any) => void, label: string) => { selText().forEach(f); store.commit(label); };
+      return W8({ label: 'Bold', on: () => selText().some(t => t.weight >= 700), off: () => !selText().length, run: () => { const b = !selText().some(t => t.weight >= 700); setSel(t => (t.weight = b ? 700 : 400), 'Bold'); } },
+        { label: () => 'Align: ' + ({ start: 'left', middle: 'centre', end: 'right' } as any)[selText()[0]?.align || 'start'], off: () => !selText().length, run: () => { const n = ({ start: 'middle', middle: 'end', end: 'start' } as any)[selText()[0]?.align || 'start']; setSel(t => (t.align = n), 'Text align'); } },
+        { label: 'Bigger', keep: true, run: () => { o().textSize = Math.min(800, o().textSize + 4); selText().forEach(t => (t.size = Math.min(800, t.size + 4))); if (selText().length) store.commit('Font size'); save(); } },
+        { ...cmd('text.title', 'Title style'), off: () => !selText().length },
+        pickColour(),
+        { ...cmd('text.toShapes', 'To shapes'), off: () => !selText().length },
+        { label: 'Smaller', keep: true, run: () => { o().textSize = Math.max(4, o().textSize - 4); selText().forEach(t => (t.size = Math.max(4, t.size - 4))); if (selText().length) store.commit('Font size'); save(); } },
+        { label: 'Italic', on: () => selText().some(t => t.italic), off: () => !selText().length, run: () => { const v = !selText().some(t => t.italic); setSel(t => (t.italic = v), 'Italic'); } });
+    }
+    case 'line': return W8(flip('lineArrowEnd', 'Arrow end'), cycle('arrowStyle', [['open', 'Open head'], ['triangle', 'Triangle head'], ['dot', 'Dot head'], ['bar', 'Bar head']]), width(1, 'Thicker'), cycle('lineDash', [['solid', 'Solid'], ['dash', 'Dashed'], ['dot', 'Dotted']]),
+      pickColour('stroke'), flip('lineConnect', 'Connect'), width(-1, 'Thinner'), flip('lineArrowStart', 'Arrow start'));
+    case 'pen': return W8(cycle('penCurve', [[false, 'Corners'], [true, 'Curve']]), cycle('lineDash', [['solid', 'Solid'], ['dash', 'Dashed'], ['dot', 'Dotted']]), width(1, 'Thicker'), filledToggle,
+      pickColour('stroke'), symm, width(-1, 'Thinner'), toTool('direct', 'Reshape'));
+    case 'rect': case 'ellipse': case 'polygon': case 'star': {
+      // the four shapes on the four directions; the diagonals adjust the current one
+      const more = t === 'rect' ? step('rectRadius', 4, 0, 1000, 'Rounder') : t === 'polygon' ? step('polySides', 1, 3, 64, 'More sides') : t === 'star' ? step('starPoints', 1, 3, 64, 'More points') : width(1, 'Thicker outline');
+      const less = t === 'rect' ? step('rectRadius', -4, 0, 1000, 'Sharper') : t === 'polygon' ? step('polySides', -1, 3, 64, 'Fewer sides') : t === 'star' ? step('starPoints', -1, 3, 64, 'Fewer points') : width(-1, 'Thinner outline');
+      return W8(shapeTool('rect'), more, shapeTool('ellipse'), filledToggle, shapeTool('polygon'), pickColour(), shapeTool('star'), less);
+    }
+    case 'eyedropper': return W4(cycle('eyedropVisible', [[true, 'What you see'], [false, 'Object paint']]), cycle('eyedropArea', [[1, '1 px'], [3, '3×3 average'], [5, '5×5 average'], [9, '9×9 average']]),
+      'EyeDropper' in window ? { label: 'From screen', icon: I.eyedropper, run: async () => { try { const r = await new (window as any).EyeDropper().open(); const c = normHex(r.sRGBHex); store.fill = { t: 'solid', c }; store.pushRecent(c); store.emit('paint'); } catch { /* cancelled */ } } } : lastColour(),
+      backTool());
+    case 'shade': return W8(cycle('shadeMode', [['shadow', 'Shadow'], ['light', 'Light'], ['auto', 'Auto']]), step('shadeAmount', 0.05, 0.05, 1, 'Stronger'), step('shadeSize', 3, 1, 500, 'Bigger'), flip('shadeAcross', 'Across shapes'),
+      cycle('shadeStyle', [['solid', 'Solid'], ['hatch', 'Hatched'], ['crosshatch', 'Cross-hatched'], ['dots', 'Dots'], ['stipple', 'Stipple']]), flip('shadeUnified', 'Unified tone'), step('shadeSize', -3, 1, 500, 'Smaller'), step('shadeAmount', -0.05, 0.05, 1, 'Softer'));
+    case 'spray': return W8(flip('sprayClip', 'Inside shape'), step('sprayDensity', 2, 1, 60, 'Denser'), step('spraySize', 4, 2, 500, 'Bigger'), flip('sprayShade', 'Shade tone'),
+      pickColour(), step('sprayDensity', -2, 1, 60, 'Sparser'), step('spraySize', -4, 2, 500, 'Smaller'), step('sprayDot', 0.5, 0.3, 40, 'Bigger dots'));
+    case 'lassoFill': return W4(cycle('lassoStraight', [[false, 'Freehand'], [true, 'Straight']]), flip('lassoClip', 'Shade inside shapes'), pickColour(), lastColour());
+    case 'colorSpot': return W4(cycle('spotBlend', [['normal', 'Normal'], ['multiply', 'Multiply'], ['screen', 'Screen'], ['overlay', 'Overlay'], ['soft-light', 'Soft light']]), step('spotSoft', 0.1, 0.1, 1.5, 'Softer'), pickColour(), step('spotSoft', -0.1, 0.1, 1.5, 'Harder'));
+    case 'patternBrush': return W4(flip('patFollow', 'Follow stroke'), step('brushSize', 2, 0.25, 500, 'Bigger'), flip('shadeAcross', 'Across shapes'), step('brushSize', -2, 0.25, 500, 'Smaller'));
+    case 'gradient': {
+      const gsel = () => store.selected().filter(i => (i.type === 'path' || i.type === 'text') && ((i as any).fill.t === 'linear' || (i as any).fill.t === 'radial')) as any[];
+      return W4(cycle('gradientType', [['linear', 'Linear'], ['radial', 'Radial']]),
+        { label: 'Reverse', off: () => !gsel().length, run: () => { gsel().forEach(i => { i.fill.stops = i.fill.stops.map((s: any) => ({ ...s, o: 1 - s.o })); }); store.commit('Reverse gradient'); } },
+        pickColour(),
+        { label: 'Solid again', off: () => !gsel().length, run: () => { gsel().forEach(i => { const st = [...i.fill.stops].sort((a: any, b: any) => a.o - b.o)[0]; i.fill = { t: 'solid', c: st.c }; }); store.commit('Remove gradient'); } });
+    }
+    case 'blend': return W4(none, step('blendSteps', 1, 1, 100, 'More steps'), none, step('blendSteps', -1, 1, 100, 'Fewer steps'));
+    case 'smooth': return W8(cycle('smoothMode', [['smooth', 'Smooth'], ['simplify', 'Simplify']]), step('smoothStrength', 0.1, 0.05, 1, 'Stronger'), step('smoothSize', 4, 4, 400, 'Bigger'), none,
+      flip('smoothKeepCorners', 'Keep corners'), none, step('smoothSize', -4, 4, 400, 'Smaller'), step('smoothStrength', -0.1, 0.05, 1, 'Gentler'));
+    case 'knife': return W4(cycle('knifeGap', [[0, 'No gap'], [2, 'Gap 2 px'], [6, 'Gap 6 px'], [12, 'Gap 12 px']]), toTool('shapeBuilder', 'Shape Builder'), backTool(), toTool('eraser', 'Eraser'));
+    case 'shapeBuilder': return W4(cycle('sbPaint', [[false, 'Merge'], [true, 'Paint']]), toTool('knife', 'Knife'), pickColour(), backTool());
+    case 'perspective': return W4({ label: 'Show guides', on: () => !!store.page.persp?.on, run: () => { const p = store.page.persp; if (p) { p.on = !p.on; store.commit('Perspective guides'); } } }, flip('perspSnap', 'Snap lines'), { ...cmd('obj.perspPlane', 'Selection onto plane'), off: () => !hasSel() }, toTool('line', 'Line'));
+    case 'stamp': return W4({ label: 'No variation', run: () => { o().stampSize = 0; o().stampAngle = 0; o().stampHue = 0; save(); } }, step('stampAngle', 15, 0, 180, 'Vary angle more'), step('stampHue', 15, 0, 180, 'Vary colour more'), step('stampSize', 0.1, 0, 0.9, 'Vary size more'));
+    case 'zoom': case 'hand': return W4(cmd('view.fit', 'Fit', I.zoomReset), cmd('view.zoomIn', 'Zoom in', I.zoomIn, true), cmd('view.actual', '100%'), cmd('view.zoomOut', 'Zoom out', I.zoomOut, true));
   }
   return [];
 }
 /** Tools on the wheel when the current tool has no settings of its own. */
-const quickTools = (): WheelItem[] => (['select', 'direct', 'brush', 'eraser', 'fill', 'text', 'line', 'rect'] as const).map(id => ({ label: tools[id]?.label || id, icon: tools[id]?.icon, on: () => store.tool === id, run: () => store.setTool(id) }));
+const quickTools = (): WheelItem[] => (['select', 'direct', 'brush', 'eraser', 'fill', 'text', 'line', 'rect'] as const).map(id => ({ label: tools[id]?.label || id, icon: tools[id]?.icon, on: () => store.tool === id, run: () => { prevTool = store.tool; store.setTool(id); } }));
 
 /** The current tool's wheel (left button held still). */
 export function openToolWheel(x: number, y: number) {
@@ -190,21 +283,27 @@ export function openToolWheel(x: number, y: number) {
   openWheel(x, y, items, tools[t]?.label || 'Tools', 0);
 }
 
-/** The project wheel (right button). "Menu…" opens the full right-click menu. */
+/**
+ * The project wheel (right button). The cardinal directions hold what you do all the time in a Scratch-style
+ * costume editor: undo (up), next / previous costume (right / left), the full menu (down).
+ */
 export function openProjectWheel(x: number, y: number, classicMenu: (x: number, y: number) => void) {
   const P = store.prefs;
+  const turned = () => !!(viewRotation().deg || viewRotation().flip);
+  const costumes = () => store.doc.pages.length;
   const items: WheelItem[] = [
-    { ...cmd('edit.undo', 'Undo', I.undo, true), off: () => !store.historyLabels.undo.length },
+    { ...cmd('edit.undo', 'Undo', I.undo, true), off: () => !store.historyLabels.undo.length },                       // up
     { ...cmd('edit.redo', 'Redo', I.redo, true), off: () => !store.historyLabels.redo.length },
-    cmd('view.fit', 'Fit view', I.zoomReset),
+    { label: () => (turned() ? 'Straighten view' : hasSel() ? 'Zoom to selection' : 'Fit view'), icon: I.zoomReset, run: () => { if (turned()) setViewRotation(0, false); run(hasSel() && !turned() ? 'view.selection' : 'view.fit'); } },
+    { ...cmd('page.next', 'Next costume', I.chevronRight, true), off: () => store.pageIdx >= costumes() - 1 },          // right
+    cmd('page.duplicate', 'Duplicate costume', I.duplicate),
+    { label: 'Onion skin', icon: I.onion, on: () => P.onion, run: () => run('anim.onion') },
+    { label: 'Menu…', icon: I.more, run: () => classicMenu(x, y) },                                                      // down
+    cmd('file.export', 'Export…', I.download),
+    { ...cmd('anim.play', 'Play costumes', I.play), off: () => costumes() < 2 },
+    { ...cmd('page.prev', 'Previous costume', '<svg class="ic" viewBox="0 0 20 20"><path d="M12.5 4.5 7 10l5.5 5.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>', true), off: () => store.pageIdx <= 0 },                     // left
     { label: 'Grid', icon: I.grid, on: () => P.showGrid, run: () => run('view.grid') },
     { label: 'Snapping', icon: I.magnet, on: () => P.snapObjects, run: () => run('view.snapObj') },
-    { label: 'Onion skin', icon: I.onion, on: () => P.onion, run: () => run('anim.onion') },
-    { label: () => (viewRotation().deg || viewRotation().flip ? 'Straighten view' : 'Turn view 15°'), icon: I.rotate, run: () => { const r = viewRotation(); if (r.deg || r.flip) setViewRotation(0, false); else setViewRotation(15); } },
-    { label: 'Outline view', icon: I.outline, on: () => P.outlineView, run: () => run('view.outline') },
-    cmd('page.new', 'New costume', I.page),
-    cmd('file.export', 'Export…', I.download),
-    { label: 'Menu…', icon: I.more, run: () => classicMenu(x, y) },
   ];
   openWheel(x, y, items, store.selection.length ? `${store.selection.length} selected` : 'Project', 2);
 }

@@ -103,8 +103,13 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
   - **Text**: put text on a path, Title style (thick outline and shadow), and convert text to shapes.
   - **Tool presets**: save and recall a tool's settings from its mode bar.
 - **Quick wheels:**
-  - **Tool wheel:** hold the left button still on the canvas (about ⅓ s) to open a wheel of the current tool's modes and settings, such as size, pressure, merge, symmetry, arrowheads or sides.
-  - **Project wheel:** the right button opens project-wide settings: undo / redo, fit view, grid, snapping, onion skin, turn view, outline view, new costume, export. Its **Menu…** slice has the full right-click menu.
+  - **Tool wheel:** hold the left button still on the canvas (about ⅓ s) to open a wheel of the current tool's most used modes and settings.
+    - **Same directions on every wheel:** right is bigger or thicker, left is smaller or thinner, and down is Pick colour (click anywhere to sample it) or Back to the previous tool. Up is the tool's main mode, such as Merge for the Brush, Fill/Outline for Fill, Arrow end for Line or Corners/Curve for Pen. The diagonals hold the next most used settings: smoothing, pressure, Draw inside, a quick switch to the Eraser.
+    - **Shape tools:** the four directions switch between Rectangle, Ellipse, Polygon (again: arrow / bubble / heart) and Star. The diagonals adjust the shape (rounder, more sides or points), toggle Filled / Outlined like Scratch, and pick a colour.
+    - **Select:** paste, delete, duplicate, group/ungroup, to front / back, flip, select all.
+    - **Reshape:** smooth / corner points, delete, join, split, close, all points, lasso.
+    - **Text:** bigger / smaller, bold, italic, alignment, title style, to shapes.
+  - **Project wheel:** the right button. Up is Undo (Redo beside it), right / left are the next / previous costume, and down is **Menu…** (the full right-click menu). It also has Duplicate costume, Onion skin, Play costumes, Export, Grid, Snapping, and Fit view (or Zoom to selection, or Straighten view when the view is turned).
   - **Choosing:** flick towards a slice and let go to pick it. Or let go in the middle and click slices; steppers like Bigger stay open for repeated clicks. Esc, the middle or a click outside closes it.
   - **Where a hold opens it:** drawing tools open it wherever you hold still; anything the press already did is undone. Select, Reshape, Pen and Gradient open it only on empty canvas, so pressing on an object and pausing before you drag still works. Spray never opens it, because holding still builds up paint.
   - **Preferences:** turn either wheel off, or change the hold time.
