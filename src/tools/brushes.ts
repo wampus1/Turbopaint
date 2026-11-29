@@ -4,11 +4,11 @@ import { store } from '../store';
 import { I } from '../ui/icons';
 import { hitTest, requestOverlay, lastPointer } from '../canvas';
 import { brushCursor, sp, traditional } from './helpers';
-import { paper, fromPaper, toPaper, itemSub, mul, inv, Pt, subBounds, rectsIntersect, transformSub, subToD, simplifyTo } from '../geom';
-import type { Mat } from '../model';
+import { paper, fromPaper, toPaper, itemSub, mul, inv, Pt, subBounds, rectsIntersect, transformSub, subToD, simplifyTo, translate as translateM, rotateM, scaleM } from '../geom';
+import type { Mat, PNode } from '../model';
 import { PathItem, Item, newPath, solid, NONE, uid, newGroup, SubPath, cloneItem } from '../model';
 import { shade, normHex } from '../color';
-import { basePaintColor, addShadePiece, styleEffects, unifiedLight, unifiedShadow, ShadeStyle, clipRun, fuseGeoms, mergedStyle } from '../ops';
+import { autoShadeDefaults, basePaintColor, addShadePiece, styleEffects, unifiedLight, unifiedShadow, ShadeStyle, clipRun, fuseGeoms, mergedStyle, applyTransform } from '../ops';
 import { newEffect } from '../effects';
 import { currentPattern } from '../ui/patterns';
 import { PaperOffset } from 'paperjs-offset';
@@ -328,6 +328,7 @@ export const brushTool: Tool = {
     if (pts.length === 1) pts.push([pts[0][0] + 0.1, pts[0][1] + 0.1, pts[0][2]]);
     lastEnd = { x: pts[pts.length - 1][0], y: pts[pts.length - 1][1] };
     if (isStampTip()) { commitStamps(mirrored(pts)); pts = []; return; }
+    if ((o as any).brushEditable && o.brushNib !== 'flat') { commitEditableStroke(mirrored(pts)); pts = []; return; }
     let g: paper.PathItem | null = null;
     const raw: paper.Path[] = [];
     for (const m of mirrored(pts)) {
@@ -349,6 +350,19 @@ export const brushTool: Tool = {
     }
     const cont = container();
     const P = store.scope ? store.worldMatrix(store.scope) : [1, 0, 0, 1, 0, 0] as Mat;
+    // "add to selected shape": the stroke joins the selected shape whatever its colour (it keeps its own look)
+    if ((o as any).brushIntoSel && !o.brushInside) {
+      const target = store.selectedPaths().find(t => !t.locked && t.visible && !t.clip);
+      if (target) {
+        const tg = worldGeom(target), cg = clean();
+        if (tg.intersects(cg) || tg.contains(cg.interiorPoint) || cg.contains(tg.interiorPoint)) {
+          setFromWorld(target, fuseGeoms([tg, cg]));
+          store.select([target.id]);
+          store.commit('Brush');
+          return;
+        }
+      }
+    }
     // merge with touching shapes of the same solid colour (blob brush)
     if (o.brushMerge && fillPaint.t === 'solid') {
       const gb = g.bounds;
@@ -431,6 +445,52 @@ export const brushTool: Tool = {
   },
 };
 let lastEnd: Pt | null = null;
+/**
+ * Editable stroke: the brush leaves an outlined centre line with a width profile (from pen pressure / mouse
+ * speed and the taper) instead of a filled shape, so it can be reshaped, re-thickened (Width tool) and
+ * recoloured like any line afterwards.
+ */
+function commitEditableStroke(strokes: SP[][]) {
+  const o = store.opts;
+  const P = store.scope ? store.worldMatrix(store.scope) : [1, 0, 0, 1, 0, 0] as Mat;
+  const paint = store.fill.t === 'none' ? solid('#000000ff') : JSON.parse(JSON.stringify(store.fill));
+  const size = sz(o.brushSize);
+  const usePressure = o.brushPressure && (penInput || o.brushSimulate);
+  const made: string[] = [];
+  for (const m of strokes) {
+    if (m.length < 2) continue;
+    const path = new paper.Path({ segments: m.map(q => [q[0], q[1]]), insert: false } as any);
+    const L = path.length;
+    if (m.length > 2) simplifyTo(path, (0.4 + o.brushSmoothing * 4) / store.view.zoom);
+    // pressure along the stroke (by distance), mouse speed standing in for it without a pen
+    const acc: { d: number; p: number }[] = []; let d = 0;
+    for (let i = 0; i < m.length; i++) {
+      if (i) d += Math.hypot(m[i][0] - m[i - 1][0], m[i][1] - m[i - 1][1]);
+      let p = m[i][2] ?? 0.5;
+      if (!penInput && i) { const step = Math.hypot(m[i][0] - m[i - 1][0], m[i][1] - m[i - 1][1]) * store.view.zoom; p = Math.max(0.2, Math.min(0.9, 0.85 - step / 60)); }
+      acc.push({ d, p });
+    }
+    if (!penInput && acc.length > 1) acc[0].p = acc[1].p; // the first point has no speed of its own
+    const pAt = (u: number) => { const t = u * (d || 1); let k = 0; while (k < acc.length - 1 && acc[k + 1].d < t) k++; return acc[k].p; };
+    const taper = o.brushTaper, N = 8;
+    const wp: { t: number; w: number }[] = [];
+    for (let k = 0; k <= N; k++) {
+      const u = k / N;
+      let w = usePressure ? 0.4 + pAt(u) * 1.2 : 1;
+      if (taper > 0) { const span = Math.min(0.45, taper * 0.6); w *= Math.max(0.08, Math.min(1, u / span, (1 - u) / span)); }
+      wp.push({ t: u, w: +w.toFixed(3) });
+    }
+    void L;
+    const it = newPath(fromPaper(intoParent(path, P)), NONE, paint, size, 'Brush line');
+    it.cap = 'round'; it.join = 'round';
+    if (wp.some(q => Math.abs(q.w - 1) > 0.03)) it.wp = wp;
+    if ((o as any).brushBehind) placeBehind(container(), it); else container().push(it);
+    made.push(it.id);
+  }
+  if (!made.length) return;
+  store.selection = [];
+  store.commit('Brush');
+}
 function previewColor(stroke = false) {
   const f = stroke && store.stroke.t !== 'none' ? store.stroke : store.fill;
   if (f.t === 'solid') return f.c.slice(0, 7);
@@ -446,9 +506,9 @@ export const pencilTool: Tool = {
   down(e) {
     if (e.alt && pickColorAt(e, 'stroke')) { drawing = false; pts = []; return; }
     drawing = true; stabStart(e);
-    pts = e.shift && pencilEnd ? [[pencilEnd.x, pencilEnd.y, 0.5], [e.x, e.y, 0.5]] : [[e.x, e.y, 0.5]];
+    pts = e.shift && pencilEnd ? [[pencilEnd.x, pencilEnd.y, 0.5], [e.x, e.y, pr(e.pressure)]] : [[e.x, e.y, pr(e.pressure)]];
   },
-  move(e) { if (!drawing) return; const q = stab(e); if (q) pts.push([q.x, q.y, 0.5]); },
+  move(e) { if (!drawing) return; const q = stab(e); if (q) pts.push([q.x, q.y, pr(e.pressure)]); },
   up() {
     drawing = false;
     const o = store.opts;
@@ -463,12 +523,26 @@ export const pencilTool: Tool = {
       if (m.length > 2) simplifyTo(path, tol);
       return path;
     });
+    // pen pressure becomes the line's width profile (light touches thinner), as with an ink pen
+    let wp: { t: number; w: number }[] | undefined;
+    if (penInput && o.brushPressure && subs.length === 1) {
+      const m = pts, D: number[] = [0];
+      for (let i = 1; i < m.length; i++) D.push(D[i - 1] + Math.hypot(m[i][0] - m[i - 1][0], m[i][1] - m[i - 1][1]));
+      const tot = D[D.length - 1] || 1, N = Math.min(10, Math.max(2, Math.round(m.length / 6)));
+      wp = [];
+      for (let k = 0; k <= N; k++) { const t = (k / N) * tot; let i = 0; while (i < m.length - 1 && D[i + 1] < t) i++; wp.push({ t: k / N, w: +(0.3 + m[i][2] * 1.4).toFixed(3) }); }
+      if (!wp.some(q => Math.abs(q.w - 1) > 0.05)) wp = undefined;
+    }
     pts = [];
     const compound = subs.length === 1 ? subs[0] : new paper.CompoundPath({ children: subs, insert: false } as any);
+    const closedShape = subs.every(sb => sb.closed);
     const strokePaint = store.stroke.t !== 'none' ? JSON.parse(JSON.stringify(store.stroke)) : store.fill.t !== 'none' ? JSON.parse(JSON.stringify(store.fill)) : solid('#000000ff');
     const P = store.scope ? store.worldMatrix(store.scope) : [1, 0, 0, 1, 0, 0] as Mat;
     const it = newPath(fromPaper(intoParent(compound, P)), NONE, strokePaint, sz(o.pencilWidth), 'Pencil line');
     it.cap = 'round'; it.join = 'round';
+    if (wp) it.wp = wp;
+    // "fill closed shapes": a line whose ends meet is filled with the Fill colour
+    if ((o as any).pencilFill && closedShape && store.fill.t !== 'none') it.fill = JSON.parse(JSON.stringify(store.fill));
     if ((o as any).brushBehind) placeBehind(container(), it); else container().push(it);
     store.selection = [];
     store.commit('Pencil');
@@ -489,6 +563,16 @@ let smoothMoved = false;
 let smoothLast: Pt | null = null;
 /** The smooth brush is always sized on screen, so it behaves the same on tiny and huge shapes. */
 const smoothRadius = () => Math.max(2, store.opts.smoothSize / 2) / store.view.zoom;
+/** A point where the outline turns sharply (more than ~35°), kept by "Keep corners". */
+function sharpAt(pts: PNode[], i: number, closed: boolean): boolean {
+  const n = pts.length; if (!closed && (i === 0 || i === n - 1)) return true;
+  const q = pts[i], a = pts[(i - 1 + n) % n], b = pts[(i + 1) % n];
+  // directions in and out, using the handles where there are some
+  const ix = q.ix || q.iy ? -q.ix : q.x - a.x, iy = q.ix || q.iy ? -q.iy : q.y - a.y;
+  const ox = q.ox || q.oy ? q.ox : b.x - q.x, oy = q.ox || q.oy ? q.oy : b.y - q.y;
+  const l1 = Math.hypot(ix, iy), l2 = Math.hypot(ox, oy); if (l1 < 1e-9 || l2 < 1e-9) return false;
+  return (ix * ox + iy * oy) / (l1 * l2) < Math.cos((35 * Math.PI) / 180);
+}
 /** Simplify mode: removes the point under the brush that bends the path least, then re-fits its neighbours' handles. */
 function simplifyStep(c: Pt) {
   const r = smoothRadius();
@@ -501,8 +585,10 @@ function simplifyStep(c: Pt) {
     for (const sub of it.sub) {
       const n = sub.pts.length; if (n < (sub.closed ? 4 : 3)) continue;
       let best = -1, bd = Infinity;
+      const keep = (store.opts as any).smoothKeepCorners;
       for (let i = 0; i < n; i++) {
         if (!sub.closed && (i === 0 || i === n - 1)) continue;
+        if (keep && sharpAt(sub.pts, i, sub.closed)) continue;
         const q = sub.pts[i]; if (Math.hypot(q.x - cl.x, q.y - cl.y) > rr) continue;
         const a = sub.pts[(i - 1 + n) % n], b = sub.pts[(i + 1) % n];
         const L = Math.hypot(b.x - a.x, b.y - a.y) || 1;
@@ -533,8 +619,10 @@ function smoothStep(c: Pt, amount: number) {
     const rr = r * Math.sqrt(Math.abs(Pi[0] * Pi[3] - Pi[1] * Pi[2]));
     for (const sub of it.sub) {
       const n = sub.pts.length; if (n < 3) continue;
+      const keep = (store.opts as any).smoothKeepCorners;
       const w = sub.pts.map((q, i) => {
         if (!sub.closed && (i === 0 || i === n - 1)) return 0;
+        if (keep && sharpAt(sub.pts, i, sub.closed)) return 0;
         const d = Math.hypot(q.x - cl.x, q.y - cl.y); if (d > rr) return 0;
         const u = 1 - d / rr; return amount * u * u * (3 - 2 * u); // smoothstep falloff
       });
@@ -631,9 +719,14 @@ export const smoothTool: Tool = {
 // ---------- eraser ----------
 export const eraserTool: Tool = {
   id: 'eraser', label: 'Eraser', key: 'e', icon: I.eraser, cursor: 'crosshair',
-  hint: 'Erase parts of shapes and lines · [ and ] change size',
+  hint: 'Erase parts of shapes and lines · Shift: erase in a straight line · [ and ] change size · A pen\'s eraser end erases with any tool',
   down(e) { drawing = true; stabStart(e); pts = [[e.x, e.y, 0.5]]; },
-  move(e) { if (!drawing) return; const q = stab(e); if (q) pts.push([q.x, q.y, 0.5]); },
+  move(e) {
+    if (!drawing) return;
+    // Shift: a straight line from where the stroke started (sampled, so the cut follows it evenly)
+    if (e.shift) { const a = pts[0], n = Math.max(2, Math.ceil(Math.hypot(e.x - a[0], e.y - a[1]) * store.view.zoom / 4)); pts = Array.from({ length: n + 1 }, (_, k) => [a[0] + (e.x - a[0]) * k / n, a[1] + (e.y - a[1]) * k / n, 0.5] as SP); return; }
+    const q = stab(e); if (q) pts.push([q.x, q.y, 0.5]);
+  },
   up() {
     drawing = false;
     if (pts.length === 1) pts.push([pts[0][0] + 0.1, pts[0][1], 0.5]);
@@ -742,12 +835,17 @@ function shadeColor(base: PathItem, light: boolean) {
 }
 export const shadeTool: Tool = {
   id: 'shade', label: 'Shade Brush', key: 's', icon: I.shade, cursor: 'crosshair',
-  hint: 'Paint shadows/highlights that stay inside shapes · Colour comes from each shape · Alt swaps shadow/light · "Across shapes" shades every shape the stroke touches',
+  hint: 'Paint shadows/highlights that stay inside shapes · Colour comes from each shape · Alt swaps shadow/light · Auto: the side facing the light (Auto Shade\'s direction) gets light · Pen pressure sets the strength · "Across shapes" shades every shape the stroke touches',
   down(e) {
     const id = hitTest(e.sx, e.sy, { deep: true });
     const it = id ? store.get(id) : null;
     const base = it ? baseOf(it) : null;
-    const light = (store.opts.shadeMode === 'light') !== e.alt;
+    let light = (store.opts.shadeMode === 'light') !== e.alt;
+    // Auto: the side of the shape facing the light (the Auto Shade dial's direction) gets light, the rest shadow
+    if ((store.opts.shadeMode as string) === 'auto' && base) {
+      const b = store.bounds(base.id);
+      if (b) { const a = (autoShadeDefaults.angle * Math.PI) / 180; light = ((e.x - b.x - b.w / 2) * Math.cos(a) - (e.y - b.y - b.h / 2) * Math.sin(a) > 0) !== e.alt; }
+    }
     shadeTarget = null;
     if (!base && !store.opts.shadeAcross) return;
     shadeTarget = { id: base?.id || null, light, color: base ? shadeColor(base, light) : (light ? '#fff2c8' : '#3b2d6b') };
@@ -761,6 +859,8 @@ export const shadeTool: Tool = {
     const o = store.opts;
     if (pts.length === 1) pts.push([pts[0][0] + 0.1, pts[0][1], pts[0][2]]);
     const g = strokeGeom(pts, sz(o.shadeSize), { pressure: true, smoothing: 0.6, taper: 0.15 });
+    // with a pen, pressing harder shades more strongly
+    const strength = penInput ? Math.max(0.25, Math.min(1, (pts.reduce((a, q) => a + q[2], 0) / pts.length) * 1.6)) : 1;
     pts = [];
     if (!g) return;
     const targets: PathItem[] = [];
@@ -778,7 +878,8 @@ export const shadeTool: Tool = {
     for (const base of targets) {
       const piece = g.intersect(worldGeom(base));
       if (area(piece) < 0.5) continue;
-      if (addShadePiece(base, piece, shadeColor(base, t.light), { blend, fx, name: 'Shade' })) any = true;
+      const pid = addShadePiece(base, piece, shadeColor(base, t.light), { blend, fx, name: 'Shade' });
+      if (pid) { any = true; if (strength < 1) { const pi = store.get(pid); if (pi) pi.opacity = (pi.opacity ?? 1) * strength; } }
     }
     if (any) store.commit('Shade');
   },
@@ -809,9 +910,15 @@ export const patternBrushTool: Tool = {
     const o = store.opts;
     if (pts.length === 1) pts.push([pts[0][0] + 0.1, pts[0][1], pts[0][2]]);
     const g = strokeGeom(pts, sz(o.brushSize), { pressure: o.brushPressure, smoothing: o.brushSmoothing, taper: o.brushTaper });
+    const p0 = pts[0], pn = pts[pts.length - 1];
     pts = [];
     if (!g) return;
-    const paint = currentPattern();
+    let paint = currentPattern();
+    // "Follow stroke": the pattern turns with the stroke's direction and starts where it starts
+    if ((o as any).patFollow && Math.hypot(pn[0] - p0[0], pn[1] - p0[1]) > 1) {
+      const deg = (Math.atan2(pn[1] - p0[1], pn[0] - p0[0]) * 180) / Math.PI;
+      paint = { ...paint, a: (paint.a || 0) + deg, x: p0[0], y: p0[1] };
+    }
     const targets: PathItem[] = [];
     if (o.shadeAcross) {
       const gb = g.bounds, gr = { x: gb.x, y: gb.y, w: gb.width, h: gb.height };
@@ -862,6 +969,31 @@ function circleSub(x: number, y: number, r: number) {
     { x, y: y - r, ix: -k, iy: 0, ox: k, oy: 0 }, { x: x + r, y, ix: 0, iy: -k, ox: 0, oy: k },
     { x, y: y + r, ix: k, iy: 0, ox: -k, oy: 0 }, { x: x - r, y, ix: 0, iy: k, ox: 0, oy: -k }] };
 }
+// Spray copies: the dots are replaced by copies of a chosen object, sized by each dot and turned at random.
+let sprayParticle: { items: Item[]; c: Pt; r: number } | null = null;
+/** Takes the selection as the spray particle (mode bar: "Copies of selection"). */
+export function setSprayParticle(): boolean {
+  const b = store.selectionBounds(); const items = store.selected();
+  if (!b || !items.length) return false;
+  sprayParticle = { items: items.map(i => JSON.parse(JSON.stringify(i))), c: { x: b.x + b.w / 2, y: b.y + b.h / 2 }, r: Math.max(b.w, b.h) / 2 || 1 };
+  return true;
+}
+export const hasSprayParticle = () => !!sprayParticle;
+function sprayCopies() {
+  const src = sprayParticle!, rot = ((store.opts as any).sprayRotate ?? 180) * Math.PI / 180;
+  const list = dots.slice(0, 400); dots = []; // a few hundred copies at most per spray
+  const kids: Item[] = [];
+  for (const [x, y, r] of list) {
+    const k = (r * 2.2) / src.r, a = (Math.random() * 2 - 1) * rot;
+    const M = mul(translateM(x, y), mul(rotateM(a, 0, 0), mul(scaleM(k, k, 0, 0), translateM(-src.c.x, -src.c.y))));
+    for (const s0 of src.items) { const c = cloneItem(s0); applyTransform(c, M, false); kids.push(c); }
+  }
+  if (!kids.length) return;
+  const g = newGroup(kids, 'Spray');
+  if (store.scope) g.m = inv(store.worldMatrix(store.scope));
+  container().push(g);
+  store.commit('Spray');
+}
 export const sprayTool: Tool = {
   id: 'spray', label: 'Spray / Stipple', key: 'j', icon: I.spray, cursor: 'crosshair',
   hint: 'Spray clusters of vector dots · Hold still to build up · "Inside shape" clips to the shape you start on · "Shade tone" tints from that shape · Alt: highlight tone',
@@ -880,6 +1012,7 @@ export const sprayTool: Tool = {
     drawing = false;
     const o = store.opts;
     if (!dots.length) return;
+    if (sprayParticle && (o as any).sprayCopies) { sprayCopies(); return; }
     let color = store.fill.t === 'solid' ? store.fill.c : '#000000ff';
     if (sprayTarget && o.sprayShade) color = shade(basePaintColor(sprayTarget.fill), (sprayLight ? 1 : -1) * Math.max(0.25, o.shadeAmount));
     const it = newPath(dots.map(([x, y, r]) => circleSub(x, y, r)), solid(color), NONE, 0, 'Spray');
@@ -911,7 +1044,7 @@ export const sprayTool: Tool = {
 // ---------- knife ----------
 export const knifeTool: Tool = {
   id: 'knife', label: 'Knife', key: 'k', icon: I.knife, cursor: 'crosshair',
-  hint: 'Drag across shapes to slice them into separate pieces · Draw a closed loop to cut out the area inside it · Shift for a straight cut',
+  hint: 'Drag across shapes to slice them into separate pieces · Draw a closed loop to cut out the area inside it · Shift for a straight cut · Set a gap in the mode bar to leave space between the pieces',
   down(e) { drawing = true; pts = [[e.x, e.y, 0.5]]; knifeShift = e.shift; },
   move(e) { if (!drawing) return; if (knifeShift || e.shift) pts = [pts[0], [e.x, e.y, 0.5]]; else pts.push([e.x, e.y, 0.5]); },
   up() {
@@ -949,6 +1082,14 @@ export const knifeTool: Tool = {
       else {
         // the thin blade tells which regions the cut separates; each piece then gets the blade strip
         // back so neighbouring pieces meet exactly at the cut line with no visible gap
+        const gap = (store.opts as any).knifeGap || 0;
+        if (gap > 0) {
+          // a gap: the pieces are cut apart by a strip as wide as the gap
+          let wide: paper.PathItem;
+          try { wide = PaperOffset.offsetStroke(line as any, gap / 2, { cap: 'butt', insert: false } as any) as any; } catch { continue; }
+          geoms = splitIslands(wg.subtract(wide));
+          if (geoms.length < 2) continue;
+        } else {
         const islands = splitIslands(wg.subtract(blade));
         if (islands.length < 2) continue;
         geoms = islands.map(isl => {
@@ -956,6 +1097,7 @@ export const knifeTool: Tool = {
           const parts = splitIslands(grown);
           return parts.length > 1 ? parts.sort((x, y) => area(y) - area(x))[0] : grown;
         });
+        }
       }
       if (geoms.length < 2) continue;
       const run = clipRun(cont, i);

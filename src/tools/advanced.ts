@@ -25,7 +25,7 @@ function setFromWorld(it: PathItem, g: paper.PathItem) {
 // ======================= Width tool =======================
 interface WHit { id: string; s: number; t: number; p: Pt; n: Pt; k: number }
 let wHover: WHit | null = null;
-let wDrag: { hit: WHit; idx: number } | null = null;
+let wDrag: { hit: WHit; idx: number; side?: 'l' | 'r' } | null = null;
 function strokedPaths(): PathItem[] {
   const out: PathItem[] = [];
   const visit = (items: Item[]) => items.forEach(i => { if (!i.visible || i.locked) return; if (i.type === 'group') visit(i.children); else if (i.type === 'path' && i.stroke.t !== 'none' && i.sw > 0) out.push(i); });
@@ -52,7 +52,7 @@ function widthHit(e: PEvt): WHit | null {
 }
 registerTool({
   id: 'width', label: 'Width', key: 'shift+w', icon: I.widthTool, cursor: 'crosshair',
-  hint: 'Drag across an outlined path to make it thicker or thinner at that spot · Alt+click a width point to remove it · Presets are under Appearance → Width profile',
+  hint: 'Drag across an outlined path to make it thicker or thinner at that spot · Shift+drag changes only that side · Alt+click a width point to remove it · Presets are under Appearance → Width profile',
   hover(e) { const h = widthHit(e); if (JSON.stringify(h) !== JSON.stringify(wHover)) { wHover = h; requestOverlay(); } },
   down(e) {
     const hit = widthHit(e); if (!hit) return;
@@ -61,14 +61,18 @@ registerTool({
     let idx = it.wp.findIndex(q => Math.abs(q.t - hit.t) < 0.035);
     if (e.alt) { if (idx >= 0) { it.wp.splice(idx, 1); if (it.wp.length < 1) delete it.wp; store.commit('Remove width point'); } return; }
     if (idx < 0) { it.wp.push({ t: hit.t, w: widthAt(it.wp, hit.t) }); it.wp.sort((a, b) => a.t - b.t); idx = it.wp.findIndex(q => q.t === hit.t); }
-    wDrag = { hit, idx };
+    // Shift: only the side you grabbed changes (the stroke grows on one side)
+    const side = e.shift ? ((e.x - hit.p.x) * hit.n.x + (e.y - hit.p.y) * hit.n.y >= 0 ? 'l' : 'r') : undefined;
+    wDrag = { hit, idx, side };
   },
   move(e) {
     if (!wDrag) return;
     const it = store.get(wDrag.hit.id) as PathItem; if (!it?.wp) return;
     const { p, k } = wDrag.hit;
     const d = Math.hypot(e.x - p.x, e.y - p.y);
-    it.wp[wDrag.idx].w = Math.max(0, Math.min(20, (2 * d) / (it.sw * k)));
+    const v = Math.max(0, Math.min(20, (2 * d) / (it.sw * k))), q = it.wp[wDrag.idx];
+    if (wDrag.side) { const o = wDrag.side === 'l' ? 'r' : 'l'; if (q[o] === undefined) q[o] = q.w; q[wDrag.side] = v; q.w = Math.max(q.l ?? q.w, q.r ?? q.w); }
+    else { q.w = v; delete q.l; delete q.r; }
     store.live([it.id]);
   },
   up() { if (wDrag) { wDrag = null; store.commit('Width'); } },
@@ -83,8 +87,9 @@ registerTool({
       const pt = g.getPointAt(q.t * g.length); if (!pt) return;
       const c = sp(pt); s += `<rect x="${c.x - 4}" y="${c.y - 4}" width="8" height="8" transform="rotate(45 ${c.x} ${c.y})" class="ov-node sel"/>`;
     });
-    const w = (it.sw * h.k * widthAt(it.wp || [], h.t)) / 2;
-    const a = sp({ x: h.p.x + h.n.x * w, y: h.p.y + h.n.y * w }), b = sp({ x: h.p.x - h.n.x * w, y: h.p.y - h.n.y * w });
+    const sided = (it.wp || []).some(q => q.l !== undefined || q.r !== undefined);
+    const wl = (it.sw * h.k * widthAt(it.wp || [], h.t, sided ? 'l' : undefined)) / 2, wr = sided ? (it.sw * h.k * widthAt(it.wp || [], h.t, 'r')) / 2 : wl;
+    const a = sp({ x: h.p.x + h.n.x * wl, y: h.p.y + h.n.y * wl }), b = sp({ x: h.p.x - h.n.x * wr, y: h.p.y - h.n.y * wr });
     s += `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" class="ov-hline"/><circle cx="${a.x}" cy="${a.y}" r="4" class="ov-hdot"/><circle cx="${b.x}" cy="${b.y}" r="4" class="ov-hdot"/>`;
     if (wDrag) s += label(sp(h.p).x, sp(h.p).y + 14, `${fmt(it.sw * widthAt(it.wp || [], h.t))} px`);
     return s;
@@ -118,10 +123,11 @@ function regionAt(pt: Pt): paper.PathItem | null {
   for (const s of gs) if (!inside.includes(s) && s.g.bounds.intersects(r.bounds)) r = r.subtract(s.g);
   return Math.abs((r as any).area || 0) > 0.5 ? r : null;
 }
+let sbPreview: paper.PathItem | null = null;
 const containsAny = (list: paper.PathItem[], pt: Pt) => list.some(g => g.contains(new paper.Point(pt.x, pt.y)));
 registerTool({
   id: 'shapeBuilder', label: 'Shape Builder', key: 'shift+m', icon: I.shapeBuilder, cursor: 'crosshair',
-  hint: 'Drag across the highlighted regions of overlapping shapes to merge them · Alt+drag erases regions · Click one region to split it out · Works on the selection, or on every shape if fewer than two are selected',
+  hint: 'Drag across the highlighted regions of overlapping shapes to merge them (Paint mode: they take the Fill colour) · Alt+drag erases regions · Click one region to split it out · Works on the selection, or on every shape if fewer than two are selected',
   activate() { sbKey = ''; },
   hover(e) { sbAlt = e.alt; const r = regionAt(e); sbHover = r; setCursor(this as any, r ? (e.alt ? 'not-allowed' : 'cell') : 'crosshair'); requestOverlay(); },
   down(e) {
@@ -132,10 +138,10 @@ registerTool({
     if (!sbStart) return;
     sbAlt = e.alt || sbAlt;
     if (containsAny(sbRegions, e)) return;
-    const r = regionAt(e); if (r) sbRegions.push(r);
+    const r = regionAt(e); if (r) { sbRegions.push(r); sbPreview = null; if (!sbAlt) try { sbPreview = fuseGeoms(sbRegions); } catch { /* no preview */ } }
   },
   up() {
-    const start = sbStart; sbStart = null;
+    const start = sbStart; sbStart = null; sbPreview = null;
     if (!start || !sbRegions.length) { sbRegions = []; return; }
     // touching / nearly touching regions fuse into one shape with one continuous outline
     const merged = sbAlt ? sbRegions.slice(1).reduce((m, r) => m.unite(r), sbRegions[0]) : fuseGeoms(sbRegions);
@@ -163,6 +169,8 @@ registerTool({
       // the merged shape keeps the look of the shape you started on, plus the outline and effects of the others
       built = mergedStyle(gs.map(s => s.it), styleSrc);
       built.name = 'Built shape'; built.rule = 'nonzero';
+      // Paint mode: the region takes the current Fill colour (as in Illustrator's live paint)
+      if ((store.opts as any).sbPaint) built.fill = JSON.parse(JSON.stringify(store.fill));
       const c = merged.clone({ insert: false } as any) as paper.PathItem;
       c.transform(new paper.Matrix(inv(topP) as any));
       built.sub = fromPaper(c); built.m = [...IDENTITY] as Mat;
@@ -186,9 +194,12 @@ registerTool({
     let s = '';
     for (const g of sbGeoms) s += `<path d="${toScreenD(g.g)}" class="ov-sb-outline"/>`;
     if (sbRegions.length) s += sbRegions.map(r => `<path d="${toScreenD(r)}" class="ov-sb${sbAlt ? ' del' : ''}"/>`).join('');
+    // the merged result's outline while dragging (and the Fill colour in Paint mode)
+    if (sbRegions.length > 1 && sbPreview && !sbAlt) s += `<path d="${toScreenD(sbPreview)}" class="ov-path" style="stroke-width:2${(store.opts as any).sbPaint && store.fill.t === 'solid' ? `;fill:${store.fill.c};fill-opacity:.5` : ''}"/>`;
+    else if (!sbRegions.length && sbHover && (store.opts as any).sbPaint && !sbAlt && store.fill.t === 'solid') s += `<path d="${toScreenD(sbHover)}" style="fill:${store.fill.c};fill-opacity:.5;pointer-events:none"/>`;
     else if (sbHover) s += `<path d="${toScreenD(sbHover)}" class="ov-sb hover${sbAlt ? ' del' : ''}"/>`;
     void lastPointer; void ap;
     return s;
   },
-  deactivate() { sbHover = null; sbRegions = []; },
+  deactivate() { sbHover = null; sbRegions = []; sbPreview = null; },
 });

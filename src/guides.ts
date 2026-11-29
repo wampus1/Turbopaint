@@ -1,6 +1,6 @@
 // Rulers along the canvas edges and draggable guides (snap targets).
 import { store } from './store';
-import { stage, overlayExtras, requestOverlay, preDown, posListeners, stageRect } from './canvas';
+import { stage, overlayExtras, requestOverlay, preDown, posListeners, stageRect, stageLocal, viewRotation } from './canvas';
 import { Guide } from './model';
 import { invalidateSnap } from './snap';
 
@@ -18,11 +18,11 @@ export function mountRulers(wrap: HTMLElement) {
   top.addEventListener('pointerdown', e => startNew(e, 'h'));
   left.addEventListener('pointerdown', e => startNew(e, 'v'));
   new ResizeObserver(drawRulers).observe(wrap);
-  store.on(w => { if (w === 'view' || w === 'prefs' || w === 'theme' || w === 'fit') drawRulers(); if (w === 'doc' || w === 'pages') { invalidateSnap(); requestOverlay(); } });
+  store.on(w => { if (w === 'view' || (w as string) === 'viewRot' || w === 'prefs' || w === 'theme' || w === 'fit') drawRulers(); if (w === 'doc' || w === 'pages') { invalidateSnap(); requestOverlay(); } });
   posListeners.push(e => { cursorPos = { x: e.x, y: e.y }; drawRulers(); });
   drawRulers();
 }
-function visible() { return store.prefs.rulers; }
+function visible() { const r = viewRotation(); return store.prefs.rulers && !r.deg && !r.flip; } // rulers make no sense on a turned view
 export function drawRulers() {
   if (!top) return;
   const on = visible();
@@ -72,7 +72,7 @@ function startNew(e: PointerEvent, o: 'v' | 'h') {
   drag = { g, isNew: true, page: store.page.id };
   follow(e);
 }
-function worldAt(e: PointerEvent) { const r = stageRect(); return store.screenToWorld({ x: e.clientX - r.left, y: e.clientY - r.top }); }
+function worldAt(e: PointerEvent) { return store.screenToWorld(stageLocal(e.clientX, e.clientY)); }
 function follow(first: PointerEvent) {
   const mv = (e: PointerEvent) => {
     if (!drag) return;

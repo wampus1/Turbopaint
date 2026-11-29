@@ -2,6 +2,7 @@ import { registerTool, PEvt, Tool } from './tool';
 import { store } from '../store';
 import { I } from '../ui/icons';
 import { hitTest, requestOverlay } from '../canvas';
+import { scaleM, rotateM } from '../geom';
 import { LiveEdit, TransformPreview, sp, setCursor, label, fmt, backToSelect, traditional, angleStep } from './helpers';
 import { Pt, ptsBounds, ap, inv, apv, toPaper, transformSub, shapeToSub, dist, snapAngle, paper, inPoly, lassoD, translate, mul, itemSub } from '../geom';
 import { PathItem, PNode, IDENTITY, Mat, SubPath, cloneItem } from '../model';
@@ -16,6 +17,7 @@ type Drag =
   | { k: 'segment'; id: string; s: number; i: number; t: number; start: Pt; live: LiveEdit }
   | { k: 'marquee'; start: Pt; cur: Pt; add: boolean; lasso?: Pt[] }
   | { k: 'object'; start: Pt; prev: TransformPreview; b0: Rect | null; moved: boolean }
+  | { k: 'box'; mode: 'scale' | 'rotate'; h: string; b0: Rect; start: Pt; live: LiveEdit; moved: boolean }
   | null;
 
 let sel: NodeRef[] = [];
@@ -139,8 +141,17 @@ function toggleSmooth(r: NodeRef) {
     n.ix = (-tx / l) * k; n.iy = (-ty / l) * k; n.ox = (tx / l) * k; n.oy = (ty / l) * k; n.k = 'smooth';
   }
 }
-export function setNodeType(k: 'corner' | 'smooth') {
-  sel.forEach(r => { const it = store.get(r.id) as PathItem; const n = it?.sub[r.s]?.pts[r.i]; if (!n) return; const has = n.ix || n.iy || n.ox || n.oy; if ((k === 'corner') === !!has) toggleSmooth(r); });
+export function setNodeType(k: 'corner' | 'smooth' | 'sym') {
+  sel.forEach(r => {
+    const it = store.get(r.id) as PathItem; const n = it?.sub[r.s]?.pts[r.i]; if (!n) return;
+    const has = n.ix || n.iy || n.ox || n.oy;
+    if ((k === 'corner') === !!has) toggleSmooth(r);
+    if (k === 'sym') {
+      // mirrored handles: same length, opposite directions (the average of the two)
+      const l = (Math.hypot(n.ix, n.iy) + Math.hypot(n.ox, n.oy)) / 2, dx = n.ox - n.ix, dy = n.oy - n.iy, dl = Math.hypot(dx, dy) || 1;
+      n.ox = (dx / dl) * l; n.oy = (dy / dl) * l; n.ix = -n.ox; n.iy = -n.oy; n.k = 'sym';
+    } else if (k === 'smooth' && n.k === 'sym') n.k = 'smooth';
+  });
   store.commit('Point type');
 }
 export const directSelectionCount = () => sel.length;
@@ -161,6 +172,8 @@ export function setSelectedPoint(x: number, y: number, final: boolean) {
 }
 
 let snapMark: Pt | null = null;
+let boxInfo = '';
+let lastPointerPos: { sx: number; sy: number } | null = null;
 /** A point's position on the page. */
 function nodePos(r: NodeRef): Pt { const it = store.get(r.id) as PathItem; const n = it.sub[r.s].pts[r.i]; return ap(world(it), n.x, n.y); }
 /** Points a dragged point can snap to: every point of other visible paths, and the unselected points of these. */
@@ -253,6 +266,118 @@ export function joinSelectedEnds(): boolean {
   return true;
 }
 const revNode = (n: PNode): PNode => ({ ...n, ix: n.ox, iy: n.oy, ox: n.ix, oy: n.iy });
+
+// ---------- transform box for several selected points ----------
+const BOX_PAD = 9; // screen px between the points and the box, so its handles never sit on a point
+/** The box around the selected points (page units), when there are at least two and they're spread out. */
+function pointBox(): Rect | null {
+  if (sel.length < 2) return null;
+  const b = ptsBounds(sel.map(r => { try { return nodePos(r); } catch { return { x: NaN, y: NaN }; } }).filter(p => isFinite(p.x)));
+  const z = store.view.zoom;
+  return b.w * z < 6 && b.h * z < 6 ? null : b;
+}
+function boxHandles(b: Rect) {
+  const a = sp({ x: b.x, y: b.y }), c = sp({ x: b.x + b.w, y: b.y + b.h });
+  const x0 = Math.min(a.x, c.x) - BOX_PAD, y0 = Math.min(a.y, c.y) - BOX_PAD, x1 = Math.max(a.x, c.x) + BOX_PAD, y1 = Math.max(a.y, c.y) + BOX_PAD;
+  return { x0, y0, x1, y1, corners: { nw: { x: x0, y: y0 }, ne: { x: x1, y: y0 }, se: { x: x1, y: y1 }, sw: { x: x0, y: y1 } } as Record<string, Pt>, knob: { x: (x0 + x1) / 2, y: y0 - 20 } };
+}
+function hitBox(e: PEvt): { mode: 'scale' | 'rotate'; h: string } | null {
+  const b = pointBox(); if (!b) return null;
+  const hb = boxHandles(b);
+  if (Math.hypot(hb.knob.x - e.sx, hb.knob.y - e.sy) < 8) return { mode: 'rotate', h: '' };
+  for (const [h, q] of Object.entries(hb.corners)) if (Math.hypot(q.x - e.sx, q.y - e.sy) < 7) return { mode: 'scale', h };
+  return null;
+}
+/** Applies a page-space transform to the selected points and their handles. */
+function transformSelected(M: Mat) {
+  for (const r of sel) {
+    const it = store.get(r.id) as PathItem | null; const n = it?.sub[r.s]?.pts[r.i]; if (!it || !n) continue;
+    const W = world(it), Wi = inv(W);
+    const c = ap(W, n.x, n.y), hi = apv(W, n.ix, n.iy), ho = apv(W, n.ox, n.oy);
+    const mc = ap(M, c.x, c.y), nc = ap(Wi, mc.x, mc.y);
+    const ni = apv(M, hi.x, hi.y), no = apv(M, ho.x, ho.y);
+    const li = apv(Wi, ni.x, ni.y), lo = apv(Wi, no.x, no.y);
+    n.x = nc.x; n.y = nc.y; n.ix = li.x; n.iy = li.y; n.ox = lo.x; n.oy = lo.y;
+  }
+}
+
+// ---------- point actions (mode bar "Points" menu) ----------
+/** Every pair of selected neighbouring points: their segment. */
+function selectedSegments(): { it: PathItem; s: number; a: number; b: number }[] {
+  const out: { it: PathItem; s: number; a: number; b: number }[] = [];
+  const keys = new Set(sel.map(key));
+  for (const r of sel) {
+    const it = store.get(r.id) as PathItem | null; const sb = it?.sub[r.s]; if (!it || !sb) continue;
+    const N = sb.pts.length, j = r.i + 1 < N ? r.i + 1 : sb.closed ? 0 : -1;
+    if (j >= 0 && keys.has(`${r.id}:${r.s}:${j}`)) out.push({ it, s: r.s, a: r.i, b: j });
+  }
+  return out;
+}
+/** Straight: the segments between selected points lose their curve. Curve: they bend smoothly. */
+export function setSegments(kind: 'straight' | 'curve') {
+  const segs = selectedSegments();
+  if (!segs.length) { (window as any).tpToast?.('Select two neighbouring points (or more) first'); return; }
+  for (const { it, s, a, b } of segs) {
+    const sb = it.sub[s], A = sb.pts[a], B = sb.pts[b];
+    if (kind === 'straight') { A.ox = A.oy = 0; B.ix = B.iy = 0; if (!A.ix && !A.iy) A.k = 'corner'; if (!B.ox && !B.oy) B.k = 'corner'; }
+    else {
+      // handles a third of the way along, turned a little so the segment bows outwards from the shape
+      const dx = B.x - A.x, dy = B.y - A.y, k = 1 / 3, bend = 0.25;
+      A.ox = dx * k - dy * bend; A.oy = dy * k + dx * bend; B.ix = -dx * k - dy * bend; B.iy = -dy * k + dx * bend;
+    }
+  }
+  store.commit(kind === 'straight' ? 'Straighten segments' : 'Curve segments');
+}
+/** Lines the selected points up horizontally or vertically (on their average). */
+export function alignPoints(axis: 'h' | 'v') {
+  if (sel.length < 2) return;
+  const P = sel.map(nodePos), avg = P.reduce((a, p) => a + (axis === 'h' ? p.y : p.x), 0) / P.length;
+  sel.forEach((r, k) => {
+    const it = store.get(r.id) as PathItem; const n = it.sub[r.s].pts[r.i];
+    const tgt = axis === 'h' ? { x: P[k].x, y: avg } : { x: avg, y: P[k].y };
+    const l = ap(inv(world(it)), tgt.x, tgt.y); n.x = l.x; n.y = l.y;
+  });
+  store.commit('Align points');
+}
+/** Spreads the selected points evenly between the two outermost ones. */
+export function distributePoints() {
+  if (sel.length < 3) return;
+  const P = sel.map((r, k) => ({ r, p: nodePos(r), k }));
+  const b = ptsBounds(P.map(q => q.p)), horiz = b.w >= b.h;
+  P.sort((u, v) => (horiz ? u.p.x - v.p.x : u.p.y - v.p.y));
+  const a = P[0].p, z = P[P.length - 1].p;
+  P.forEach((q, k) => {
+    const t = k / (P.length - 1), tgt = { x: a.x + (z.x - a.x) * t, y: a.y + (z.y - a.y) * t };
+    const it = store.get(q.r.id) as PathItem; const n = it.sub[q.r.s].pts[q.r.i];
+    const l = ap(inv(world(it)), tgt.x, tgt.y); n.x = l.x; n.y = l.y;
+  });
+  store.commit('Distribute points');
+}
+
+// ---------- snapping to outlines and guides ----------
+/** The nearest spot on another path's outline (or a guide), within a few screen pixels. */
+function edgeSnap(p: Pt): Pt | null {
+  const thr = 6 / store.view.zoom;
+  let best: Pt | null = null, bd = thr;
+  for (const g of store.page.guides || []) {
+    const d = g.o === 'v' ? Math.abs(p.x - g.v) : Math.abs(p.y - g.v);
+    if (d < bd) { bd = d; best = g.o === 'v' ? { x: g.v, y: p.y } : { x: p.x, y: g.v }; }
+  }
+  const selIds = new Set(sel.map(r => r.id));
+  let tested = 0;
+  for (const { item } of store.allItemsFlat()) {
+    if (item.type !== 'path' || !item.visible || selIds.has(item.id)) continue;
+    const bx = store.bounds(item.id);
+    if (!bx || p.x < bx.x - thr || p.x > bx.x + bx.w + thr || p.y < bx.y - thr || p.y > bx.y + bx.h + thr) continue;
+    if (++tested > 60) break; // only what's right under the pointer; never a scan of the whole drawing
+    const g = toPaper(geomOf(item as PathItem), world(item as PathItem));
+    const loc = g.getNearestPoint(new paper.Point(p.x, p.y));
+    if (!loc) continue;
+    const d = Math.hypot(loc.x - p.x, loc.y - p.y);
+    if (d < bd) { bd = d; best = { x: loc.x, y: loc.y }; }
+  }
+  return best;
+}
 export const directTool: Tool = {
   id: 'direct', label: 'Reshape', key: 'a', icon: I.direct,
   get hint() { return 'Drag points/handles (they snap to other points; Ctrl: no snap) · Press on a side to add a point and drag it (Alt: a corner) · Ctrl+drag a side to bend it · Drag the dot inside a selected corner to round it · Alt+X splits at points, Ctrl+J joins two ends · ' + (traditional() ? 'Double-click a point to delete it · Alt+click toggles smooth/corner' : 'Double-click a point to toggle smooth · Del removes points') + ' · Alt+drag a handle breaks it'; },
@@ -260,6 +385,12 @@ export const directTool: Tool = {
   activate() { sel = []; },
   deactivate() { sel = []; },
   down(e) {
+    const bh = hitBox(e);
+    if (bh) {
+      const b0 = pointBox()!;
+      drag = { k: 'box', mode: bh.mode, h: bh.h, b0, start: e, live: new LiveEdit([...new Set(sel.map(r => r.id))]), moved: false };
+      return;
+    }
     const rd = roundDot();
     if (rd && Math.hypot(sp(rd.dot).x - e.sx, sp(rd.dot).y - e.sy) < 7) {
       drag = { k: 'round', ref: rd.ref, start: e, live: new LiveEdit([rd.ref.id]), c: rd.c, u1: rd.u1, u2: rd.u2, max: rd.max, bis: rd.bis };
@@ -304,6 +435,7 @@ export const directTool: Tool = {
     drag = { k: 'marquee', start: e, cur: e, add: e.shift, lasso: e.alt || store.opts.lassoSelect ? [{ x: e.x, y: e.y }] : undefined };
   },
   move(e) {
+    lastPointerPos = e;
     if (!drag) return;
     if (drag.k === 'marquee') { drag.cur = e; drag.lasso?.push({ x: e.x, y: e.y }); return; }
     if (drag.k === 'object') {
@@ -330,6 +462,7 @@ export const directTool: Tool = {
         let best: Pt | null = null, bd = thr;
         for (const q of drag.snaps) { const d = Math.hypot(q.x - tx, q.y - ty); if (d < bd) { bd = d; best = q; } }
         if (best) { dx = best.x - drag.origin.x; dy = best.y - drag.origin.y; snapMark = best; }
+        else { const eg = edgeSnap({ x: tx, y: ty }); if (eg) { dx = eg.x - drag.origin.x; dy = eg.y - drag.origin.y; snapMark = eg; } }
       }
       moveSelected(dx, dy);
       drag.moved = true;
@@ -350,6 +483,25 @@ export const directTool: Tool = {
         const hl = Math.hypot(hx, hy) || 1;
         const mx = (-hx / hl) * l, my = (-hy / hl) * l;
         if (which === 'in') { n.ox = mx; n.oy = my; } else { n.ix = mx; n.iy = my; }
+      }
+    } else if (drag.k === 'box') {
+      const b = drag.b0;
+      drag.moved = true;
+      if (drag.mode === 'rotate') {
+        const c = { x: b.x + b.w / 2, y: b.y + b.h / 2 };
+        let a = Math.atan2(e.y - c.y, e.x - c.x) - Math.atan2(drag.start.y - c.y, drag.start.x - c.x);
+        if (e.shift) { const st = angleStep(); a = Math.round(a / st) * st; }
+        transformSelected(rotateM(a, c.x, c.y));
+        boxInfo = `${Math.round(a * 180 / Math.PI)}°`;
+      } else {
+        const h = drag.h;
+        const hp = { x: h.includes('e') ? b.x + b.w : b.x, y: h.includes('s') ? b.y + b.h : b.y };
+        const anchor = e.alt ? { x: b.x + b.w / 2, y: b.y + b.h / 2 } : { x: h.includes('e') ? b.x : b.x + b.w, y: h.includes('s') ? b.y : b.y + b.h };
+        let sx = b.w > 1e-6 ? (e.x - anchor.x) / (hp.x - anchor.x) : 1, sy = b.h > 1e-6 ? (e.y - anchor.y) / (hp.y - anchor.y) : 1;
+        // as in Select: proportional with traditional controls (Shift: free), the other way round otherwise
+        if (traditional() ? !e.shift : e.shift) { const m = Math.abs(sx) > Math.abs(sy) ? sx : sy; if (b.w > 1e-6) sx = Math.sign(sx || 1) * Math.abs(m); if (b.h > 1e-6) sy = Math.sign(sy || 1) * Math.abs(m); }
+        transformSelected(scaleM(sx, sy, anchor.x, anchor.y));
+        boxInfo = `${fmt(Math.abs(b.w * sx))} × ${fmt(Math.abs(b.h * sy))}`;
       }
     } else if (drag.k === 'round') {
       // rounding a corner: the corner is replaced by an arc whose size follows the dot along the bisector
@@ -393,6 +545,7 @@ export const directTool: Tool = {
       d.prev.commit('Move'); store.emit('selection'); return;
     }
     snapMark = null;
+    if (d.k === 'box') { boxInfo = ''; if (d.moved) store.commit(d.mode === 'rotate' ? 'Rotate points' : 'Scale points'); return; }
     if (d.k === 'round') { sel = []; store.commit('Round corner'); return; }
     if (d.k === 'nodes' && !d.moved) { if (d.added) store.commit('Add point'); return; }
     if (d.k === 'segment' && dist(d.start, e) * store.view.zoom < 2) {
@@ -407,7 +560,9 @@ export const directTool: Tool = {
   hover(e) {
     const prev = hoverSeg;
     hoverSeg = null;
-    if (hitHandle(e) || hitNode(e)) { setCursor(directTool, 'pointer'); }
+    const bh = hitBox(e);
+    if (bh) setCursor(directTool, bh.mode === 'rotate' ? 'grab' : bh.h === 'nw' || bh.h === 'se' ? 'nwse-resize' : 'nesw-resize');
+    else if (hitHandle(e) || hitNode(e)) { setCursor(directTool, 'pointer'); }
     else {
       hoverSeg = hitSegment(e);
       const body = !hoverSeg && hitTest(e.sx, e.sy, { deep: true, near: true });
@@ -462,6 +617,17 @@ export const directTool: Tool = {
       }));
     }
     if (hoverSeg && !drag) { const p = sp(hoverSeg.p); s += `<circle cx="${p.x}" cy="${p.y}" r="3.5" class="ov-segdot"/>`; }
+    // the selected points' transform box (dashed, so it reads as different from an object's box)
+    const pb = drag && drag.k !== 'box' ? null : pointBox();
+    if (pb) {
+      const hb = boxHandles(drag?.k === 'box' ? drag.b0 : pb);
+      if (drag?.k !== 'box') {
+        s += `<rect x="${hb.x0}" y="${hb.y0}" width="${hb.x1 - hb.x0}" height="${hb.y1 - hb.y0}" class="ov-sel" style="stroke-dasharray:4 3"/>`;
+        s += `<line x1="${hb.knob.x}" y1="${hb.y0}" x2="${hb.knob.x}" y2="${hb.knob.y + 6}" class="ov-sel"/><circle cx="${hb.knob.x}" cy="${hb.knob.y}" r="5" class="ov-rot"/>`;
+        for (const q of Object.values(hb.corners)) s += `<rect x="${q.x - 4}" y="${q.y - 4}" width="8" height="8" rx="2" class="ov-handle"/>`;
+      }
+    }
+    if (boxInfo && lastPointerPos) s += label(lastPointerPos.sx, lastPointerPos.sy + 22, boxInfo);
     const rd = drag ? null : roundDot();
     if (rd) { const q = sp(rd.dot); s += `<circle cx="${q.x}" cy="${q.y}" r="4" class="ov-radius"/>`; }
     if (snapMark) { const q = sp(snapMark); s += `<circle cx="${q.x}" cy="${q.y}" r="7" class="ov-snap"/>`; }

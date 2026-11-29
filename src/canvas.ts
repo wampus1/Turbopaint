@@ -21,11 +21,70 @@ export const stage = document.createElement('div');
  * (see pinStageRect); everywhere else it's measured fresh, so it can never be stale.
  */
 let pinnedRect: DOMRect | null = null;
-export function stageRect(): DOMRect { return pinnedRect ?? stage.getBoundingClientRect(); }
+const realRect = () => pinnedRect ?? stage.getBoundingClientRect();
+/*
+ * View rotation / flip (a view setting only: the drawing and exports are untouched). The canvas's contents sit in
+ * an inner box that the GPU rotates as one picture, so rendering, tiles and culling work exactly as before. While
+ * rotated, that box is a square as large as the canvas's diagonal (it covers the canvas at any angle), and the
+ * "stage" the rest of the code sees is that square, unrotated.
+ */
+let vrot = 0, vflip = false, rotOn = false;
+const rotD = (r: DOMRect) => Math.ceil(Math.hypot(r.width, r.height));
+export function stageRect(): DOMRect {
+  const r = realRect(); if (!rotOn) return r;
+  const D = rotD(r); return new DOMRect(r.left + (r.width - D) / 2, r.top + (r.height - D) / 2, D, D);
+}
+/** A screen (client) point in the canvas's own unrotated coordinates. */
+export function stageLocal(cx: number, cy: number): { x: number; y: number } {
+  const r = realRect(); if (!rotOn) return { x: cx - r.left, y: cy - r.top };
+  const D = rotD(r), dx = cx - r.left - r.width / 2, dy = cy - r.top - r.height / 2;
+  const c = Math.cos(vrot), sn = Math.sin(vrot);
+  let x = dx * c + dy * sn; const y = -dx * sn + dy * c;
+  if (vflip) x = -x;
+  return { x: x + D / 2, y: y + D / 2 };
+}
+/** A screen-space movement in the canvas's own coordinates. */
+export function stageVec(dx: number, dy: number) {
+  if (!rotOn) return { x: dx, y: dy };
+  const c = Math.cos(vrot), sn = Math.sin(vrot);
+  let x = dx * c + dy * sn; const y = -dx * sn + dy * c; if (vflip) x = -x;
+  return { x, y };
+}
+/** The canvas's own coordinates back to a screen (client) point. */
+function stageClient(sx: number, sy: number) {
+  const r = realRect(); if (!rotOn) return { x: r.left + sx, y: r.top + sy };
+  const D = rotD(r); let x = sx - D / 2; const y = sy - D / 2; if (vflip) x = -x;
+  const c = Math.cos(vrot), sn = Math.sin(vrot);
+  return { x: r.left + r.width / 2 + x * c - y * sn, y: r.top + r.height / 2 + x * sn + y * c };
+}
+export const viewRotation = () => ({ deg: (vrot * 180) / Math.PI, flip: vflip });
+/** Sets the view rotation (degrees) and/or mirror, turning about the middle of the canvas. */
+export function setViewRotation(deg: number, flip = vflip) {
+  deg = ((deg % 360) + 540) % 360 - 180;
+  const want = Math.abs(deg) > 1e-6 || flip;
+  if (want !== rotOn) {
+    // the stage the code sees changes size: keep the same part of the drawing in the middle
+    const r = realRect(), D = rotD(r), ox = (D - r.width) / 2, oy = (D - r.height) / 2;
+    rotOn = want;
+    const v = store.view; v.x += want ? ox : -ox; v.y += want ? oy : -oy;
+    stage.classList.toggle('view-rotated', want);
+    placeInner(); sizeArt();
+  }
+  vrot = (deg * Math.PI) / 180; vflip = flip;
+  placeInner(); requestOverlay();
+  store.emit('viewRot' as any);
+}
+function placeInner() {
+  if (!rotOn) { inner.style.cssText = ''; return; }
+  const r = realRect(), D = rotD(r);
+  Object.assign(inner.style, { position: 'absolute', left: (r.width - D) / 2 + 'px', top: (r.height - D) / 2 + 'px', width: D + 'px', height: D + 'px', transformOrigin: '50% 50%', transform: `rotate(${vrot}rad)${vflip ? ' scaleX(-1)' : ''}` });
+}
 /** Runs an event handler with the canvas position measured once for all of it. */
 function pinStageRect<E>(fn: (e: E) => void): (e: E) => void {
   return e => { const outer = pinnedRect; pinnedRect = stage.getBoundingClientRect(); try { fn(e); } finally { pinnedRect = outer; } };
 }
+const inner = document.createElement('div');
+inner.className = 'stage-inner';
 stage.className = 'stage';
 stage.innerHTML = `
 <svg class="assets-svg" width="0" height="0" aria-hidden="true"><defs id="asset-defs"></defs></svg>
@@ -57,6 +116,8 @@ stage.innerHTML = `
 </div>
 <svg class="overlay" id="overlay"></svg>
 <textarea class="text-editor" id="text-editor" spellcheck="false"></textarea>`;
+while (stage.firstChild) inner.appendChild(stage.firstChild);
+stage.appendChild(inner);
 
 const $ = <T extends Element>(sel: string) => stage.querySelector(sel) as T;
 const art = $<SVGSVGElement>('#art');
@@ -612,6 +673,7 @@ initTiles({
 });
 store.beforeMeasure = revealId;
 function sizeArt() {
+  placeInner();
   const r = stageRect();
   mx = Math.round(r.width * 0.25); my = Math.round(r.height * 0.25);
   Object.assign(artStack.style, { left: -mx + 'px', top: -my + 'px', width: r.width + 2 * mx + 'px', height: r.height + 2 * my + 'px', transformOrigin: `${mx}px ${my}px` });
@@ -704,16 +766,22 @@ export function requestOverlay() {
     if (html !== lastOverlay) { lastOverlay = html; overlay.innerHTML = html; }
   });
 }
-export function activeToolId() { return spaceDown && !textEditing() ? 'hand' : store.tool; }
+export function activeToolId() { return penErasing ? 'eraser' : spaceDown && !textEditing() ? 'hand' : store.tool; }
+/** The pen's eraser end is down: it erases whatever tool is chosen. */
+let penErasing = false;
 const textEditing = () => document.activeElement === textEditor;
 
 // ---------- view helpers ----------
+/** Zoom that fits a w×h box in the canvas (with the view turned, the box's turned outline must fit). */
+function fitZoom(w: number, h: number, pad: number) {
+  const r = realRect(), c = Math.abs(Math.cos(vrot)), sn = Math.abs(Math.sin(vrot));
+  return Math.min((r.width - pad * 2) / Math.max(1e-6, w * c + h * sn), (r.height - pad * 2) / Math.max(1e-6, w * sn + h * c));
+}
 export function fit(pad = 40) {
   const r = stageRect();
   const p = store.page;
   if (!r.width) return;
-  const z = Math.min((r.width - pad * 2) / p.w, (r.height - pad * 2) / p.h);
-  const zoom = clamp(z, 0.05, 64);
+  const zoom = clamp(fitZoom(p.w, p.h, pad), 0.05, 64);
   store.setView({ zoom, x: (r.width - p.w * zoom) / 2, y: (r.height - p.h * zoom) / 2 });
 }
 export function zoomAt(factor: number, sx?: number, sy?: number) {
@@ -727,7 +795,7 @@ export function zoomAt(factor: number, sx?: number, sy?: number) {
 export function zoomTo(z: number) { zoomAt(z / store.view.zoom); }
 export function zoomToRect(b: { x: number; y: number; w: number; h: number }, pad = 60) {
   const r = stageRect();
-  const zoom = clamp(Math.min((r.width - pad * 2) / Math.max(b.w, 1), (r.height - pad * 2) / Math.max(b.h, 1)), 0.02, 64);
+  const zoom = clamp(fitZoom(Math.max(b.w, 1), Math.max(b.h, 1), pad), 0.02, 64);
   store.setView({ zoom, x: r.width / 2 - (b.x + b.w / 2) * zoom, y: r.height / 2 - (b.y + b.h / 2) * zoom });
 }
 
@@ -738,8 +806,8 @@ export function zoomToRect(b: { x: number; y: number; w: number; h: number }, pa
 export function hitTest(sx: number, sy: number, opts: { deep?: boolean; includeLocked?: boolean; near?: boolean } = {}): string | null {
   // tiles showing: the live layers are hidden, so pick by geometry (the same shapes the tiles show)
   if (tilesActive()) return nearestAt(store.screenToWorld({ x: sx, y: sy }), opts.near ? (lastPointer?.pointerType === 'mouse' || !lastPointer ? 5 : 10) : 0.75, opts);
-  const r = stageRect();
-  const els = document.elementsFromPoint(r.left + sx, r.top + sy);
+  const cp = stageClient(sx, sy);
+  const els = document.elementsFromPoint(cp.x, cp.y);
   for (const el of els) {
     if (!inDrawing(el)) continue;
     const idEl = el.closest('[data-id]');
@@ -768,12 +836,14 @@ export function resolveToScope(id: string): string | null {
 
 // ---------- pointer handling ----------
 let spaceDown = false;
-let pressed: { tool: string; pan?: { x: number; y: number; vx: number; vy: number } } | null = null;
+export const isSpaceDown = () => spaceDown;
+let pressed: { tool: string; pan?: { x: number; y: number; vx: number; vy: number }; rot?: { a0: number; r0: number } } | null = null;
+/** Angle of a screen point around the middle of the canvas. */
+function angleAround(cx: number, cy: number) { const r = realRect(); return Math.atan2(cy - r.top - r.height / 2, cx - r.left - r.width / 2); }
 export let lastPointer: PEvt | null = null;
 
 function mkEvt(e: PointerEvent | MouseEvent): PEvt {
-  const r = stageRect();
-  const sx = e.clientX - r.left, sy = e.clientY - r.top;
+  const { x: sx, y: sy } = stageLocal(e.clientX, e.clientY);
   const w = store.screenToWorld({ x: sx, y: sy });
   const pe = e as PointerEvent;
   let pressure = pe.pressure ?? 0.5;
@@ -793,12 +863,20 @@ stage.addEventListener('pointerdown', pinStageRect((e: PointerEvent) => {
   stage.setPointerCapture(e.pointerId);
   const ev = mkEvt(e);
   lastPointer = ev;
+  if (e.button === 0 && spaceDown && e.shiftKey) {
+    // Shift+Space+drag turns the view (snaps to the nearest quarter turn when close)
+    pressed = { tool: 'hand', rot: { a0: angleAround(e.clientX, e.clientY), r0: vrot } };
+    stage.style.cursor = 'grabbing';
+    return;
+  }
   if (e.button === 1 || activeToolId() === 'hand' || (e.button === 0 && spaceDown)) {
     pressed = { tool: 'hand', pan: { x: e.clientX, y: e.clientY, vx: store.view.x, vy: store.view.y } };
     cursorUpdate();
     return;
   }
   if (e.button === 2) return; // context menu handled separately
+  // a pen's eraser end (button 5) erases with any tool, as on paper
+  if (e.pointerType === 'pen' && (e.button === 5 || (e.buttons & 32))) penErasing = true;
   if (preDown.some(f => f(ev))) { cursorUpdate(); return; }
   pressed = { tool: activeToolId() };
   tools[pressed.tool]?.down?.(ev);
@@ -808,8 +886,16 @@ stage.addEventListener('pointermove', pinStageRect((e: PointerEvent) => {
   const ev = mkEvt(e);
   lastPointer = ev;
   posListeners.forEach(f => f(ev));
+  if (pressed?.rot) {
+    let d = ((pressed.rot.r0 + angleAround(e.clientX, e.clientY) - pressed.rot.a0) * 180) / Math.PI;
+    if (e.ctrlKey) d = Math.round(d / 15) * 15;
+    else { const q = Math.round(d / 90) * 90; if (Math.abs(d - q) < 4) d = q; }
+    setViewRotation(d);
+    return;
+  }
   if (pressed?.pan) {
-    store.setView({ x: pressed.pan.vx + e.clientX - pressed.pan.x, y: pressed.pan.vy + e.clientY - pressed.pan.y });
+    const dv = stageVec(e.clientX - pressed.pan.x, e.clientY - pressed.pan.y);
+    store.setView({ x: pressed.pan.vx + dv.x, y: pressed.pan.vy + dv.y });
     return;
   }
   const t = tools[pressed ? pressed.tool : activeToolId()];
@@ -823,7 +909,9 @@ stage.addEventListener('pointermove', pinStageRect((e: PointerEvent) => {
 const endPointer = (e: PointerEvent) => {
   if (!pressed) return;
   const p = pressed; pressed = null;
-  if (!p.pan) tools[p.tool]?.up?.(mkEvt(e));
+  if (p.rot) { const d = Math.round(viewRotation().deg); if (d) (window as any).tpToast?.(`View turned ${d}° · Alt+0 resets`); }
+  if (!p.pan && !p.rot) tools[p.tool]?.up?.(mkEvt(e));
+  if (penErasing) { penErasing = false; requestOverlay(); }
   cursorUpdate();
   requestOverlay();
 };
@@ -833,18 +921,20 @@ stage.addEventListener('dblclick', e => { tools[activeToolId()]?.dblclick?.(mkEv
 stage.addEventListener('pointerleave', () => { if (!pressed) { lastPointer = null; tools[activeToolId()]?.leave?.(); requestOverlay(); } });
 stage.addEventListener('wheel', e => {
   e.preventDefault();
-  const r = stageRect();
   const zoomMode = store.prefs.wheel !== 'pan';
   // pixel deltas (trackpads, smooth wheels) are small; line/page deltas get scaled up
   const k = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1;
   const dx = e.deltaX * k, dy = e.deltaY * k;
-  const zoom = (d: number, rate: number) => zoomAt(Math.exp(-d * rate), e.clientX - r.left, e.clientY - r.top);
+  const at = stageLocal(e.clientX, e.clientY);
+  const zoom = (d: number, rate: number) => zoomAt(Math.exp(-d * rate), at.x, at.y);
+  // panning follows the screen's directions, also with the view turned
+  const pan = (px: number, py: number) => { const v = stageVec(px, py); store.setView({ x: store.view.x - v.x, y: store.view.y - v.y }); };
   if (e.ctrlKey || e.metaKey) zoom(dy, e.ctrlKey && !e.metaKey && Math.abs(dy) < 30 ? 0.02 : 0.0025); // pinch / Ctrl+wheel
-  else if (e.shiftKey) store.setView({ x: store.view.x - (dy || dx) });
+  else if (e.shiftKey) pan(dy || dx, 0);
   else if (zoomMode && !e.altKey && !spaceDown) {
-    if (Math.abs(dx) > Math.abs(dy)) store.setView({ x: store.view.x - dx }); // sideways trackpad swipe still pans
+    if (Math.abs(dx) > Math.abs(dy)) pan(dx, 0); // sideways trackpad swipe still pans
     else zoom(dy, 0.0025);
-  } else store.setView({ x: store.view.x - dx, y: store.view.y - dy });
+  } else pan(dx, dy);
 }, { passive: false });
 
 export const posListeners: ((e: PEvt) => void)[] = [];
@@ -908,3 +998,4 @@ export { art, overlay };
   live.querySelectorAll<SVGFilterElement>('filter[data-r]').forEach(f => { const [x, y, w, h] = f.dataset.r!.split(' '); f.setAttribute('x', x); f.setAttribute('y', y); f.setAttribute('width', w); f.setAttribute('height', h); });
   return { body: canon([g]) === canon(chunks.map(c => c.g)), defs: d.innerHTML === live.innerHTML, chunks: chunks.map(c => c.g.childElementCount) };
 };
+(window as any).tpStageClient = stageClient; (window as any).tpSetViewRot = setViewRotation;

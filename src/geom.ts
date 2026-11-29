@@ -289,6 +289,20 @@ export function shapeToSub(s: ShapeMeta): SubPath[] {
     corner(0, bh, 1, 0, 0, -1);
     return [{ closed: true, pts }];
   }
+  if (s.k === 'ellipse' && s.a0 !== undefined && s.a1 !== undefined && Math.abs(s.a1 - s.a0) < 359.99) {
+    // a slice of the ellipse: pie (wedge to the centre), chord (closed straight across) or an open arc
+    const rx = s.w / 2, ry = s.h / 2, cx = rx, cy = ry;
+    let t0 = (s.a0 * Math.PI) / 180, t1 = (s.a1 * Math.PI) / 180; while (t1 <= t0) t1 += 2 * Math.PI;
+    const segs = Math.max(1, Math.ceil((t1 - t0) / (Math.PI / 2))), st = (t1 - t0) / segs, k = (4 / 3) * Math.tan(st / 4);
+    const pts: PNode[] = [];
+    for (let i = 0; i <= segs; i++) {
+      const t = t0 + i * st, x = cx + rx * Math.cos(t), y = cy + ry * Math.sin(t), dx = -rx * Math.sin(t) * k, dy = ry * Math.cos(t) * k;
+      pts.push(P(x, y, i ? -dx : 0, i ? -dy : 0, i < segs ? dx : 0, i < segs ? dy : 0, 'smooth'));
+    }
+    const mode = s.arc || 'pie';
+    if (mode === 'pie') pts.push(P(cx, cy));
+    return [{ closed: mode !== 'open', pts }];
+  }
   if (s.k === 'ellipse') {
     const rx = s.w / 2, ry = s.h / 2, cx = rx, cy = ry;
     return [{ closed: true, pts: [

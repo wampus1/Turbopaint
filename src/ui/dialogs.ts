@@ -204,7 +204,7 @@ export const zigzagDialog = () => paramDialog('Zig-zag', [{ key: 'a', label: 'Si
 export const simplifyDialog = () => paramDialog('Simplify', [{ key: 't', label: 'Tolerance', v: 2.5, min: 0.1, max: 50, step: 0.1 }], v => simplify(v.t));
 export const castShadowDialog = () => paramDialog('Cast Shadow', [{ key: 'a', label: 'Lean', v: 35, min: -80, max: 80, unit: '°' }, { key: 'l', label: 'Length', v: 50, min: 5, max: 200, unit: '%' }, { key: 'o', label: 'Opacity', v: 30, min: 0, max: 100, unit: '%' }, { key: 'b', label: 'Blur', v: 3, min: 0, max: 40, unit: 'px' }], v => castShadow(v.a, v.l / 100, v.o / 100, v.b));
 
-export const alongPathDialog = () => paramDialog('Repeat along path', [{ key: 'n', label: 'Copies', v: 8, min: 1, max: 500 }, { key: 'r', label: 'Turn to follow the path', v: 1, bool: true }], v => repeatAlongPath(v.n, !!v.r));
+export const alongPathDialog = () => paramDialog('Repeat along path', [{ key: 'n', label: 'Copies', v: 8, min: 1, max: 500 }, { key: 'g', label: 'Or spacing (0 = use copies)', v: 0, min: 0, max: 2000, unit: 'px' }, { key: 's', label: 'Last copy size', v: 100, min: 1, max: 1000, unit: '%' }, { key: 'o', label: 'Last copy opacity', v: 100, min: 0, max: 100, unit: '%' }, { key: 'r', label: 'Turn to follow the path', v: 1, bool: true }], v => repeatAlongPath(v.n, !!v.r, v.g, v.s / 100, v.o / 100));
 export const tweenDialog = () => paramDialog('Tween to next costume', [{ key: 'n', label: 'In-between costumes', v: 3, min: 1, max: 60 }], v => tweenToNextCostume(Math.round(v.n)));
 export function spriteSheetDialog(file: File) {
   const v = { c: 4, r: 1 };

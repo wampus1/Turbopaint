@@ -37,7 +37,7 @@ export interface SubPath { closed: boolean; pts: PNode[] }
 
 export type ShapeMeta =
   | { k: 'rect'; w: number; h: number; r: number[] }
-  | { k: 'ellipse'; w: number; h: number }
+  | { k: 'ellipse'; w: number; h: number; /** a slice: start / end angle in degrees (0 = right, clockwise) */ a0?: number; a1?: number; arc?: 'pie' | 'chord' | 'open' }
   | { k: 'polygon'; r: number; n: number; cr: number }
   | { k: 'star'; r: number; ir: number; n: number; cr: number }
   /** pointing right; sh: shaft thickness (share of the height), hl: head length (share of the width) */
@@ -69,19 +69,23 @@ export interface PathItem extends BaseItem {
   rule: 'nonzero' | 'evenodd';
   shape?: ShapeMeta;
   /** Variable stroke width: multipliers of `sw` along each sub-path (t = 0..1). */
-  wp?: { t: number; w: number }[];
+  wp?: { t: number; w: number; l?: number; r?: number }[];
   /** Has arrowhead sub-paths (so it isn't joined onto by the Line tool). */
   arrows?: boolean;
+  /** arrowheads drawn on this line (so they can be rebuilt when a connector end moves) */
+  heads?: { start: boolean; end: boolean; style: string; size: number };
+  /** connector ends: attached to a shape at a point in that shape's own coordinates; they follow it */
+  conn?: { a?: { id: string; x: number; y: number }; b?: { id: string; x: number; y: number } };
 }
 export interface TextItem extends BaseItem {
   type: 'text';
   text: string; font: string; size: number; weight: number; italic: boolean;
   align: 'start' | 'middle' | 'end'; ls: number; lh: number;
   fill: Paint; stroke: Paint; sw: number;
-  /** set along this path (its id), starting at this share of its length */ onPath?: string; pathStart?: number;
+  /** set along this path (its id), starting at this share of its length */ onPath?: string; pathStart?: number; /** text box width: lines wrap to fit (0 / unset: no wrapping) */ bw?: number;
 }
 export interface ImageItem extends BaseItem { type: 'image'; asset: string; w: number; h: number; pixelated?: boolean }
-export interface GroupItem extends BaseItem { type: 'group'; children: Item[]; morph?: { a: string; b: string; steps: number } }
+export interface GroupItem extends BaseItem { type: 'group'; children: Item[]; morph?: { a: string; b: string; steps: number; /** -1..1: steps bunch towards the first / second shape */ ease?: number; /** path the steps follow */ spine?: string } }
 /** A live instance of a symbol page: shows that page's artwork, so editing the page updates every instance. */
 export interface SymbolItem extends BaseItem { type: 'symbol'; page: string }
 export type Item = PathItem | TextItem | ImageItem | GroupItem | SymbolItem;

@@ -102,6 +102,60 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
   - **Symmetry** (mirror, quad or radial) works for shapes, lines and pen paths as well as brushes.
   - **Text**: put text on a path, Title style (thick outline and shadow), and convert text to shapes.
   - **Tool presets**: save and recall a tool's settings from its mode bar.
+- **More tool upgrades:**
+  - **View:**
+    - Turn the canvas with Shift+Space+drag. Alt+, and Alt+. turn it in 15° steps, and Alt+0 resets.
+    - Flip the view with Alt+F, to check proportions.
+    - Both change the view only, never the drawing.
+  - **Number fields** take maths and relative changes: `12*3`, `*2`, `+10`, `50%`.
+  - **Reshape:**
+    - Selecting two or more points shows a dashed box: drag its corners to scale them and its knob to turn them.
+    - The Points menu has Symmetric handles, Straighten or Curve segments, and Align / Space evenly.
+    - Dragged points also snap to other shapes' outlines and to guides.
+  - **Select:**
+    - Free distort scales outlines too, and says when it skipped text or images.
+    - Rotation snaps to square and to other objects' angles (Ctrl: free).
+    - Drag the diamond on a star to change its inner radius.
+    - Drag the marker on text on a path to slide the text along it.
+  - **Brush:**
+    - Editable strokes: a line with a width profile that you can reshape, re-thicken and recolour later.
+    - Add to the selected shape, whatever its colour.
+  - **Pencil:** fill closed shapes automatically, and pen pressure sets the line's width.
+  - **Eraser:** Shift erases in a straight line. A pen's eraser end erases with any tool.
+  - **Line:**
+    - Arrowhead styles (open, triangle, dot, bar) and a size setting.
+    - Alt draws from the centre.
+    - Line ends that start or finish on a shape stay attached and follow it when it moves.
+  - **Pen:**
+    - Hold Space while dragging to move the point.
+    - Curve mode previews the next curve before you click.
+  - **Spray:** spray copies of an object, sized by each dot and turned at random.
+  - **Pattern Brush:** Follow stroke turns the pattern with each stroke.
+  - **Smooth:** Keep corners. **Knife:** a gap between the pieces. **Shape Builder:** Paint mode gives merged regions the Fill colour.
+  - **Width:** Shift+drag changes one side only.
+  - **Fill:**
+    - Ctrl+click recolours every shape of that colour.
+    - Gradients start where you click.
+  - **Gradient:** with several shapes selected, one gradient runs across all of them.
+  - **Eyedropper:**
+    - Average a 3×3, 5×5 or 9×9 area.
+    - Pick from anywhere on screen.
+    - The mode bar shows recent colours.
+  - **Shade Brush:**
+    - Auto mode lights the side facing Auto Shade's light and shades the rest.
+    - Pen pressure sets the strength.
+  - **Lasso Fill:** Straight mode, clicking corner to corner.
+  - **Color Spot:** drag a spot's middle to move it, or its ring to resize it.
+  - **Blend:** Ease (in Properties), and Object → Blend along path.
+  - **Ellipse:** pie, chord and arc slices (in Properties).
+  - **Text:** drag with the Text tool to make a text box whose lines wrap (Box width in Properties).
+  - **Perspective:** Selection onto plane lays shapes onto a vanishing point's plane.
+  - **Menu tools:**
+    - Puppet warp bends limbs like a joint instead of stretching them.
+    - Stamp varies size, angle and colour, and Alt+click picks a new stamp.
+    - Measure snaps to points.
+    - Repeat along path can use spacing, with the size and opacity changing towards the last copy.
+    - Onion skin and playback line costumes up by their rotation centres, as Scratch does.
 - **Menu tools:**
   - **Object → Repeat along path…**: copies spaced along a path, optionally turned to follow it.
   - **Object → Stamp selection**: click or drag to stamp copies.

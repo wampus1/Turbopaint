@@ -646,7 +646,7 @@ kbd { font-family: inherit; font-size: 0.625rem; font-weight: bold; padding: 1px
 .pt-btn .ic { width: 15px; height: 15px; }
 .pt-btn.on { background: var(--accent); border-color: var(--accent); color: #fff; --ic-accent: #fff; }
 .play { display: flex; flex-direction: column; gap: 0.5rem; align-items: stretch; }
-.play-stage { background: var(--checker); border: 1px solid var(--ui-border); border-radius: 0.375rem; height: 22rem; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.play-stage { position: relative; background: var(--checker); border: 1px solid var(--ui-border); border-radius: 0.375rem; height: 22rem; display: flex; align-items: center; justify-content: center; overflow: hidden; }
 .play-img { max-width: 100%; max-height: 100%; }
 .play-label { font-size: 0.72rem; color: var(--text-dim); text-align: center; }
 .play .row .field .num { width: 3rem; }
@@ -756,3 +756,9 @@ kbd { font-family: inherit; font-size: 0.625rem; font-weight: bold; padding: 1px
 .busy-cover.show .busy-box { opacity: 1; }
 .busy-bar { margin-top: 0.5rem; height: 4px; border-radius: 2px; background: #fff3; overflow: hidden; }
 .busy-bar > i { display: block; height: 100%; width: 0; background: var(--accent); transition: width 0.15s; }
+.play-rc { position: absolute; width: 0; height: 0; pointer-events: none; }
+.play-rc::before, .play-rc::after { content: ''; position: absolute; background: var(--accent); }
+.play-rc::before { left: -9px; top: -1px; width: 18px; height: 2px; }
+.play-rc::after { left: -1px; top: -9px; width: 2px; height: 18px; }
+.recent-chips { gap: 3px; }
+.recent-chips .chip { width: 18px; height: 18px; border-radius: 4px; border: 1px solid var(--ui-border); padding: 0; cursor: pointer; }

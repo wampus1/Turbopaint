@@ -149,6 +149,14 @@ function shapeSection(sel: Item[]) {
       slider((s.ir / s.r) * 100, 1, 100, 1, (v, f) => set(p => { if (p.shape?.k === 'star') p.shape.ir = (p.shape.r * v) / 100; }, f, 'Inner radius')));
     kids.push(numInput(s.cr, (v, f) => set(p => { if (p.shape && (p.shape.k === 'polygon' || p.shape.k === 'star')) p.shape.cr = v; }, f, 'Round corners'), { label: 'Rounding', min: 0, max: 500, unit: 'px' }));
   }
+  if (s.k === 'ellipse') {
+    // pie / arc: start and end angles (0..360 = whole ellipse)
+    const ang = (k: 'a0' | 'a1', v: number) => (p: PathItem) => { if (p.shape?.k !== 'ellipse') return; p.shape.a0 ??= 0; p.shape.a1 ??= 360; p.shape[k] = v; if (Math.abs((p.shape.a1 ?? 360) - (p.shape.a0 ?? 0)) >= 360) { delete p.shape.a0; delete p.shape.a1; } };
+    kids.push(h('div', { class: 'grid2' },
+      numInput(s.a0 ?? 0, (v, f) => set(ang('a0', v), f, 'Arc start'), { label: 'Start', min: -360, max: 360, unit: '°' }),
+      numInput(s.a1 ?? 360, (v, f) => set(ang('a1', v), f, 'Arc end'), { label: 'End', min: -360, max: 720, unit: '°' })));
+    if (s.a0 !== undefined) kids.push(segmented(s.arc || 'pie', [{ v: 'pie', l: 'Pie' }, { v: 'chord', l: 'Chord' }, { v: 'open', l: 'Arc' }], v => set(p => { if (p.shape?.k === 'ellipse') p.shape.arc = v as any; }, true, 'Arc type')));
+  }
   if (s.k === 'arrow') {
     kids.push(numInput(s.sh * 100, (v, f) => set(p => { if (p.shape?.k === 'arrow') p.shape.sh = v / 100; }, f, 'Arrow shaft'), { label: 'Shaft', min: 5, max: 100, unit: '%' }));
     kids.push(numInput(s.hl * 100, (v, f) => set(p => { if (p.shape?.k === 'arrow') p.shape.hl = v / 100; }, f, 'Arrow head'), { label: 'Head', min: 5, max: 95, unit: '%' }));
@@ -204,7 +212,9 @@ function layerLikeSection(sel: Item[]) {
       h('button', { class: 'mini-btn', 'data-tip': 'Union every shape in the group into one shape (Ctrl+Alt+U)', onclick: () => ops.mergeShapes() }, 'Merge into one shape'),
       h('span', { class: 'hint' }, 'One outline, combined effects')) : null,
     sel.length === 1 && sel[0].type === 'group' && sel[0].morph ? h('div', { class: 'row' },
-      numInput(sel[0].morph.steps, (v, fin) => { if (fin) ops.reblend(sel[0].id, v); }, { label: 'Blend steps', min: 1, max: 100 })) : null,
+      numInput(sel[0].morph.steps, (v, fin) => { if (fin) ops.reblend(sel[0].id, v); }, { label: 'Blend steps', min: 1, max: 100 }),
+      numInput(Math.round((sel[0].morph.ease || 0) * 100), (v, fin) => { if (fin && sel[0].type === 'group' && sel[0].morph) ops.reblend(sel[0].id, sel[0].morph.steps, { ease: Math.max(-100, Math.min(100, v)) / 100 }); }, { label: 'Ease', min: -100, max: 100, unit: '%', precision: 0 }),
+      sel[0].morph.spine ? h('button', { class: 'btn small', 'data-tip': 'Back to a straight blend', onclick: () => { if (sel[0].type === 'group' && sel[0].morph) ops.reblend(sel[0].id, sel[0].morph.steps, { spine: null }); } }, 'Release path') : null) : null,
   ]);
 }
 function textSection(t: TextItem) {
@@ -220,6 +230,8 @@ function textSection(t: TextItem) {
     h('div', { class: 'grid2' },
       numInput(t.ls, (v, f) => set(x => (x.ls = v), f, 'Letter spacing'), { label: 'Spacing', step: 0.5, unit: 'px' }),
       numInput(t.lh, (v, f) => set(x => (x.lh = v), f, 'Line height'), { label: 'Line', step: 0.05, min: 0.5, max: 4, precision: 2 })),
+    h('div', { class: 'row', 'data-tip': 'Lines wrap to fit this width (0: no wrapping). Drag with the Text tool to make a text box' },
+      numInput(t.bw || 0, (v, f) => set(x => { if (v > 0) x.bw = v; else delete x.bw; }, f, 'Text box width'), { label: 'Box width', min: 0, max: 10000, unit: 'px' })),
   ]);
 }
 function imageSection(im: ImageItem) {

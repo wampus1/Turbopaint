@@ -8,12 +8,19 @@ import { renderPage, pageToSVG } from '../render';
 import { svgToCanvas, toast } from '../ops';
 import { download, importSVG, pickFile } from '../io';
 import { zip, unzip, md5 } from '../zip';
-import { setOnionProvider } from '../canvas';
+import { setOnionProvider, overlayExtras } from '../canvas';
 
 /** Costume pages = everything except pattern tiles and symbols. */
 export const costumePages = () => store.doc.pages.filter(p => !p.pattern && !p.symbol && !p.brush);
 
 // ---------- onion skin ----------
+const rcOf = (p: Page) => p.rc ? p.rc : { x: p.w / 2, y: p.h / 2 };
+// with onion skin on, the rotation centre shows as a faint crosshair (costumes line up on it)
+overlayExtras.push(() => {
+  if (!store.prefs.onion || store.tool === 'rcenter') return '';
+  const q = store.worldToScreen(rcOf(store.page));
+  return `<g class="ov-pivot" opacity="0.6"><path d="M${q.x - 10} ${q.y}h20M${q.x} ${q.y - 10}v20"/></g>`;
+});
 setOnionProvider(() => {
   if (!store.prefs.onion) return '';
   const list = costumePages(), cur = store.page;
@@ -23,7 +30,9 @@ setOnionProvider(() => {
     if (!p) return;
     const { defs, body } = renderPage(store.doc, p, { noSync: true });
     // ids belong to the other costume's items, so they can't clash; drop data-id so the ghost is never picked
-    out += `<g opacity="${op}" filter="url(#onion-${tint})"><defs>${defs}</defs>${body.replace(/ data-id="[^"]*"/g, '')}</g>`;
+    // costumes line up by their rotation centres, as they do when a sprite switches costume in Scratch
+    const a = rcOf(cur), b = rcOf(p), dx = a.x - b.x, dy = a.y - b.y;
+    out += `<g opacity="${op}" filter="url(#onion-${tint})"${dx || dy ? ` transform="translate(${dx} ${dy})"` : ''}><defs>${defs}</defs>${body.replace(/ data-id="[^"]*"/g, '')}</g>`;
   };
   ghost(list[i - 1], 'prev', 0.32);
   if (store.prefs.onionNext) ghost(list[i + 1], 'next', 0.22);
@@ -35,9 +44,19 @@ export function playDialog() {
   const pages = costumePages(); if (!pages.length) return;
   const urls = pages.map(p => URL.createObjectURL(new Blob([pageToSVG(store.doc, p, { bg: true })], { type: 'image/svg+xml' })));
   const img = h('img', { class: 'play-img', alt: '' }) as HTMLImageElement;
+  // frames line up by their rotation centres (as in Scratch); the first costume's centre is the anchor
+  const cross = h('div', { class: 'play-rc' });
+  let showRc = false;
+  const place = () => {
+    const p = pages[i], k = img.clientWidth / p.w || 0, a = rcOf(pages[0]), b = rcOf(p);
+    img.style.transform = k ? `translate(${(a.x - b.x) * k}px, ${(a.y - b.y) * k}px)` : '';
+    cross.style.display = showRc && k ? '' : 'none';
+    if (k) { cross.style.left = img.offsetLeft + a.x * k + 'px'; cross.style.top = img.offsetTop + a.y * k + 'px'; }
+  };
+  img.addEventListener('load', place);
   const label = h('div', { class: 'play-label' });
   let fps = 8, i = 0, mode: 'loop' | 'pingpong' | 'once' = 'loop', dir = 1, playing = true, timer = 0;
-  const show = () => { img.src = urls[i]; label.textContent = `${i + 1} / ${pages.length} · ${pages[i].name}`; };
+  const show = () => { img.src = urls[i]; place(); label.textContent = `${i + 1} / ${pages.length} · ${pages[i].name}`; };
   const tick = () => {
     if (!playing) return;
     if (mode === 'pingpong') { if (i + dir >= pages.length || i + dir < 0) dir = -dir; i += dir; }
@@ -47,12 +66,13 @@ export function playDialog() {
   const restart = () => { clearInterval(timer); timer = window.setInterval(tick, 1000 / fps); };
   const playBtn = h('button', { class: 'btn small', onclick: () => { playing = !playing; playBtn.textContent = playing ? 'Pause' : 'Play'; } }, 'Pause');
   const body = h('div', { class: 'play' },
-    h('div', { class: 'play-stage' }, img), label,
+    h('div', { class: 'play-stage' }, img, cross), label,
     h('div', { class: 'row' }, playBtn,
       h('button', { class: 'btn small', onclick: () => { i = (i - 1 + pages.length) % pages.length; show(); } }, '◀'),
       h('button', { class: 'btn small', onclick: () => { i = (i + 1) % pages.length; show(); } }, '▶'),
       segmented(mode, [{ v: 'loop', l: 'Loop' }, { v: 'pingpong', l: 'Ping-pong' }, { v: 'once', l: 'Once' }], v => { mode = v; }),
-      numInput(fps, v => { fps = Math.max(1, Math.min(60, v)); restart(); }, { label: 'FPS', min: 1, max: 60, precision: 0, width: '3.5rem' })));
+      numInput(fps, v => { fps = Math.max(1, Math.min(60, v)); restart(); }, { label: 'FPS', min: 1, max: 60, precision: 0, width: '3.5rem' }),
+      checkbox(false, 'Show rotation centre', v => { showRc = v; place(); })));
   show(); restart();
   modal('Play costumes', body, [{ label: 'Close', primary: true }], { wide: true, onClose: () => { clearInterval(timer); urls.forEach(u => URL.revokeObjectURL(u)); } });
 }

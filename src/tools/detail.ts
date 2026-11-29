@@ -5,9 +5,9 @@ import { store } from '../store';
 import { I } from '../ui/icons';
 import { hitTest, requestOverlay, lastPointer, overlayExtras } from '../canvas';
 import { sp, setCursor, label, backToSelect } from './helpers';
-import { paper, toPaper, fromPaper, itemSub, inv, Pt, lassoD, transformSub, subToD, simplifyTo } from '../geom';
+import { paper, toPaper, fromPaper, itemSub, inv, Pt, lassoD, transformSub, subToD, simplifyTo, translate, scaleM, mul } from '../geom';
 import { PathItem, Item, newPath, NONE, Paint, Mat, IDENTITY } from '../model';
-import { addShadePiece, clipBaseId, clipRun, toast } from '../ops';
+import { addShadePiece, clipBaseId, clipRun, toast, applyTransform } from '../ops';
 import { newEffect } from '../effects';
 import { PaperOffset } from 'paperjs-offset';
 
@@ -38,8 +38,15 @@ let lassoBase: Item | null = null;
 let lassoAlt = false;
 registerTool({
   id: 'lassoFill', label: 'Lasso Fill', key: 'shift+l', icon: I.lassoFill, cursor: 'crosshair',
-  hint: 'Draw a loop to fill it with the Fill colour · Starting on a shape adds it as clipped shading on that shape · Alt+loop erases shading (or carves the shape)',
+  hint: 'Draw a loop to fill it with the Fill colour (or gradient) · Straight mode: click corner to corner, click the first point / double-click / Enter to finish · Starting on a shape adds it as clipped shading on that shape · Alt+loop erases shading (or carves the shape)',
   down(e) {
+    if ((store.opts as any).lassoStraight) {
+      // straight segments: each click is a corner; clicking the first one closes the shape
+      if (!poly) { poly = [{ x: e.x, y: e.y }]; lassoAlt = e.alt; lassoBase = store.opts.lassoClip || e.alt ? baseAt(e.sx, e.sy) : null; requestOverlay(); return; }
+      const f = sp(poly[0]);
+      if (poly.length > 2 && Math.hypot(f.x - e.sx, f.y - e.sy) < 8) { finishPoly(); return; }
+      poly.push({ x: e.x, y: e.y }); requestOverlay(); return;
+    }
     lasso = [{ x: e.x, y: e.y }];
     lassoAlt = e.alt;
     lassoBase = store.opts.lassoClip || e.alt ? baseAt(e.sx, e.sy) : null;
@@ -51,10 +58,41 @@ registerTool({
     lassoAlt = lassoAlt || e.alt;
   },
   up() {
+    if (poly) return;
     const pts = lasso; lasso = [];
+    lassoFinish(pts);
+  },
+  hover() { if (poly) requestOverlay(); },
+  dblclick() { if (poly) { poly.pop(); finishPoly(); } },
+  deactivate() { poly = null; },
+  keydown(e) {
+    if (poly) {
+      if (e.key === 'Enter') { finishPoly(); return true; }
+      if (e.key === 'Escape') { poly = null; requestOverlay(); return true; }
+      if (e.key === 'Backspace') { poly.pop(); if (!poly.length) poly = null; requestOverlay(); return true; }
+    }
+    if (e.key === 'Escape' && lasso.length) { lasso = []; requestOverlay(); return true; }
+    return false;
+  },
+  overlay() {
+    if (poly) {
+      const pts = lastPointer ? [...poly, { x: lastPointer.x, y: lastPointer.y }] : poly;
+      const col = store.fill.t === 'solid' ? store.fill.c.slice(0, 7) : '#888888';
+      const f = sp(poly[0]);
+      return `<path d="${lassoD(pts, sp)}Z" class="ov-marquee" style="fill:${lassoAlt ? 'rgba(255,76,76,.18)' : col};fill-opacity:.35"/>` + (poly.length > 2 ? `<circle cx="${f.x}" cy="${f.y}" r="6" class="ov-end to"/>` : '');
+    }
+    if (!lasso.length) return '';
+    const col = store.fill.t === 'solid' ? store.fill.c.slice(0, 7) : '#888888';
+    return `<path d="${lassoD(lasso, sp)}Z" class="ov-marquee" style="fill:${lassoAlt ? 'rgba(255,76,76,.18)' : col};fill-opacity:.35"/>`;
+  },
+} as Tool);
+let poly: Pt[] | null = null;
+function finishPoly() { const pts = poly || []; poly = null; requestOverlay(); if (pts.length >= 3) lassoFinish(pts, true); }
+function lassoFinish(pts: Pt[], straight = false) {
+  {
     if (pts.length < 3) { if (!lassoBase) backToSelect(); return; }
     const path = new paper.Path({ segments: pts.map(p => [p.x, p.y]), closed: true, insert: false } as any);
-    simplifyTo(path, 0.35 / store.view.zoom);
+    if (!straight) simplifyTo(path, 0.35 / store.view.zoom);
     let g: paper.PathItem = path;
     // a self-crossing loop still fills everything it encloses
     try { g = path.unite(path.clone({ insert: false } as any) as paper.Path); } catch { /* keep as is */ }
@@ -84,23 +122,40 @@ registerTool({
     const id = addFree(g, fill, 'Lasso fill');
     store.select([id]);
     store.commit('Lasso fill');
-  },
-  keydown(e) { if (e.key === 'Escape' && lasso.length) { lasso = []; requestOverlay(); return true; } return false; },
-  overlay() {
-    if (!lasso.length) return '';
-    const col = store.fill.t === 'solid' ? store.fill.c.slice(0, 7) : '#888888';
-    return `<path d="${lassoD(lasso, sp)}Z" class="ov-marquee" style="fill:${lassoAlt ? 'rgba(255,76,76,.18)' : col};fill-opacity:.35"/>`;
-  },
-} as Tool);
+  }
+}
 
 // ======================= Color Spot (soft freeform blending) =======================
 let spot: { c: Pt; r: number; base: Item | null } | null = null;
 registerTool({
   id: 'colorSpot', label: 'Color Spot', key: 'shift+u', icon: I.colorSpot, cursor: 'crosshair',
-  hint: 'Drag inside a shape to drop a soft spot of the Fill colour (size = drag distance) · Spots blend smoothly like a freeform gradient and stay clipped to the shape · Shift: ellipse follows the drag',
-  down(e) { spot = { c: { x: e.x, y: e.y }, r: 0, base: baseAt(e.sx, e.sy) }; },
-  move(e) { if (spot) { spot.r = Math.hypot(e.x - spot.c.x, e.y - spot.c.y); requestOverlay(); } },
+  hint: 'Drag inside a shape to drop a soft spot of the Fill colour (size = drag distance) · Drag a spot\'s middle to move it, its ring to resize it · Spots blend smoothly like a freeform gradient and stay clipped to the shape',
+  down(e) {
+    // an existing spot: its middle moves it, its ring resizes it
+    const h = spotAt(e);
+    if (h) { spotEdit = { ...h, start: { x: e.x, y: e.y }, orig: JSON.stringify(store.get(h.id)), moved: false }; return; }
+    spot = { c: { x: e.x, y: e.y }, r: 0, base: baseAt(e.sx, e.sy) };
+  },
+  move(e) {
+    if (spotEdit) {
+      const it = store.get(spotEdit.id); if (!it) return;
+      const o = JSON.parse(spotEdit.orig); Object.assign(it, { m: o.m, fx: o.fx, sub: o.sub }); if (o.shape) (it as PathItem).shape = o.shape;
+      // page-space moves, in the spot's parent's coordinates
+      const P = store.parentMatrix(it.id), inP = (M: Mat) => mul(inv(P), mul(M, P));
+      if (spotEdit.mode === 'move') applyTransform(it, inP(translate(e.x - spotEdit.start.x, e.y - spotEdit.start.y)), true);
+      else {
+        const k = Math.max(0.05, Math.hypot(e.x - spotEdit.c.x, e.y - spotEdit.c.y) / (spotEdit.r || 1));
+        applyTransform(it, inP(scaleM(k, k, spotEdit.c.x, spotEdit.c.y)), true);
+        // the softness grows with the spot
+        const bl = it.fx.find(f => f.type === 'blur'); if (bl) { const ob = o.fx.find((f: any) => f.type === 'blur'); if (ob) bl.p.r = +(ob.p.r * k).toFixed(2); }
+      }
+      spotEdit.moved = true;
+      store.live([it.id]); requestOverlay(); return;
+    }
+    if (spot) { spot.r = Math.hypot(e.x - spot.c.x, e.y - spot.c.y); requestOverlay(); }
+  },
   up() {
+    if (spotEdit) { const m = spotEdit; spotEdit = null; if (m.moved) store.commit(m.mode === 'move' ? 'Move spot' : 'Resize spot'); return; }
     const s = spot; spot = null;
     if (!s) return;
     let r = s.r;
@@ -118,25 +173,53 @@ registerTool({
       const P = store.parentMatrix(s.base.id);
       g.transform(new paper.Matrix(inv(P) as any));
       const it = newPath(fromPaper(g), fill, NONE, 0, 'Color spot');
-      it.clip = true; it.blend = store.opts.spotBlend as any; it.fx = [fx];
+      it.clip = true; (it as any).spot = true; it.blend = store.opts.spotBlend as any; it.fx = [fx];
       f.parent.splice(f.index + 1 + clipRun(f.parent, f.index).length, 0, it);
       store.commit('Color spot');
       return;
     }
     const id = addFree(g, fill, 'Color spot', [fx]);
-    const it = store.get(id); if (it) it.blend = store.opts.spotBlend as any;
+    const it = store.get(id); if (it) { it.blend = store.opts.spotBlend as any; (it as any).spot = true; }
     store.commit('Color spot');
   },
-  hover() { requestOverlay(); },
+  hover(e) { const h = spotAt(e); setCursor(this as any, h ? (h.mode === 'move' ? 'move' : 'nwse-resize') : 'crosshair'); requestOverlay(); },
   overlay() {
     const z = store.view.zoom;
+    // the spots already placed: a faint ring each (drag the middle to move, the ring to resize)
+    let rings = '';
+    for (const q of spotList()) { const c = sp(q.c); rings += `<circle cx="${c.x}" cy="${c.y}" r="${q.r * z}" class="ov-sub"/><circle cx="${c.x}" cy="${c.y}" r="3" class="ov-segdot"/>`; }
+    if (spotEdit) return rings;
     if (spot) {
       const c = sp(spot.c), r = Math.max(3, spot.r * z);
       return `<circle cx="${c.x}" cy="${c.y}" r="${r}" class="ov-brush shade"/><circle cx="${c.x}" cy="${c.y}" r="${r * (1 - store.opts.spotSoft * 0.5)}" class="ov-brush"/>`;
     }
-    return lastPointer ? `<circle cx="${lastPointer.sx}" cy="${lastPointer.sy}" r="3" class="ov-segdot"/>` : '';
+    return rings + (lastPointer ? `<circle cx="${lastPointer.sx}" cy="${lastPointer.sy}" r="3" class="ov-segdot"/>` : '');
   },
 } as Tool);
+let spotEdit: { id: string; mode: 'move' | 'size'; c: Pt; r: number; start: Pt; orig: string; moved: boolean } | null = null;
+/** Spots in the current scope, with their centres and radii on the page (only those near the view). */
+function spotList(): { id: string; c: Pt; r: number }[] {
+  const out: { id: string; c: Pt; r: number }[] = [];
+  for (const { item } of store.allItemsFlat()) {
+    if (item.type !== 'path' || !item.visible || item.locked || !((item as any).spot || item.name === 'Color spot')) continue;
+    const g = transformSub(itemSub(item as PathItem), store.worldMatrix(item.id));
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const sb of g) for (const q of sb.pts) { x0 = Math.min(x0, q.x); y0 = Math.min(y0, q.y); x1 = Math.max(x1, q.x); y1 = Math.max(y1, q.y); }
+    if (!isFinite(x0)) continue;
+    out.push({ id: item.id, c: { x: (x0 + x1) / 2, y: (y0 + y1) / 2 }, r: Math.max(x1 - x0, y1 - y0) / 2 });
+    if (out.length > 300) break;
+  }
+  return out;
+}
+function spotAt(e: { x: number; y: number }): { id: string; mode: 'move' | 'size'; c: Pt; r: number } | null {
+  const z = store.view.zoom;
+  for (const q of spotList().reverse()) {
+    const d = Math.hypot(e.x - q.c.x, e.y - q.c.y) * z;
+    if (d < 8) return { ...q, mode: 'move' };
+    if (Math.abs(d - q.r * z) < 6) return { ...q, mode: 'size' };
+  }
+  return null;
+}
 
 // ======================= Perspective guides =======================
 const persp = () => store.page.persp;

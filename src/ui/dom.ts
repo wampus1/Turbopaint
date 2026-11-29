@@ -137,7 +137,12 @@ export function numInput(value: number, onChange: (v: number, final: boolean) =>
   const clampV = (v: number) => Math.max(o.min ?? -Infinity, Math.min(o.max ?? Infinity, v));
   const commit = (final: boolean) => {
     let v: number;
-    try { v = Function(`"use strict";return (${inp.value.replace(/[^-+*/().\d\se]/g, '')})`)(); } catch { v = NaN; }
+    // maths works ("12*3"); starting with + * or / changes the current value ("*2", "+10"); "50%" is half of it
+    let src = inp.value.trim();
+    const pct = /%\s*$/.test(src); if (pct) src = src.replace(/%\s*$/, '');
+    if (/^[+*/]/.test(src)) src = `(${value})${src}`;
+    try { v = Function(`"use strict";return (${src.replace(/[^-+*/().\d\se]/g, '')})`)(); } catch { v = NaN; }
+    if (pct && isFinite(v)) v = (value * v) / 100;
     if (!isFinite(v)) { inp.value = fmt(value); return; }
     v = clampV(v); value = v; inp.value = fmt(v); onChange(v, final);
   };

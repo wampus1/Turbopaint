@@ -910,7 +910,13 @@ export function blendPreview(aId: string, bId: string, steps: number): SubPath[]
   return out;
 }
 /** Creates `steps` intermediate shapes morphing from the lower selected shape to the upper one. */
-export function blendShapes(steps = 6, ids = store.selection) {
+export function blendShapes(steps = 6, ids = store.selection, opt: { ease?: number; spine?: string } = {}) {
+  const ease = opt.ease || 0;
+  // easing bunches the steps towards one end (positive: towards the second shape)
+  const warpT = (t: number) => (ease > 0 ? Math.pow(t, 1 + ease * 2) : ease < 0 ? 1 - Math.pow(1 - t, 1 - ease * 2) : t);
+  // along a path: each step's middle goes onto the path (the spine), at its share of the way
+  const spineIt = opt.spine ? store.get(opt.spine) as PathItem | null : null;
+  const spinePath = spineIt && spineIt.type === 'path' ? (() => { const g = toPaper(itemSub(spineIt), store.worldMatrix(spineIt.id)) as any; return (g.children ? g.children[0] : g) as paper.Path; })() : null;
   const fs = sortedItems(ids).filter(f => f.item.type === 'path' && !f.item.clip) as { item: PathItem; parent: Item[]; index: number }[];
   if (fs.length < 2) { toast('Select two shapes to blend'); return; }
   const made: string[] = [];
@@ -920,11 +926,20 @@ export function blendShapes(steps = 6, ids = store.selection) {
     const mp = morphPairs(A.item, B.item, Pi); if (!mp) continue;
     const { pairs, N } = mp;
     const g = newGroup([], 'Blend');
+    const ca = subBounds(itemSub(A.item), store.worldMatrix(A.item.id)), cb = subBounds(itemSub(B.item), store.worldMatrix(B.item.id));
     for (let s = 1; s <= steps; s++) {
-      const t = s / (steps + 1);
+      const t = warpT(s / (steps + 1));
       const it = cloneItem(A.item);
       delete it.shape; delete it.wp; it.m = [...IDENTITY] as Mat; it.clip = false; it.name = `Step ${s}`;
       it.sub = pairs.map(([a, b]) => morphSub(a, b, t, N));
+      if (spinePath && spinePath.length && ca && cb) {
+        const at = spinePath.getPointAt(spinePath.length * t);
+        if (at) {
+          const mx = ca.x + ca.w / 2 + (cb.x + cb.w / 2 - ca.x - ca.w / 2) * t, my = ca.y + ca.h / 2 + (cb.y + cb.h / 2 - ca.y - ca.h / 2) * t;
+          const d = apv(Pi, at.x - mx, at.y - my);
+          it.sub = transformSub(it.sub, translate(d.x, d.y));
+        }
+      }
       it.fill = lerpPaint(A.item.fill, B.item.fill, t);
       it.stroke = lerpPaint(A.item.stroke, B.item.stroke, t);
       it.sw = lerpN(A.item.stroke.t === 'none' ? B.item.sw : A.item.sw, B.item.stroke.t === 'none' ? A.item.sw : B.item.sw, t);
@@ -932,7 +947,7 @@ export function blendShapes(steps = 6, ids = store.selection) {
       it.fx = lerpEffects(A.item.fx.length >= B.item.fx.length ? A.item.fx : B.item.fx, A.item.fx.length >= B.item.fx.length ? B.item.fx : A.item.fx, A.item.fx.length >= B.item.fx.length ? t : 1 - t);
       g.children.push(it);
     }
-    g.morph = { a: A.item.id, b: B.item.id, steps };
+    g.morph = { a: A.item.id, b: B.item.id, steps, ...(ease ? { ease } : {}), ...(spinePath ? { spine: opt.spine } : {}) };
     // place the blend between the two shapes (after A's shading)
     const ai = A.parent.indexOf(A.item);
     A.parent.splice(ai + 1 + clipRun(A.parent, ai).length, 0, g);
@@ -974,14 +989,23 @@ export function roundCorners(radius: number) {
   store.commit('Round corners');
 }
 
+/** Blend along path: the selected blend's steps follow the selected path (select both). */
+export function blendAlongPath() {
+  const g = store.selected().find(i => i.type === 'group' && i.morph);
+  const p = store.selected().find(i => i.type === 'path');
+  if (!g || !p || g.type !== 'group' || !g.morph) { toast('Select a blend and the path it should follow'); return; }
+  reblend(g.id, g.morph.steps, { spine: p.id });
+}
 /** Rebuilds a blend group with a new step count (when both source shapes still exist). */
-export function reblend(groupId: string, steps: number): string | null {
+export function reblend(groupId: string, steps: number, change: { ease?: number; spine?: string | null } = {}): string | null {
   const f = store.find(groupId); const g = f?.item;
   if (!f || !g || g.type !== 'group' || !g.morph) return null;
   const { a, b } = g.morph;
   if (!store.get(a) || !store.get(b)) { toast('The original shapes of this blend are gone'); return null; }
+  const ease = change.ease ?? g.morph.ease ?? 0;
+  const spine = change.spine === null ? undefined : change.spine ?? g.morph.spine;
   f.parent.splice(f.index, 1);
-  const made = blendShapes(Math.max(1, Math.round(steps)), [a, b]);
+  const made = blendShapes(Math.max(1, Math.round(steps)), [a, b], { ease, spine: spine && store.get(spine) ? spine : undefined });
   const id = made?.[0] || null;
   if (id) { store.selection = [id]; store.emit('selection'); }
   return id;
@@ -1326,7 +1350,7 @@ export async function importSpriteSheet(file: File, cols: number, rows: number) 
  * Repeat along a path: copies of the selected objects spaced evenly along the selected guide path (the topmost
  * selected path), turned to follow it when `rotate` is set. The guide stays as it was.
  */
-export function repeatAlongPath(count: number, rotate: boolean) {
+export function repeatAlongPath(count: number, rotate: boolean, spacing = 0, endScale = 1, endOpacity = 1) {
   const sel = store.selected();
   const guide = [...sel].reverse().find(i => i.type === 'path') as PathItem | undefined;
   const objs = sel.filter(i => i !== guide);
@@ -1336,19 +1360,21 @@ export function repeatAlongPath(count: number, rotate: boolean) {
   if (!path || !path.length) return;
   const b0 = store.selectionBounds(objs.map(o => o.id)); if (!b0) return;
   const c0 = { x: b0.x + b0.w / 2, y: b0.y + b0.h / 2 };
-  const n = Math.max(1, Math.round(count));
   const closed = path.closed;
+  // a spacing (in px) sets the count from the path's length instead
+  const n = spacing > 0 ? Math.max(1, Math.floor(path.length / spacing) + (closed ? 0 : 1)) : Math.max(1, Math.round(count));
   const t0 = path.getTangentAt(0); const a0 = Math.atan2(t0.y, t0.x);
   const made: string[] = [];
   for (let k = 0; k < n; k++) {
-    const off = path.length * (closed ? k / n : n === 1 ? 0.5 : k / (n - 1));
+    const off = spacing > 0 ? k * spacing : path.length * (closed ? k / n : n === 1 ? 0.5 : k / (n - 1));
+    const u = n > 1 ? k / (n - 1) : 0, sc = 1 + (endScale - 1) * u, op = 1 + (endOpacity - 1) * u;
     const p = path.getPointAt(Math.min(off, path.length)); if (!p) continue;
     const t = path.getTangentAt(Math.min(off, path.length));
     const a = rotate && t ? Math.atan2(t.y, t.x) - a0 : 0;
-    const M = mul(translate(p.x, p.y), mul(rotateM(a, 0, 0), translate(-c0.x, -c0.y)));
+    const M = mul(translate(p.x, p.y), mul(rotateM(a, 0, 0), mul(scaleM(sc, sc, 0, 0), translate(-c0.x, -c0.y))));
     for (const o of objs) {
       const f = store.find(o.id); if (!f) continue;
-      const c = cloneItem(o); applyTransform(c, M, false); f.parent.push(c); made.push(c.id);
+      const c = cloneItem(o); applyTransform(c, M, false); c.opacity = o.opacity * op; f.parent.push(c); made.push(c.id);
     }
   }
   store.selection = made;
@@ -1373,4 +1399,51 @@ export function selectionToCostume() {
   store.setPage(store.pageIdx + 1);
   store.select(moved.map(i => i.id));
   store.emit('pages');
+}
+
+/**
+ * Bends the selected shapes so their box `b0` becomes the four-sided shape `q` (TL, TR, BR, BL), points and
+ * handles alike (text and images are left as they are).
+ */
+export function quadDistort(ids: string[], b0: Rect, q: { x: number; y: number }[]): number {
+  const [A, B, C, D] = q;
+  const map = (x: number, y: number) => {
+    const u = (x - b0.x) / (b0.w || 1), v = (y - b0.y) / (b0.h || 1);
+    const tx = A.x + (B.x - A.x) * u, ty = A.y + (B.y - A.y) * u, bx = D.x + (C.x - D.x) * u, by = D.y + (C.y - D.y) * u;
+    return { x: tx + (bx - tx) * v, y: ty + (by - ty) * v };
+  };
+  let n = 0;
+  const visit = (it: Item) => {
+    if (it.locked) return;
+    if (it.type === 'group') { it.children.forEach(visit); return; }
+    if (it.type !== 'path') return;
+    const W = store.worldMatrix(it.id), Pi = inv(store.parentMatrix(it.id));
+    const loc = (x: number, y: number) => { const w = map(x, y); return { x: Pi[0] * w.x + Pi[2] * w.y + Pi[4], y: Pi[1] * w.x + Pi[3] * w.y + Pi[5] }; };
+    it.sub = transformSub(itemSub(it), W).map(sb => ({ closed: sb.closed, pts: sb.pts.map(p => {
+      const c = loc(p.x, p.y), i = loc(p.x + p.ix, p.y + p.iy), o = loc(p.x + p.ox, p.y + p.oy);
+      return { ...p, x: c.x, y: c.y, ix: i.x - c.x, iy: i.y - c.y, ox: o.x - c.x, oy: o.y - c.y };
+    }) }));
+    delete it.shape; it.m = [...IDENTITY] as Mat; n++;
+  };
+  ids.forEach(id => { const it = store.get(id); if (it) visit(it); });
+  return n;
+}
+/** Lays the selection onto the perspective plane of the first vanishing point: the side facing it recedes. */
+export function onPerspectivePlane() {
+  const vps = store.page.persp?.vps || [];
+  const b = store.selectionBounds();
+  if (!vps.length) { toast('Add a vanishing point with the Perspective Guides tool first'); return; }
+  if (!b) return;
+  const v = vps[0], cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+  const TL = { x: b.x, y: b.y }, TR = { x: b.x + b.w, y: b.y }, BR = { x: b.x + b.w, y: b.y + b.h }, BL = { x: b.x, y: b.y + b.h };
+  const toward = (P: { x: number; y: number }, t: number) => ({ x: P.x + (v.x - P.x) * t, y: P.y + (v.y - P.y) * t });
+  let q: { x: number; y: number }[];
+  // the side nearest the vanishing point is the far side: it shrinks towards it, the opposite side stays
+  if (Math.abs(v.y - cy) / (b.h || 1) >= Math.abs(v.x - cx) / (b.w || 1)) {
+    if (v.y < cy) { const t = Math.min(0.95, b.h / Math.max(1e-6, BL.y - v.y)); q = [toward(BL, t), toward(BR, t), BR, BL]; }
+    else { const t = Math.min(0.95, b.h / Math.max(1e-6, v.y - TL.y)); q = [TL, TR, toward(TR, t), toward(TL, t)]; }
+  } else if (v.x > cx) { const t = Math.min(0.95, b.w / Math.max(1e-6, v.x - TL.x)); q = [TL, toward(TL, t), toward(BL, t), BL]; }
+  else { const t = Math.min(0.95, b.w / Math.max(1e-6, TR.x - v.x)); q = [toward(TR, t), TR, BR, toward(BR, t)]; }
+  if (!quadDistort(store.selection, b, q)) { toast('Perspective bends shapes: convert text to shapes first'); return; }
+  store.commit('Onto perspective plane');
 }

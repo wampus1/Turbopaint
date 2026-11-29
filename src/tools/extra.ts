@@ -2,10 +2,11 @@
 import { registerTool, Tool } from './tool';
 import { store } from '../store';
 import { I } from '../ui/icons';
-import { requestOverlay, lastPointer } from '../canvas';
+import { requestOverlay, lastPointer, hitTest } from '../canvas';
 import { sp, label, fmt, angleStep } from './helpers';
-import { Pt, inv, transformSub, itemSub, translate } from '../geom';
-import { Item, PathItem, SubPath, Mat, cloneItem } from '../model';
+import { Pt, inv, transformSub, itemSub, translate, mul, rotateM, scaleM } from '../geom';
+import { parseColor, rgbToHsv, hsvHex } from '../color';
+import { Item, PathItem, SubPath, Mat, Paint, cloneItem } from '../model';
 import { applyTransform, toast } from '../ops';
 
 const near = (a: Pt, b: Pt, px = 8) => Math.hypot(a.x - b.x, a.y - b.y) * store.view.zoom < px;
@@ -41,18 +42,35 @@ registerTool({
 } as Tool);
 
 // ======================= Measure =======================
-let ms: { a: Pt; b: Pt } | null = null, measuring = false;
-function measureEnd(a: Pt, e: Pt & { shift: boolean }): Pt {
-  if (!e.shift) return { x: e.x, y: e.y };
+let ms: { a: Pt; b: Pt } | null = null, measuring = false, mPts: Pt[] = [];
+/** Points the measure ends snap to: every path point, the page corners and centre (collected once per drag). */
+function measurePoints(): Pt[] {
+  const out: Pt[] = [{ x: 0, y: 0 }, { x: store.page.w, y: 0 }, { x: store.page.w, y: store.page.h }, { x: 0, y: store.page.h }, { x: store.page.w / 2, y: store.page.h / 2 }];
+  for (const { item } of store.allItemsFlat()) {
+    if (item.type !== 'path' || !item.visible) continue;
+    const W = store.worldMatrix(item.id);
+    for (const sb of itemSub(item as PathItem)) for (const n of sb.pts) out.push({ x: W[0] * n.x + W[2] * n.y + W[4], y: W[1] * n.x + W[3] * n.y + W[5] });
+    if (out.length > 30000) break;
+  }
+  return out;
+}
+const snapM = (e: Pt & { ctrl: boolean }): Pt => {
+  if (e.ctrl) return { x: e.x, y: e.y };
+  let best: Pt | null = null, bd = 8 / store.view.zoom;
+  for (const q of mPts) { const d = Math.hypot(q.x - e.x, q.y - e.y); if (d < bd) { bd = d; best = q; } }
+  return best ? { ...best } : { x: e.x, y: e.y };
+};
+function measureEnd(a: Pt, e: Pt & { shift: boolean; ctrl: boolean }): Pt {
+  if (!e.shift) return snapM(e);
   const st = angleStep(), ang = Math.round(Math.atan2(e.y - a.y, e.x - a.x) / st) * st, d = Math.hypot(e.x - a.x, e.y - a.y);
   return { x: a.x + Math.cos(ang) * d, y: a.y + Math.sin(ang) * d };
 }
 registerTool({
   id: 'measure', label: 'Measure', key: '', icon: I.ruler, cursor: 'crosshair',
-  hint: 'Drag to measure distance and angle · Shift snaps the angle · Esc: done',
-  down(e) { ms = { a: { x: e.x, y: e.y }, b: { x: e.x, y: e.y } }; measuring = true; },
+  hint: 'Drag to measure distance and angle · The ends snap to points (Ctrl: free) · Shift snaps the angle · Esc: done',
+  down(e) { mPts = measurePoints(); const a = snapM(e); ms = { a, b: { ...a } }; measuring = true; },
   move(e) { if (ms && measuring) { ms.b = measureEnd(ms.a, e); requestOverlay(); } },
-  up() { measuring = false; requestOverlay(); },
+  up() { measuring = false; mPts = []; requestOverlay(); },
   keydown(e) { if (e.key === 'Escape') { ms = null; toSelect(); return true; } return false; },
   deactivate() { ms = null; },
   overlay() {
@@ -80,16 +98,33 @@ function puppetBegin() {
   store.selected().forEach(visit);
 }
 function puppetApply() {
+  /*
+   * Rigid moving-least-squares (Schaefer et al. 2006): around every point the pins' movement is fitted with a
+   * rotation + shift (no stretching or squashing), weighted towards the nearest pins. Parts bend like a limb
+   * at a joint instead of stretching like rubber, and it's a few multiplications per point and pin.
+   */
   const disp = (x: number, y: number): Pt => {
-    // inverse-distance weighting: every pin pulls the points around it; still pins hold their area in place
-    let wx = 0, wy = 0, ws = 0;
+    let sw = 0, px = 0, py = 0, qx = 0, qy = 0;
+    const w: number[] = [];
     for (const p of pins) {
       const d2 = (x - p.o.x) ** 2 + (y - p.o.y) ** 2;
       if (d2 < 1e-9) return { x: p.c.x - p.o.x, y: p.c.y - p.o.y };
-      const w = 1 / (d2 * d2 ** 0.5); // ~ 1 / d³: local influence
-      wx += w * (p.c.x - p.o.x); wy += w * (p.c.y - p.o.y); ws += w;
+      const wi = 1 / d2; w.push(wi); sw += wi;
+      px += wi * p.o.x; py += wi * p.o.y; qx += wi * p.c.x; qy += wi * p.c.y;
     }
-    return ws ? { x: wx / ws, y: wy / ws } : { x: 0, y: 0 };
+    if (!sw) return { x: 0, y: 0 };
+    px /= sw; py /= sw; qx /= sw; qy /= sw;
+    const dx = x - px, dy = y - py;
+    let fx = 0, fy = 0;
+    pins.forEach((p, i) => {
+      const ax = p.o.x - px, ay = p.o.y - py, bx = p.c.x - qx, by = p.c.y - qy;
+      // A = w [â; -â⊥][d; -d⊥]ᵀ, f += b̂ A
+      const a00 = ax * dx + ay * dy, a01 = ax * dy - ay * dx, a10 = ay * dx - ax * dy, a11 = ay * dy + ax * dx;
+      fx += w[i] * (bx * a00 + by * a10); fy += w[i] * (bx * a01 + by * a11);
+    });
+    const fl = Math.hypot(fx, fy), dl = Math.hypot(dx, dy);
+    if (fl < 1e-12) return { x: qx - px, y: qy - py };
+    return { x: (dl * fx) / fl + qx - x, y: (dl * fy) / fl + qy - y };
   };
   for (const e of pItems) {
     const it = store.get(e.id) as PathItem | null; if (!it) continue;
@@ -106,10 +141,14 @@ function puppetApply() {
 registerTool({
   id: 'puppet', label: 'Puppet Warp', key: '', icon: I.warp, cursor: 'crosshair',
   hint: 'Click to pin the selection in place (at least two pins), then drag a pin to bend it · Double-click a pin to remove it · Enter / Esc: done',
-  activate() { puppetBegin(); if (!pItems.length) toast('Select a shape first, then use Puppet warp'); },
+  activate() { puppetBegin(); if (!pItems.length) toast('Click the shape to warp'); },
   deactivate() { pins = []; pItems = []; },
   down(e) {
-    if (!pItems.length) { puppetBegin(); if (!pItems.length) return; }
+    if (!pItems.length) {
+      // nothing selected yet: the first click picks the shape to warp
+      const id = hitTest(e.sx, e.sy, { near: true }); if (id) store.select([id]);
+      puppetBegin(); if (pItems.length) toast('Now click to place pins, then drag one'); return;
+    }
     pDrag = pins.findIndex(p => near(p.c, e));
     if (pDrag < 0) {
       // a new pin rests on the current (warped) shape: re-base the warp so far, then add it
@@ -134,30 +173,50 @@ registerTool({
 } as Tool);
 
 // ======================= Stamp (place copies of the selection) =======================
+const hue = (c: string, deg: number) => { const q = parseColor(c), v = rgbToHsv(q); v.h = (((v.h + deg) % 360) + 360) % 360; return hsvHex(v, q.a); };
+const vary = (it: Item, deg: number) => {
+  const pp = (p: Paint): Paint => (p.t === 'solid' ? { ...p, c: hue(p.c, deg) } : p);
+  if ('fill' in it && it.fill) (it as PathItem).fill = pp(it.fill as Paint);
+  if ('stroke' in it && it.stroke) (it as PathItem).stroke = pp(it.stroke as Paint);
+  if (it.type === 'group') it.children.forEach(c => vary(c, deg));
+};
 let stampSrc: Item[] = [];
 let stampB: { x: number; y: number; w: number; h: number } | null = null;
 let stampLast: Pt | null = null, stampIds: string[] = [];
+function stampTake() {
+  stampSrc = store.selected().map(i => JSON.parse(JSON.stringify(i)));
+  stampB = store.selectionBounds();
+  if (!stampB) stampSrc = [];
+}
 function stampAt(p: Pt) {
   if (!stampB) return;
   const cont = store.scopeContainer();
   const dx = p.x - (stampB.x + stampB.w / 2), dy = p.y - (stampB.y + stampB.h / 2);
-  for (const s of stampSrc) { const c = cloneItem(s); applyTransform(c, translate(dx, dy), false); cont.push(c); stampIds.push(c.id); }
+  const o = store.opts as any, rnd = () => Math.random() * 2 - 1;
+  const k = 1 + rnd() * (o.stampSize ?? 0), a = rnd() * (o.stampAngle ?? 0) * Math.PI / 180, h = rnd() * (o.stampHue ?? 0);
+  // turn and scale around the copy's own centre, then move it
+  const M = mul(translate(p.x, p.y), mul(rotateM(a, 0, 0), mul(scaleM(k, k, 0, 0), translate(-(stampB.x + stampB.w / 2), -(stampB.y + stampB.h / 2)))));
+  void dx; void dy;
+  for (const s of stampSrc) { const c = cloneItem(s); applyTransform(c, M, false); if (h) vary(c, h); cont.push(c); stampIds.push(c.id); }
   stampLast = { ...p };
   store.live(stampIds);
 }
 registerTool({
   id: 'stamp', label: 'Stamp', key: '', icon: I.duplicate, cursor: 'crosshair',
-  hint: 'Click to stamp a copy of the selection · Drag to stamp a trail of copies · Esc: done',
-  activate() {
-    stampSrc = store.selected().map(i => JSON.parse(JSON.stringify(i)));
-    stampB = store.selectionBounds();
-    if (!stampSrc.length || !stampB) toast('Select something first, then use Stamp');
-  },
+  hint: 'Click to stamp a copy · Drag to stamp a trail · Alt+click picks a new stamp from the canvas · Vary size, angle and colour in the mode bar · Esc: done',
+  activate() { stampTake(); if (!stampSrc.length) toast('Alt+click (or just click) something to use as the stamp'); },
   deactivate() { stampSrc = []; stampB = null; },
-  down(e) { stampIds = []; stampAt(e); },
+  down(e) {
+    if (e.alt || !stampSrc.length) {
+      const id = hitTest(e.sx, e.sy, { near: true });
+      if (id) { store.select([id]); stampTake(); toast('Stamp picked up'); requestOverlay(); }
+      return;
+    }
+    stampIds = []; stampAt(e);
+  },
   move(e) {
     if (!stampLast || !stampB) return;
-    const gap = Math.max(4, Math.max(stampB.w, stampB.h) * 0.9);
+    const gap = Math.max(2, Math.max(stampB.w, stampB.h) * ((store.opts as any).stampGap ?? 0.9));
     let d = Math.hypot(e.x - stampLast.x, e.y - stampLast.y);
     while (d >= gap) { const t = gap / d; stampAt({ x: stampLast.x + (e.x - stampLast.x) * t, y: stampLast.y + (e.y - stampLast.y) * t }); d -= gap; }
   },

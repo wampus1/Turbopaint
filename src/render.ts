@@ -1,4 +1,4 @@
-import { Doc, Item, Layer, Page, Paint, fontCss, Effect, PatternPaint, CustomPattern, PathItem, SubPath, Mat } from './model';
+import { Doc, Item, Layer, Page, Paint, fontCss, Effect, PatternPaint, CustomPattern, PathItem, SubPath, Mat, TextItem } from './model';
 import { itemSig } from './fastjson';
 import { itemSub, matStr, subToD as subToDRaw, isIdentity, subBounds, decimateSub, clipSubToRect, mul, inv, transformSub } from './geom';
 import { subJSONKey } from './fastjson';
@@ -312,7 +312,7 @@ class Ctx {
           const ff = esc(fontCss(it.font));
           return `<text${idA}${tr} xml:space="preserve" font-family="${ff}" font-size="${it.size}" font-weight="${it.weight}"${it.italic ? ' font-style="italic"' : ''}${it.ls ? ` letter-spacing="${it.ls}"` : ''}${anchor}${this.fillAttrs(it)}${this.strokeAttrs(it, { join: 'round' })} paint-order="stroke"${this.common(it)}><textPath href="#${pid}" startOffset="${off}%">${esc(it.text.replace(/\n/g, ' '))}</textPath></text>`;
         }
-        const lines = it.text.split('\n');
+        const lines = wrapText(it);
         const anchor = it.align === 'start' ? '' : ` text-anchor="${it.align}"`;
         const tsp = lines.map((l, i) => `<tspan x="0" dy="${i === 0 ? it.size * 0.85 : it.size * it.lh}">${esc(l) || ' '}</tspan>`).join('');
         const ff = esc(fontCss(it.font));
@@ -606,4 +606,44 @@ export function syncDocPatterns(doc: Doc) {
     const resolved: CustomPattern = { ...p, name: page.name, vb: t.vb, body: t.body, colored: true };
     customPatterns.set(p.id, resolved);
   }
+}
+
+// ---------- wrapping text boxes ----------
+let measureCtx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null = null;
+const wrapCache = new Map<string, string[]>();
+/** The text's lines, wrapped to its box width when it has one (words move to the next line; long words break). */
+export function wrapText(it: TextItem): string[] {
+  const raw = it.text.split('\n');
+  if (!it.bw || it.bw <= 0) return raw;
+  const key = [it.font, it.size, it.weight, it.italic ? 1 : 0, it.ls, it.bw, it.text].join('|');
+  const hit = wrapCache.get(key); if (hit) return hit;
+  if (!measureCtx) {
+    const c: any = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(1, 1) : typeof document !== 'undefined' ? document.createElement('canvas') : null;
+    measureCtx = c ? c.getContext('2d') : null;
+  }
+  const ctx = measureCtx; if (!ctx) return raw;
+  ctx.font = `${it.italic ? 'italic ' : ''}${it.weight} ${it.size}px ${fontCss(it.font)}`;
+  const width = (s: string) => ctx.measureText(s).width + (it.ls || 0) * s.length;
+  const out: string[] = [];
+  for (const para of raw) {
+    const words = para.split(/(\s+)/);
+    let line = '';
+    for (const w of words) {
+      if (!w) continue;
+      const tryLine = line + w;
+      if (width(tryLine.trimEnd()) <= it.bw || !line.trim()) {
+        // a single word wider than the box is broken into pieces that fit
+        if (!line.trim() && width(w) > it.bw && /\S/.test(w)) {
+          let piece = '';
+          for (const ch of w) { if (width(piece + ch) > it.bw && piece) { out.push(piece); piece = ''; } piece += ch; }
+          line = piece; continue;
+        }
+        line = tryLine;
+      } else { out.push(line.trimEnd()); line = /\s/.test(w) ? '' : w; }
+    }
+    out.push(line.trimEnd());
+  }
+  if (wrapCache.size > 500) wrapCache.clear();
+  wrapCache.set(key, out);
+  return out;
 }

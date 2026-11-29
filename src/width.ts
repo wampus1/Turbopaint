@@ -3,7 +3,8 @@ import { SubPath } from './model';
 import { subJSON } from './fastjson';
 import { paper, toPaper, simplifyTo } from './geom';
 
-export interface WidthPt { t: number; w: number }
+/** A width point: `w` is the width multiplier; `l` / `r` (optional) override one side (left = the path's normal side). */
+export interface WidthPt { t: number; w: number; l?: number; r?: number }
 
 export const WIDTH_PROFILES: Record<string, WidthPt[]> = {
   'Uniform': [],
@@ -16,15 +17,16 @@ export const WIDTH_PROFILES: Record<string, WidthPt[]> = {
   'Wave': [{ t: 0, w: 0.5 }, { t: 0.2, w: 1.4 }, { t: 0.4, w: 0.5 }, { t: 0.6, w: 1.4 }, { t: 0.8, w: 0.5 }, { t: 1, w: 1.2 }],
 };
 
-/** Width multiplier at position t (0..1) with smooth interpolation between points. */
-export function widthAt(wp: WidthPt[], t: number): number {
+/** Width multiplier at position t (0..1) with smooth interpolation between points (`side`: one side's own value). */
+export function widthAt(wp: WidthPt[], t: number, side?: 'l' | 'r'): number {
   if (!wp.length) return 1;
   const pts = [...wp].sort((a, b) => a.t - b.t);
-  if (t <= pts[0].t) return pts[0].w;
-  if (t >= pts[pts.length - 1].t) return pts[pts.length - 1].w;
+  const v = (p: WidthPt) => (side ? p[side] ?? p.w : p.w);
+  if (t <= pts[0].t) return v(pts[0]);
+  if (t >= pts[pts.length - 1].t) return v(pts[pts.length - 1]);
   for (let i = 0; i < pts.length - 1; i++) {
     const a = pts[i], b = pts[i + 1];
-    if (t >= a.t && t <= b.t) { const k = (t - a.t) / (b.t - a.t || 1); const s = k * k * (3 - 2 * k); return a.w + (b.w - a.w) * s; }
+    if (t >= a.t && t <= b.t) { const k = (t - a.t) / (b.t - a.t || 1); const s = k * k * (3 - 2 * k); return v(a) + (v(b) - v(a)) * s; }
   }
   return 1;
 }
@@ -45,8 +47,9 @@ export function widthOutlineD(sub: SubPath[], sw: number, wp: WidthPt[], cap: st
       const o = Math.min(L, (L * i) / N);
       const pt = path.getPointAt(o), n = path.getNormalAt(o);
       if (!pt || !n) continue;
-      const w = (sw * Math.max(0, widthAt(wp, i / N))) / 2;
-      left.push(pt.add(n.multiply(w))); right.push(pt.subtract(n.multiply(w)));
+      const sided = wp.some(q => q.l !== undefined || q.r !== undefined);
+      const wl = (sw * Math.max(0, widthAt(wp, i / N, sided ? 'l' : undefined))) / 2, wr = sided ? (sw * Math.max(0, widthAt(wp, i / N, 'r'))) / 2 : wl;
+      left.push(pt.add(n.multiply(wl))); right.push(pt.subtract(n.multiply(wr)));
     }
     const ring = (ps: paper.Point[], closed: boolean) => {
       const p = new paper.Path({ segments: ps, closed, insert: false } as any);

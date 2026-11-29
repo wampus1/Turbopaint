@@ -8,7 +8,7 @@ export interface ToolOpts {
   /** Line / Pen dashes */ lineDash?: 'solid' | 'dash' | 'dot'; /** Pen: clicks make a smooth curve */ penCurve?: boolean; /** Polygon tool's shape: polygon, arrow, speech bubble or heart */ polyKind?: 'polygon' | 'arrow' | 'bubble' | 'heart'; brushSize: number; brushSmoothing: number; brushTaper: number; brushPressure: boolean; brushMerge: boolean;
   brushInside: boolean; symmetry: 'off' | 'x' | 'y' | 'xy' | 'radial'; symmetryN: number;
   eraserSize: number; eraserMode: 'shapes' | 'all';
-  shadeSize: number; shadeAmount: number; shadeMode: 'shadow' | 'light'; shadeBlend: 'normal' | 'multiply' | 'screen' | 'overlay' | 'soft-light'; shadeSoft: number;
+  shadeSize: number; shadeAmount: number; shadeMode: 'shadow' | 'light' | 'auto'; shadeBlend: 'normal' | 'multiply' | 'screen' | 'overlay' | 'soft-light'; shadeSoft: number;
   shadeAcross: boolean; shadeUnified: boolean; shadeStyle: 'solid' | 'hatch' | 'crosshatch' | 'dots' | 'stipple';
   blendSteps: number;
   smoothSize: number; smoothStrength: number; lassoSelect: boolean; brushNib: 'round' | 'flat'; nibAngle: number; nibThin: number;
@@ -278,8 +278,11 @@ class Store {
   /** Call after mutating the document to record an undo step. */
   /** Called before anything is recorded (a tool's temporary preview puts the drawing back first). */
   beforeCommit: (() => void) | null = null;
+  /** Run on every commit before it's recorded (e.g. connector lines following the shapes they're attached to). */
+  commitHooks: (() => void)[] = [];
   commit(label: string) {
     this.beforeCommit?.();
+    for (const f of this.commitHooks) f();
     const s = this.snap();
     if (snapEq(s, this.current)) { this.emit('doc'); return; }
     this.undoStack.push({ label, snap: this.current, sel: [...this.selection], page: this.pageIdx });

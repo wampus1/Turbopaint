@@ -1,9 +1,9 @@
 import { registerTool, PEvt, Tool } from './tool';
 import { store } from '../store';
 import { I } from '../ui/icons';
-import { hitTest, lastPointer, requestOverlay, zoomAt, zoomToRect } from '../canvas';
+import { hitTest, lastPointer, requestOverlay, zoomAt, zoomToRect, isSpaceDown } from '../canvas';
 import { label, fmt, sp, setCursor, rectScreen, backToSelect, angleStep, addSymmetryCopies } from './helpers';
-import { blendShapes, blendPreview, basePaintColor, clipBaseId, svgToCanvas } from '../ops';
+import { blendShapes, blendPreview, basePaintColor, clipBaseId, svgToCanvas, toast } from '../ops';
 import { pageToSVG } from '../render';
 import { fillLineArt, perspectiveSnap } from './detail';
 import { Pt, P, snapAngle, ptsBounds, inv, ap, mul } from '../geom';
@@ -118,11 +118,56 @@ registerTool(shapeTool('polygon', 'Polygon', 'y', I.polygon));
 registerTool(shapeTool('star', 'Star', 'shift+y', I.star));
 
 // ---------- line ----------
-let lStart: Pt | null = null, lCur: Pt | null = null;
-function arrowHead(tip: Pt, from: Pt, size: number): SubPath {
+let lStart: Pt | null = null, lCur: Pt | null = null, lOrigin: Pt | null = null;
+let lConnA: { id: string; x: number; y: number } | null = null, lConnB: { id: string; x: number; y: number } | null = null;
+/** An arrowhead at `tip`: open (two strokes), triangle (filled), dot or bar. */
+export function arrowHead(tip: Pt, from: Pt, size: number, style = 'open'): SubPath {
   const a = Math.atan2(tip.y - from.y, tip.x - from.x), sp1 = 0.5;
-  return { closed: false, pts: [P(tip.x - Math.cos(a - sp1) * size, tip.y - Math.sin(a - sp1) * size), P(tip.x, tip.y), P(tip.x - Math.cos(a + sp1) * size, tip.y - Math.sin(a + sp1) * size)] };
+  if (style === 'dot') {
+    const r = size * 0.35, K = 0.5523 * r;
+    return { closed: true, pts: [P(tip.x + r, tip.y, 0, -K, 0, K, 'sym'), P(tip.x, tip.y + r, K, 0, -K, 0, 'sym'), P(tip.x - r, tip.y, 0, K, 0, -K, 'sym'), P(tip.x, tip.y - r, -K, 0, K, 0, 'sym')] };
+  }
+  if (style === 'bar') { const nx = -Math.sin(a) * size * 0.45, ny = Math.cos(a) * size * 0.45; return { closed: false, pts: [P(tip.x - nx, tip.y - ny), P(tip.x + nx, tip.y + ny)] }; }
+  const pts = [P(tip.x - Math.cos(a - sp1) * size, tip.y - Math.sin(a - sp1) * size), P(tip.x, tip.y), P(tip.x - Math.cos(a + sp1) * size, tip.y - Math.sin(a + sp1) * size)];
+  return { closed: style === 'triangle', pts };
 }
+/** Arrowhead size for an outline width (Line mode bar: Size multiplies it). */
+const headSize = (sw: number) => (sw * 3 + 6) * ((store.opts as any).arrowSize ?? 1);
+/** Rebuilds a line's arrowheads from its main stroke (after a connector end moved). */
+export function rebuildHeads(it: PathItem) {
+  const h = it.heads; const main = it.sub[0]; if (!h || !main || main.pts.length < 2) return;
+  const a = main.pts[0], b = main.pts[main.pts.length - 1];
+  it.sub = [main];
+  if (h.end) it.sub.push(arrowHead(b, main.pts[main.pts.length - 2], h.size, h.style));
+  if (h.start) it.sub.push(arrowHead(a, main.pts[1], h.size, h.style));
+}
+// ---------- connectors: line ends attached to shapes follow them ----------
+/** The shape under a point that a line end can attach to (not the line being drawn, not other lines). */
+function attachTarget(e: Pt & { sx: number; sy: number }): { id: string; x: number; y: number } | null {
+  if (!store.opts.lineConnect) return null;
+  const id = hitTest(e.sx, e.sy, { deep: true }); const it = id ? store.get(id) : null;
+  if (!it || it.locked || (it.type === 'path' && (it.conn || itemSub(it).every(sb => !sb.closed)))) return null;
+  const l = ap(inv(store.worldMatrix(it.id)), e.x, e.y);
+  return { id: it.id, x: l.x, y: l.y };
+}
+store.commitHooks.push(() => {
+  // connectors whose shapes moved, turned or changed size: their ends go back onto the shapes
+  for (const { item } of store.allItemsFlat()) {
+    if (item.type !== 'path' || !item.conn) continue;
+    const it = item as PathItem, main = it.sub[0]; if (!main || main.pts.length < 2 || it.shape) continue;
+    const Wi = inv(store.worldMatrix(it.id));
+    let moved = false;
+    for (const end of ['a', 'b'] as const) {
+      const c = it.conn![end]; if (!c) continue;
+      const tgt = store.get(c.id); if (!tgt) { delete it.conn![end]; continue; }
+      const w = ap(store.worldMatrix(c.id), c.x, c.y), l = ap(Wi, w.x, w.y);
+      const n = end === 'a' ? main.pts[0] : main.pts[main.pts.length - 1];
+      if (Math.abs(n.x - l.x) > 1e-6 || Math.abs(n.y - l.y) > 1e-6) { n.x = l.x; n.y = l.y; moved = true; }
+    }
+    if (!it.conn!.a && !it.conn!.b) delete it.conn;
+    if (moved) rebuildHeads(it);
+  }
+});
 // Lines snap onto the ends of open paths: starting at an end extends that path, ending on an end joins
 // the two into one object (or closes it), and every joint is an ordinary point for the Reshape tool.
 interface EndRef { id: string; s: number; end: 'start' | 'end'; p: Pt }
@@ -183,14 +228,19 @@ function connectLine(at: EndRef, to: Pt, join: EndRef | null) {
 }
 registerTool({
   id: 'line', label: 'Line', key: 'l', icon: I.line, cursor: 'crosshair',
-  hint: 'Drag to draw a line · Start or end on the end of another line to connect them into one object · Shift snaps the angle · Arrowheads in the mode bar',
+  hint: 'Drag to draw a line · Start or end on the end of another line to connect them into one object · Start or end on a shape to attach it (it follows the shape) · Shift snaps the angle · Alt draws from the centre · Arrowheads in the mode bar',
   down(e) {
     lAttach = store.opts.lineArrowEnd || store.opts.lineArrowStart ? null : nearEnd(e);
     lStart = lAttach ? lAttach.p : snapPoint(e, [], e.ctrl); lCur = lStart; lJoin = null;
+    lOrigin = lStart; lConnA = lAttach ? null : attachTarget(e); lConnB = null;
   },
   move(e) {
     lJoin = store.opts.lineArrowEnd || store.opts.lineArrowStart ? null : nearEnd(e, lAttach);
     lCur = lJoin ? lJoin.p : e.shift && lStart ? snapAngle(lStart, e, angleStep()) : lStart && !e.ctrl ? perspectiveSnap(lStart, snapPoint(e, [], e.ctrl)) : snapPoint(e, [], e.ctrl);
+    // Alt: the press point is the line's middle
+    if (lOrigin && !lAttach) lStart = e.alt && lCur ? { x: 2 * lOrigin.x - lCur.x, y: 2 * lOrigin.y - lCur.y } : lOrigin;
+    lConnB = lJoin || e.alt ? null : attachTarget(e);
+    if (e.alt) lConnA = null;
   },
   hover(e) { const h = nearEnd(e); if (JSON.stringify(h) !== JSON.stringify(lHoverEnd)) { lHoverEnd = h; requestOverlay(); } },
   up() {
@@ -207,13 +257,19 @@ registerTool({
     const sw = store.strokeWidth || 4;
     const sub: SubPath[] = [{ closed: false, pts: [P(lStart.x, lStart.y), P(lCur.x, lCur.y)] }];
     const arrows = store.opts.lineArrowEnd || store.opts.lineArrowStart;
-    if (store.opts.lineArrowEnd) sub.push(arrowHead(lCur, lStart, sw * 3 + 6));
-    if (store.opts.lineArrowStart) sub.push(arrowHead(lStart, lCur, sw * 3 + 6));
+    const style = (store.opts as any).arrowStyle || 'open', hs = headSize(sw);
+    if (store.opts.lineArrowEnd) sub.push(arrowHead(lCur, lStart, hs, style));
+    if (store.opts.lineArrowStart) sub.push(arrowHead(lStart, lCur, hs, style));
     const stroke: Paint = store.stroke.t === 'none' ? (store.fill.t === 'none' ? solid('#000000ff') : JSON.parse(JSON.stringify(store.fill))) : store.defaultStroke();
-    const it = newPath(sub, NONE, stroke.t === 'none' ? solid('#000000ff') : stroke, sw, 'Line');
-    if (arrows) it.arrows = true;
+    const ink = stroke.t === 'none' ? solid('#000000ff') : stroke;
+    // filled heads: the whole line gets the outline colour as its fill (a two-point line has no area to fill)
+    const it = newPath(sub, arrows && (style === 'triangle' || style === 'dot') ? JSON.parse(JSON.stringify(ink)) : NONE, ink, sw, 'Line');
+    if (arrows) { it.arrows = true; it.heads = { start: !!store.opts.lineArrowStart, end: !!store.opts.lineArrowEnd, style, size: hs }; }
     applyDash(it, store.opts.lineDash);
     const pi = parentInv(); if (pi) it.sub = it.sub.map(s => ({ ...s, pts: s.pts.map(p => { const q = ap(pi, p.x, p.y); return { ...p, x: q.x, y: q.y }; }) }));
+    // ends that start or finish on a shape stay attached to it
+    if (lConnA || lConnB) it.conn = { ...(lConnA ? { a: lConnA } : {}), ...(lConnB ? { b: lConnB } : {}) };
+    lConnA = lConnB = null; lOrigin = null;
     container().push(it);
     addSymmetryCopies(it, container());
     lStart = lCur = null; clearGuides();
@@ -227,6 +283,8 @@ registerTool({
       const a = sp(lStart), b = sp(lCur);
       s += `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" class="ov-preview" style="stroke-width:${Math.max(1, (store.strokeWidth || 4) * store.view.zoom)}"/>`;
       s += ring(lAttach, 'from') + ring(lJoin, 'to');
+      // attaching to shapes: a small square where each attached end will hold on
+      for (const c of [lConnA && lStart, lConnB && lCur]) if (c) { const q = sp(c); s += `<rect x="${q.x - 4}" y="${q.y - 4}" width="8" height="8" class="ov-end to"/>`; }
       const deg = Math.round((Math.atan2(-(lCur.y - lStart.y), lCur.x - lStart.x) * 180) / Math.PI);
       s += label(b.x, b.y + 16, lJoin ? (lAttach && lJoin.id === lAttach.id && lJoin.s === lAttach.s ? 'close shape' : 'join') : `${fmt(Math.hypot(lCur.x - lStart.x, lCur.y - lStart.y))} px · ${deg}°`);
     } else s += ring(lHoverEnd, 'from');
@@ -270,7 +328,7 @@ function openEndAt(e: PEvt): { id: string; s: number; first: boolean } | null {
   }
   return null;
 }
-let penDrag: { idx: number; start: Pt; alt: boolean } | null = null;
+let penDrag: { idx: number; start: Pt; alt: boolean; last?: Pt } | null = null;
 let penHover: Pt | null = null;
 let penPath0: { id: string | null; s?: number } | null = null;
 function penFinish(close: boolean) {
@@ -308,7 +366,7 @@ function penFinish(close: boolean) {
 }
 registerTool({
   id: 'pen', label: 'Pen', key: 'p', icon: I.pen, cursor: 'crosshair',
-  hint: 'Click for corners, drag for curves (Curve mode: clicks make a smooth curve) · Start on the end of an open line to continue it · Click the first point to close · Enter/Esc finishes · Alt+drag breaks the handle · Shift snaps to 45°',
+  hint: 'Click for corners, drag for curves (Curve mode: clicks make a smooth curve) · Hold Space while dragging to move the point · Backspace removes the last point · Start on the end of an open line to continue it · Click the first point to close · Enter/Esc finishes · Alt+drag breaks the handle · Shift snaps to 45°',
   down(e) {
     let p: Pt = snapPoint(e, [], e.ctrl);
     if (!penPath) {
@@ -337,6 +395,14 @@ registerTool({
   move(e) {
     if (!penPath || !penDrag) return;
     const n = penPath.pts[penDrag.idx];
+    // holding Space while dragging moves the point itself (as in Illustrator), the handle keeps its shape
+    if (isSpaceDown()) {
+      const lp = penDrag.last || e; const mx = e.x - lp.x, my = e.y - lp.y;
+      n.x += mx; n.y += my; penDrag.start = { x: penDrag.start.x + mx, y: penDrag.start.y + my }; penDrag.last = { x: e.x, y: e.y };
+      if (store.opts.penCurve) autoSmooth(penPath.pts, false);
+      return;
+    }
+    penDrag.last = { x: e.x, y: e.y };
     const dx = e.x - penDrag.start.x, dy = e.y - penDrag.start.y;
     if (Math.hypot(dx, dy) * store.view.zoom < 2) return;
     n.ox = dx; n.oy = dy;
@@ -367,7 +433,13 @@ registerTool({
       else { const a = pts[i - 1]; const c1 = sp({ x: a.x + a.ox, y: a.y + a.oy }), c2 = sp({ x: p.x + p.ix, y: p.y + p.iy }); d += `C${c1.x} ${c1.y} ${c2.x} ${c2.y} ${q.x} ${q.y}`; }
     });
     s += `<path d="${d}" class="ov-preview"/>`;
-    if (penHover && !penDrag) {
+    if (penHover && !penDrag && store.opts.penCurve) {
+      // Curve mode: how the curve will run through the next click (the last two segments as they'd become)
+      const tmp = pts.map(q => ({ ...q })); tmp.push(P(penHover.x, penHover.y, 0, 0, 0, 0, 'auto')); autoSmooth(tmp, false);
+      let rd = '';
+      for (let i = Math.max(1, tmp.length - 2); i < tmp.length; i++) { const a = tmp[i - 1], b = tmp[i]; const q0 = sp(a), c1 = sp({ x: a.x + a.ox, y: a.y + a.oy }), c2 = sp({ x: b.x + b.ix, y: b.y + b.iy }), q1 = sp(b); rd += `M${q0.x} ${q0.y}C${c1.x} ${c1.y} ${c2.x} ${c2.y} ${q1.x} ${q1.y}`; }
+      s += `<path d="${rd}" class="ov-rubber"/>`;
+    } else if (penHover && !penDrag) {
       const a = pts[pts.length - 1]; const q = sp(a), h = sp(penHover), c1 = sp({ x: a.x + a.ox, y: a.y + a.oy });
       s += `<path d="M${q.x} ${q.y}C${c1.x} ${c1.y} ${h.x} ${h.y} ${h.x} ${h.y}" class="ov-rubber"/>`;
     }
@@ -466,8 +538,10 @@ registerTool({
   activate() { store.beforeCommit = restoreFillPreview; },
   deactivate() { restoreFillPreview(); if (store.beforeCommit === restoreFillPreview) store.beforeCommit = null; fillHover = null; },
   leave() { restoreFillPreview(); fillHover = null; },
-  hint: 'Click a shape to fill it · Shift+click sets the outline · Alt+click fills the enclosed region formed by overlapping shapes as a new shape',
+  hint: 'Click a shape to fill it · Shift+click sets the outline · Ctrl+click recolours every shape of that colour · Gradients start where you click · Alt+click fills the enclosed region formed by overlapping shapes as a new shape',
   down(e) {
+    // the hovered shape is shown in its preview colour on a layer the pointer passes through: remember it
+    const hovered = fillHover ? { id: fillHover, onStroke: fillOnStroke } : null;
     restoreFillPreview(); fillHover = null;
     const paintP = store.fill;
     if (e.alt || store.opts.fillRegion) {
@@ -480,9 +554,9 @@ registerTool({
       return;
     }
     // between lines (line art), fill the enclosed area as a new shape under the lines
-    const hitObj = hitTest(e.sx, e.sy, { deep: true });
+    const hitObj = hitTest(e.sx, e.sy, { deep: true }) || hovered?.id;
     if (!hitObj && fillLineArt(e)) return;
-    const t = fillTarget(e);
+    const t = fillTarget(e) || (hovered && store.get(hovered.id) ? hovered : null);
     if (!t) {
       if (e.x >= 0 && e.y >= 0 && e.x <= store.page.w && e.y <= store.page.h && e.ctrl) { store.page.bg = paintP.t === 'solid' ? paintP.c : null; store.commit('Background'); return; }
       backToSelect();
@@ -490,7 +564,30 @@ registerTool({
     }
     const it = store.get(t.id)!;
     const which = e.shift || store.opts.fillMode === 'stroke' || t.onStroke ? 'stroke' : 'fill';
-    applyPaint(it, which, which === 'stroke' ? (store.stroke.t === 'none' ? paintP : store.stroke) : paintP);
+    let paint: Paint = which === 'stroke' ? (store.stroke.t === 'none' ? paintP : store.stroke) : paintP;
+    // Ctrl+click: every shape with the same colour as this one gets the new colour (recolouring a costume)
+    const old = (it as PathItem)[which] as Paint | undefined;
+    if (e.ctrl && old && old.t === 'solid') {
+      const key = normHex(old.c); let n = 0;
+      for (const { item } of store.allItemsFlat()) {
+        if (item.type !== 'path' || item.locked) continue;
+        const cur = (item as PathItem)[which]; if (cur.t === 'solid' && normHex(cur.c) === key) { applyPaint(item, which, paint); n++; }
+      }
+      store.commit(which === 'fill' ? 'Fill same colour' : 'Outline same colour');
+      toast(`Recoloured ${n} shape${n === 1 ? '' : 's'}`);
+      return;
+    }
+    // a gradient starts where you click (radial: centred there) and runs across the shape
+    if ((paint.t === 'linear' || paint.t === 'radial') && it.type === 'path') {
+      const u = toUnit(it.id, e);
+      if (u.x >= 0 && u.x <= 1 && u.y >= 0 && u.y <= 1) {
+        const g = JSON.parse(JSON.stringify(paint));
+        if (paint.t === 'radial') { const r = Math.hypot(g.x2 - g.x1, g.y2 - g.y1) || 0.5; g.x1 = u.x; g.y1 = u.y; g.x2 = u.x + r; g.y2 = u.y; }
+        else if (Math.hypot(u.x - 0.5, u.y - 0.5) > 0.08) { g.x1 = u.x; g.y1 = u.y; g.x2 = 1 - u.x; g.y2 = 1 - u.y; }
+        paint = g;
+      }
+    }
+    applyPaint(it, which, paint);
     store.commit(which === 'fill' ? 'Fill' : 'Outline colour');
   },
   hover(e) {
@@ -534,10 +631,30 @@ function fromUnit(id: string, u: Pt) {
   const o = localBoxWorld(id); if (!o) return { x: 0, y: 0 };
   return ap(o.W, o.lb.x + u.x * o.lb.w, o.lb.y + u.y * o.lb.h);
 }
+/**
+ * One gradient across several selected shapes: each gets its own (bounding-box) gradient, worked out so its
+ * colour bands line up exactly with the one dragged across the page, so they read as one continuous gradient.
+ */
+function spreadGradient(type: 'linear' | 'radial', stops: { o: number; c: string }[], a: Pt, b: Pt, ids: string[]) {
+  for (const id of ids) {
+    const it = store.get(id); if (!it || (it.type !== 'path' && it.type !== 'text')) continue;
+    const o = localBoxWorld(id); if (!o || !o.lb.w || !o.lb.h) continue;
+    const Wi = inv(o.W), la = ap(Wi, a.x, a.y), lbp = ap(Wi, b.x, b.y);
+    const u1 = { x: (la.x - o.lb.x) / o.lb.w, y: (la.y - o.lb.y) / o.lb.h };
+    const vx = lbp.x - la.x, vy = lbp.y - la.y, v2 = vx * vx + vy * vy || 1;
+    let u2: Pt;
+    if (type === 'linear') {
+      // bands perpendicular to the drag on the page: in the box's unit square that's the direction Aᵀv/|v|²
+      const gx = (o.lb.w * vx) / v2, gy = (o.lb.h * vy) / v2, g2 = gx * gx + gy * gy || 1;
+      u2 = { x: u1.x + gx / g2, y: u1.y + gy / g2 };
+    } else u2 = { x: u1.x + Math.sqrt(v2) / o.lb.w, y: u1.y };
+    (it as PathItem).fill = { t: type, stops: JSON.parse(JSON.stringify(stops)), x1: u1.x, y1: u1.y, x2: u2.x, y2: u2.y };
+  }
+}
 function gradTarget(): PathItem | null { const s = store.selected()[0]; return s && (s.type === 'path' || s.type === 'text') ? s as PathItem : null; }
 registerTool({
   id: 'gradient', label: 'Gradient', key: 'g', icon: I.gradient, cursor: 'crosshair',
-  hint: 'Drag across a shape to set the direction · Drag the end dots to adjust · Click the line to add a colour stop, drag stops to move them · Alt+click or Delete removes a stop · Double-click a stop to give it the Fill colour · Shift snaps the angle · Alt: radial',
+  hint: 'Drag across a shape to set the direction (with several shapes selected, one gradient runs across them all) · Drag the end dots to adjust · Click the line to add a colour stop, drag stops to move them · Alt+click or Delete removes a stop · Double-click a stop to give it the Fill colour · Shift snaps the angle · Alt: radial',
   down(e) {
     const t = gradTarget();
     if (t && (t.fill.t === 'linear' || t.fill.t === 'radial')) {
@@ -595,6 +712,9 @@ registerTool({
         : [{ o: 0, c: normHex(base.t === 'solid' ? base.c : '#000000ff') }, { o: 1, c: (() => { const c = parseColor(base.t === 'solid' ? base.c : '#000000ff'); return toHex({ ...c, a: 0 }); })() }];
       const type = e.alt ? 'radial' : store.opts.gradientType;
       it.fill = { t: type, stops, x1: s.x, y1: s.y, x2: u.x, y2: u.y };
+      // several shapes selected: the gradient runs across all of them
+      const others = store.selection.filter(x => x !== it.id);
+      if (others.length) { spreadGradient(type, stops, gDrag.start, gDrag.cur, store.selection); store.live(store.selection); return; }
     } else if (it.fill.t === 'linear' || it.fill.t === 'radial') {
       if (gDrag.which === 'p1') { it.fill.x1 = u.x; it.fill.y1 = u.y; } else { it.fill.x2 = u.x; it.fill.y2 = u.y; }
     }
@@ -641,10 +761,14 @@ export async function sampleVisible(pt: Pt): Promise<string | null> {
   const box = { x: pt.x - r, y: pt.y - r, w: 2 * r, h: 2 * r };
   const svg = pageToSVG(store.doc, store.page, { bg: true, box, outScale: z });
   const c = await svgToCanvas(svg, n, n, null);
-  const d = c.getContext('2d')!.getImageData(Math.floor(n / 2), Math.floor(n / 2), 1, 1).data;
-  if (d[3] === 0) return null;
+  // the mode bar's sample size: one pixel, or the average of a 3×3 / 5×5 / 9×9 patch (for textured art)
+  const k = Math.max(1, Math.min(n, (store.opts as any).eyedropArea || 1)), o = Math.floor((n - k) / 2);
+  const d = c.getContext('2d')!.getImageData(o, o, k, k).data;
+  let sr = 0, sg = 0, sb = 0, sa = 0;
+  for (let i = 0; i < d.length; i += 4) { const w = d[i + 3]; sr += d[i] * w; sg += d[i + 1] * w; sb += d[i + 2] * w; sa += w; }
+  if (sa === 0) return null;
   // canvas pixels are premultiplied-free RGBA here; keep the alpha (e.g. a 50% shape over a transparent page)
-  return toHex({ r: d[0], g: d[1], b: d[2], a: d[3] / 255 });
+  return toHex({ r: sr / sa, g: sg / sa, b: sb / sa, a: sa / (k * k) / 255 });
 }
 registerTool({
   id: 'eyedropper', label: 'Eyedropper', key: 'i', icon: I.eyedropper, cursor: 'crosshair',
@@ -680,9 +804,10 @@ registerTool({
         void sampleVisible({ x: e.x, y: e.y }).then(vis => {
           const col = vis || (it.type === 'path' || it.type === 'text' ? (it.fill.t === 'none' ? null : basePaintColor(it.fill)) : null);
           if (!col) return;
+          store.pushRecent(normHex(col));
           if (eyedropperCallback) { eyedropperCallback(col, e); return; }
           if (e.alt) { store.selected().forEach(t => applyPaint(t, 'fill', solid(col))); store.commit('Apply colour'); return; }
-          store.fill = solid(col); store.emit('paint');
+          store.fill = solid(col); store.emit('paint'); store.emit('opts');
         });
         return;
       }
