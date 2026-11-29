@@ -102,6 +102,12 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
   - **Symmetry** (mirror, quad or radial) works for shapes, lines and pen paths as well as brushes.
   - **Text**: put text on a path, Title style (thick outline and shadow), and convert text to shapes.
   - **Tool presets**: save and recall a tool's settings from its mode bar.
+- **Quick wheels:**
+  - **Tool wheel:** hold the left button still on the canvas (about ⅓ s) to open a wheel of the current tool's modes and settings, such as size, pressure, merge, symmetry, arrowheads or sides.
+  - **Project wheel:** the right button opens project-wide settings: undo / redo, fit view, grid, snapping, onion skin, turn view, outline view, new costume, export. Its **Menu…** slice has the full right-click menu.
+  - **Choosing:** flick towards a slice and let go to pick it. Or let go in the middle and click slices; steppers like Bigger stay open for repeated clicks. Esc, the middle or a click outside closes it.
+  - **Where a hold opens it:** drawing tools open it wherever you hold still; anything the press already did is undone. Select, Reshape, Pen and Gradient open it only on empty canvas, so pressing on an object and pausing before you drag still works. Spray never opens it, because holding still builds up paint.
+  - **Preferences:** turn either wheel off, or change the hold time.
 - **More tool upgrades:**
   - **View:**
     - Turn the canvas with Shift+Space+drag. Alt+, and Alt+. turn it in 15° steps, and Alt+0 resets.

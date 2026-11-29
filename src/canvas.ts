@@ -874,15 +874,61 @@ stage.addEventListener('pointerdown', pinStageRect((e: PointerEvent) => {
     cursorUpdate();
     return;
   }
-  if (e.button === 2) return; // context menu handled separately
+  if (e.button === 2) {
+    // right button: the project wheel (the classic menu is one of its slices); off in Preferences: the menu
+    if (store.prefs.radialRight !== false && wheelHooks.project) { e.preventDefault(); stage.releasePointerCapture?.(e.pointerId); wheelHooks.project(e.clientX, e.clientY, ev); }
+    return;
+  }
   // a pen's eraser end (button 5) erases with any tool, as on paper
   if (e.pointerType === 'pen' && (e.button === 5 || (e.buttons & 32))) penErasing = true;
   if (preDown.some(f => f(ev))) { cursorUpdate(); return; }
   pressed = { tool: activeToolId() };
+  armHold(ev, e);
   tools[pressed.tool]?.down?.(ev);
   requestOverlay();
 }));
+
+// ---------- hold the left button still: the current tool's wheel ----------
+/** Set by the UI: open the tool wheel / the project wheel at a screen point. */
+export const wheelHooks: { tool?: (x: number, y: number) => void; project?: (x: number, y: number, e: PEvt) => void } = {};
+let hold: { timer: number; x: number; y: number; tool: string; undo: number; pointerId: number } | null = null;
+// drawing tools: holding still anywhere opens the wheel; the others only on empty canvas, so pressing on an
+// object, pausing and then dragging it still works. Spray builds up while held, so it never opens there.
+const HOLD_ANYWHERE = new Set(['brush', 'pencil', 'eraser', 'shade', 'patternBrush', 'smooth', 'knife', 'lassoFill', 'fill', 'eyedropper', 'colorSpot', 'text', 'rect', 'ellipse', 'polygon', 'star', 'line', 'zoom', 'perspective', 'measure', 'stamp']);
+function holdAllowed(ev: PEvt, e: PointerEvent): boolean {
+  if (store.prefs.radialHold === false || !wheelHooks.tool || e.button !== 0 || ev.shift || ev.alt || ev.ctrl || spaceDown || penErasing) return false;
+  const t = activeToolId(), tool = tools[t];
+  if (t === 'spray' || t === 'hand' || textEditing()) return false;
+  if (tool?.holdOk) return tool.holdOk(ev);
+  if (HOLD_ANYWHERE.has(t)) return true;
+  // on empty canvas only (and away from the selection's box and handles)
+  if (hitTest(ev.sx, ev.sy, { near: true })) return false;
+  const b = store.selectionBounds();
+  if (b) { const a = store.worldToScreen({ x: b.x, y: b.y }), c = store.worldToScreen({ x: b.x + b.w, y: b.y + b.h }), m = 30; if (ev.sx > Math.min(a.x, c.x) - m && ev.sx < Math.max(a.x, c.x) + m && ev.sy > Math.min(a.y, c.y) - m && ev.sy < Math.max(a.y, c.y) + m) return false; }
+  return true;
+}
+function armHold(ev: PEvt, e: PointerEvent) {
+  disarmHold();
+  if (!holdAllowed(ev, e)) return;
+  const delay = Math.max(200, Math.min(1500, store.prefs.radialDelay || 380));
+  hold = { timer: window.setTimeout(fireHold, delay), x: e.clientX, y: e.clientY, tool: store.tool, undo: store.historyLabels.undo.length, pointerId: e.pointerId };
+}
+function disarmHold() { if (hold) { clearTimeout(hold.timer); hold = null; } }
+function fireHold() {
+  const h = hold; hold = null; if (!h || !pressed) return;
+  // undo whatever the press already did (a fill, a dot of paint, a tool switch), then open the wheel
+  const t = tools[pressed.tool];
+  pressed = null;
+  t?.cancel?.();
+  while (store.historyLabels.undo.length > h.undo) store.undo();
+  store.revert();
+  if (store.tool !== h.tool) store.setTool(h.tool);
+  stage.releasePointerCapture?.(h.pointerId);
+  cursorUpdate(); requestOverlay();
+  wheelHooks.tool!(h.x, h.y);
+}
 stage.addEventListener('pointermove', pinStageRect((e: PointerEvent) => {
+  if (hold && Math.hypot(e.clientX - hold.x, e.clientY - hold.y) > 6) disarmHold();
   const ev = mkEvt(e);
   lastPointer = ev;
   posListeners.forEach(f => f(ev));
@@ -907,6 +953,7 @@ stage.addEventListener('pointermove', pinStageRect((e: PointerEvent) => {
   requestOverlay();
 }));
 const endPointer = (e: PointerEvent) => {
+  disarmHold();
   if (!pressed) return;
   const p = pressed; pressed = null;
   if (p.rot) { const d = Math.round(viewRotation().deg); if (d) (window as any).tpToast?.(`View turned ${d}° · Alt+0 resets`); }

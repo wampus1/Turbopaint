@@ -1183,6 +1183,8 @@ export function splitIslands(g: paper.PathItem): paper.PathItem[] {
 }
 void mul;
 
+// a held-still press that turned into the tool wheel: drop the stroke that had begun
+for (const t of [brushTool, pencilTool, patternBrushTool, shadeTool, sprayTool, eraserTool, knifeTool, smoothTool]) t.cancel ??= () => { drawing = false; pts = []; dots = []; clearInterval(sprayTimer); shadeTarget = null; patTarget = null; requestOverlay(); };
 registerTool(brushTool);
 registerTool(pencilTool);
 registerTool(patternBrushTool);

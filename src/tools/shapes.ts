@@ -72,6 +72,7 @@ function shapeTool(id: 'rect' | 'ellipse' | 'polygon' | 'star', lbl: string, key
       return true;
     },
     down(e) { start = snapPoint(e, [], e.ctrl); cur = start; alt = e.alt; shift = e.shift; },
+    cancel() { start = cur = null; clearGuides(); },
     move(e) { cur = snapPoint(e, [], e.ctrl); alt = e.alt; shift = e.shift; },
     up() {
       const it = build(); start = cur = null; clearGuides();
@@ -243,6 +244,7 @@ registerTool({
     if (e.alt) lConnA = null;
   },
   hover(e) { const h = nearEnd(e); if (JSON.stringify(h) !== JSON.stringify(lHoverEnd)) { lHoverEnd = h; requestOverlay(); } },
+  cancel() { lStart = lCur = lOrigin = null; lAttach = lJoin = null; lConnA = lConnB = null; clearGuides(); },
   up() {
     if (!lStart || !lCur || Math.hypot(lCur.x - lStart.x, lCur.y - lStart.y) < 0.5) { lStart = lCur = null; lAttach = lJoin = null; return; }
     // starting on empty space but ending on an end: extend that path backwards instead
@@ -366,6 +368,8 @@ function penFinish(close: boolean) {
 }
 registerTool({
   id: 'pen', label: 'Pen', key: 'p', icon: I.pen, cursor: 'crosshair',
+  // mid-path, a held press is placing a point (and you may pause before dragging its handle): no wheel then
+  holdOk() { return !penPath; },
   hint: 'Click for corners, drag for curves (Curve mode: clicks make a smooth curve) · Hold Space while dragging to move the point · Backspace removes the last point · Start on the end of an open line to continue it · Click the first point to close · Enter/Esc finishes · Alt+drag breaks the handle · Shift snaps to 45°',
   down(e) {
     let p: Pt = snapPoint(e, [], e.ctrl);
@@ -720,6 +724,7 @@ registerTool({
     }
     store.live([it.id]);
   },
+  cancel() { gDrag = null; },
   up() { if (gDrag) { const w = gDrag.which; gDrag = null; store.commit(w === 'stop' ? 'Gradient stop' : 'Gradient'); store.emit('selection'); } },
   dblclick(e) {
     // double-click a stop (or an end) to give it the current Fill colour
@@ -836,6 +841,7 @@ registerTool({
   id: 'zoom', label: 'Zoom', key: 'z', icon: I.zoom, cursor: 'zoom-in',
   hint: 'Click to zoom in · Alt+click zooms out · Drag a box to zoom to it',
   down(e) { zDrag = { start: e, cur: e }; },
+  cancel() { zDrag = null; },
   move(e) { if (zDrag) zDrag.cur = e; },
   up(e) {
     if (!zDrag) return;

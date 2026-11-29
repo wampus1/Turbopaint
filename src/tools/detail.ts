@@ -63,6 +63,7 @@ registerTool({
     lassoFinish(pts);
   },
   hover() { if (poly) requestOverlay(); },
+  cancel() { lasso = []; },
   dblclick() { if (poly) { poly.pop(); finishPoly(); } },
   deactivate() { poly = null; },
   keydown(e) {
@@ -182,6 +183,7 @@ registerTool({
     const it = store.get(id); if (it) { it.blend = store.opts.spotBlend as any; (it as any).spot = true; }
     store.commit('Color spot');
   },
+  cancel() { spot = null; spotEdit = null; },
   hover(e) { const h = spotAt(e); setCursor(this as any, h ? (h.mode === 'move' ? 'move' : 'nwse-resize') : 'crosshair'); requestOverlay(); },
   overlay() {
     const z = store.view.zoom;

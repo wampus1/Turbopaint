@@ -73,6 +73,7 @@ registerTool({
   up() { measuring = false; mPts = []; requestOverlay(); },
   keydown(e) { if (e.key === 'Escape') { ms = null; toSelect(); return true; } return false; },
   deactivate() { ms = null; },
+  cancel() { ms = null; measuring = false; },
   overlay() {
     if (!ms) return '';
     const a = sp(ms.a), b = sp(ms.b), dx = ms.b.x - ms.a.x, dy = ms.b.y - ms.a.y;
@@ -206,6 +207,7 @@ registerTool({
   hint: 'Click to stamp a copy · Drag to stamp a trail · Alt+click picks a new stamp from the canvas · Vary size, angle and colour in the mode bar · Esc: done',
   activate() { stampTake(); if (!stampSrc.length) toast('Alt+click (or just click) something to use as the stamp'); },
   deactivate() { stampSrc = []; stampB = null; },
+  cancel() { stampLast = null; stampIds = []; },
   down(e) {
     if (e.alt || !stampSrc.length) {
       const id = hitTest(e.sx, e.sy, { near: true });

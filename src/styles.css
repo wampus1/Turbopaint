@@ -762,3 +762,20 @@ kbd { font-family: inherit; font-size: 0.625rem; font-weight: bold; padding: 1px
 .play-rc::after { left: -1px; top: -9px; width: 2px; height: 18px; }
 .recent-chips { gap: 3px; }
 .recent-chips .chip { width: 18px; height: 18px; border-radius: 4px; border: 1px solid var(--ui-border); padding: 0; cursor: pointer; }
+/* ---------- radial quick menus ---------- */
+.wheel-layer { position: fixed; inset: 0; z-index: 1000; }
+.wheel { position: absolute; pointer-events: none; animation: wheel-in .12s ease-out; filter: drop-shadow(0 6px 18px #0007); }
+@keyframes wheel-in { from { transform: scale(.82); opacity: 0; } to { transform: none; opacity: 1; } }
+.wheel svg { position: absolute; inset: 0; }
+.wheel .wsl { fill: var(--ui-secondary); stroke: var(--ui-border); stroke-width: 1; transition: fill .06s; }
+.wheel .wsl.on { fill: color-mix(in srgb, var(--accent) 28%, var(--ui-secondary)); }
+.wheel .wsl.hot { fill: var(--accent); }
+.wheel .wsl.dis { fill: var(--ui-primary); }
+.wheel .wmid { fill: var(--ui-primary); stroke: var(--ui-border); }
+.wheel .wlab { position: absolute; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; gap: 2px; text-align: center; font: 600 10.5px/1.15 var(--font); color: var(--text-primary); }
+.wheel .wlab.on { color: var(--text-primary); }
+.wheel .wlab.hot { color: #fff; }
+.wheel .wlab.dis { opacity: .45; }
+.wheel .wic { display: block; height: 16px; }
+.wheel .wic svg { width: 16px !important; height: 16px !important; display: block; position: static; margin: 0; }
+.wheel .wtitle { position: absolute; transform: translate(-50%, -50%); width: 70px; text-align: center; font: 700 10px/1.2 var(--font); color: var(--text-dim); }

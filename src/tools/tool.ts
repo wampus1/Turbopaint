@@ -29,6 +29,8 @@ export interface Tool {
   cancel?(): void;
   /** the pointer left the canvas (hover previews end) */
   leave?(): void;
+  /** may holding the left button still here open the tool wheel? (default: drawing tools anywhere, others on empty canvas) */
+  holdOk?(e: PEvt): boolean;
 }
 
 export const tools: Record<string, Tool> = {};

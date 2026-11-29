@@ -383,6 +383,7 @@ export const directTool: Tool = {
   get hint() { return 'Drag points/handles (they snap to other points; Ctrl: no snap) · Press on a side to add a point and drag it (Alt: a corner) · Ctrl+drag a side to bend it · Drag the dot inside a selected corner to round it · Alt+X splits at points, Ctrl+J joins two ends · ' + (traditional() ? 'Double-click a point to delete it · Alt+click toggles smooth/corner' : 'Double-click a point to toggle smooth · Del removes points') + ' · Alt+drag a handle breaks it'; },
   cursor: 'default',
   activate() { sel = []; },
+  cancel() { drag = null; snapMark = null; },
   deactivate() { sel = []; },
   down(e) {
     const bh = hitBox(e);

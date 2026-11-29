@@ -114,6 +114,7 @@ registerTool({
     editText(it.id, true);
   },
   deactivate() { finishText(); boxDrag = null; },
+  cancel() { boxDrag = null; },
   overlay() {
     if (!boxDrag) return '';
     const a = store.worldToScreen(boxDrag.a), b = store.worldToScreen(boxDrag.b);

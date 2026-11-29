@@ -3,11 +3,12 @@ import { fastJSON } from '../fastjson';
 import { store } from '../store';
 import { I } from './icons';
 import { tools } from '../tools/tool';
-import { stage, fit, zoomAt, zoomTo, posListeners, overlayExtras, hitTest, isPressed, cursorUpdate, requestOverlay, renderDoc, stageRect, stageLocal, viewRotation } from '../canvas';
+import { stage, fit, zoomAt, zoomTo, posListeners, overlayExtras, hitTest, isPressed, cursorUpdate, requestOverlay, renderDoc, stageRect, stageLocal, viewRotation, wheelHooks } from '../canvas';
 import { commands, run, shortcutFor, keysFor, keyLabel, eventKey, cmdMap, rebuildKeyIndex, applyPaintsToSelection, registerToolCommands, KEYMAP_PRESETS, applyKeymapPreset } from '../commands';
 import { paintCss, paintPicker } from './colorpicker';
 import { toast } from '../ops';
 import { normHex } from '../color';
+import { openToolWheel, openProjectWheel } from './wheel';
 import { paintButton, propsEl, layersEl, historyEl, renderProps, renderLayers, renderHistory } from './panels';
 import { modal, promptDialog } from './dialogs';
 import { pageToSVG } from '../render';
@@ -769,8 +770,23 @@ export function buildApp(root: HTMLElement) {
     menu({ x: e.clientX, y: e.clientY }, items);
   };
   (window as any).tpContext = contextMenu;
+  // radial quick menus: hold the left button still for the tool's wheel, the right button for the project wheel
+  const classicMenu = (x: number, y: number) => {
+    const q = stageLocal(x, y);
+    const id = hitTest(q.x, q.y, { near: true });
+    if (id && !store.selection.includes(id)) store.select([id]);
+    contextMenu({ clientX: x, clientY: y } as MouseEvent);
+  };
+  wheelHooks.tool = (x, y) => openToolWheel(x, y);
+  wheelHooks.project = (x, y) => {
+    // right-clicking an object selects it first, so the wheel's and the menu's actions apply to it
+    const q = stageLocal(x, y); const id = hitTest(q.x, q.y, { near: true });
+    if (id && !store.selection.includes(id)) store.select([id]);
+    openProjectWheel(x, y, classicMenu);
+  };
   stage.addEventListener('contextmenu', e => {
     e.preventDefault();
+    if (store.prefs.radialRight !== false) return; // the right button opened the project wheel
     const q = stageLocal(e.clientX, e.clientY);
     const id = hitTest(q.x, q.y, { near: true });
     if (id && !store.selection.includes(id)) store.select([id]);
