@@ -398,7 +398,7 @@ function scheduleWarm() {
 store.on(w => {
   if (w !== 'doc' && w !== 'pages') return;
   whenIdle('warm-pages', () => {
-    const others = store.doc.pages.filter(p => p.id !== store.page.id && !p.pattern && !p.brush && !p.symbol).map(p => p.id);
+    const others = store.doc.pages.filter(p => p.id !== store.page.id && !p.pattern && !p.brush && !p.symbol && !p.effect).map(p => p.id);
     if (!others.length) return;
     const first = store.doc.pages.find(p => p.id === others[0])!;
     warmJob = { epoch: store.dataEpoch, it: warmPage(store.doc, first, renderContextKey(store.doc, store.prefs.outlineView), store.prefs.outlineView), pages: [others[0] + '|D', ...others.slice(1).flatMap(id => [id, id + '|D'])] };

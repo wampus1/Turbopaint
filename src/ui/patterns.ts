@@ -176,7 +176,7 @@ export function applyPattern(p: CustomPattern) {
 // ======================= pattern pages (full-editor pattern making) =======================
 let returnPage: string | null = null;
 /** A costume is an ordinary page (not a pattern tile, brush tip or symbol). */
-export const isCostume = (p: Page) => !p.pattern && !p.brush && !p.symbol;
+export const isCostume = (p: Page) => !p.pattern && !p.brush && !p.symbol && !p.effect;
 // remember where the user came from, so asset pages can always jump straight back
 let curPage = '', prevPage = '', lastCostume = '';
 store.on(w => {
@@ -385,7 +385,7 @@ export function brushFromSelection() {
 /** Turns the current page into a plain costume again (stops it being a pattern, brush or symbol). */
 export function makeCostume(pageId = store.page.id) {
   const page = store.doc.pages.find(p => p.id === pageId); if (!page) return;
-  delete page.pattern; delete page.brush; delete page.symbol;
+  delete page.pattern; delete page.brush; delete page.symbol; delete page.effect;
   if (store.opts.brushTip === 'brush:' + page.id) store.opts.brushTip = 'round';
   store.commit('Make costume'); store.emit('pages'); store.emit('opts');
 }

@@ -24,7 +24,8 @@ export const defaultPatternPaint = (): PatternPaint => ({ t: 'pattern', id: 'dot
 export type EffectType =
   | 'blur' | 'dropShadow' | 'innerShadow' | 'outerGlow' | 'innerGlow' | 'bevel'
   | 'outline' | 'noise' | 'adjust' | 'posterize' | 'distort' | 'colorOverlay' | 'longShadow' | 'motionBlur' | 'halftone'
-  | 'pattern' | 'texture' | 'edgeWear' | 'stipple';
+  | 'pattern' | 'texture' | 'edgeWear' | 'stipple'
+  | 'pixelate' | 'chroma' | 'gradientMap' | 'invert' | 'threshold' | 'edges' | 'sharpen' | 'gooey' | 'custom';
 export interface Effect { id: string; type: EffectType; on: boolean; p: Record<string, number | string> }
 
 export interface PNode {
@@ -72,6 +73,8 @@ export interface PathItem extends BaseItem {
   wp?: { t: number; w: number; l?: number; r?: number }[];
   /** Has arrowhead sub-paths (so it isn't joined onto by the Line tool). */
   arrows?: boolean;
+  /** live shape modifiers (modifiers.ts): drawn on top of the path's own outline */
+  mods?: { id: string; type: string; on: boolean; p: Record<string, number | string> }[];
   /** arrowheads drawn on this line (so they can be rebuilt when a connector end moves) */
   heads?: { start: boolean; end: boolean; style: string; size: number };
   /** connector ends: attached to a shape at a point in that shape's own coordinates; they follow it */
@@ -98,7 +101,7 @@ export interface Layer {
 }
 export type PatternRepeat = 'grid' | 'brick' | 'halfdrop';
 /** `pattern` marks a page as a pattern tile: the editor shows repeats around it and wraps art across its edges. */
-export interface Page { id: string; name: string; w: number; h: number; bg: string | null; layers: Layer[]; /** costume rotation centre (Scratch), page units; the page centre if unset */ rc?: { x: number; y: number }; pattern?: { repeat: PatternRepeat; preview?: boolean }; symbol?: boolean; brush?: boolean; guides?: Guide[]; /** perspective guides: vanishing points in page units */ persp?: { vps: { x: number; y: number }[]; on: boolean } }
+export interface Page { id: string; name: string; w: number; h: number; bg: string | null; layers: Layer[]; /** costume rotation centre (Scratch), page units; the page centre if unset */ rc?: { x: number; y: number }; pattern?: { repeat: PatternRepeat; preview?: boolean }; symbol?: boolean; brush?: boolean; /** an effect costume: a recipe of filter steps (its drawing is the Artwork input), used as a custom effect */ effect?: EffectRecipe; guides?: Guide[]; /** perspective guides: vanishing points in page units */ persp?: { vps: { x: number; y: number }[]; on: boolean } }
 /** A ruler guide: a vertical line at x (o = 'v') or a horizontal line at y (o = 'h'). */
 export interface Guide { o: 'v' | 'h'; v: number }
 /** A user-made repeating tile. `body` is SVG markup drawn in the `vb` viewBox. */
@@ -175,4 +178,20 @@ export function cloneItem<T extends Item>(it: T, freshIds = true): T {
   const c = JSON.parse(JSON.stringify(it)) as T;
   if (freshIds) walkItems([c], x => { x.id = uid(); x.fx.forEach(f => (f.id = uid('fx'))); });
   return c;
+}
+
+/** One step of a custom effect: an operation on one or two inputs ("prev", "shape", "alpha", "art" or a step id). */
+export interface FxStep { id: string; op: string; on: boolean; in?: string; in2?: string; p: Record<string, number | string> }
+/** A step's setting shown as a control wherever the custom effect is used. */
+export interface FxControl { id: string; step: string; key: string; label: string }
+export interface EffectRecipe {
+  steps: FxStep[];
+  controls: FxControl[];
+  /** how the costume's drawing (the Artwork input) sits on the object */
+  art: 'stretch' | 'tile' | 'centre';
+  artScale?: number;
+  /** keep the result inside the object's shape */
+  clip?: boolean;
+  /** what the builder previews the effect on */
+  preview?: string;
 }

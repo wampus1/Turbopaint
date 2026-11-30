@@ -4,7 +4,7 @@ import { store } from '../store';
 import { I } from './icons';
 import { Item, PathItem, TextItem, ImageItem, BLENDS, FONTS, Paint, Layer, Effect, NONE, PatternPaint } from '../model';
 import { paintPicker, paintCss } from './colorpicker';
-import { EFFECTS, effectDef, newEffect, PATTERNS, patternTile } from '../effects';
+import { EFFECTS, effectDef, newEffect, PATTERNS, patternTile, customFx, fxDef } from '../effects';
 import * as ops from '../ops';
 import { whenIdle, cancelIdle } from '../idle';
 import { perfOn } from '../perfmodel';
@@ -17,6 +17,8 @@ import { patternEditor, addPatternLayer, patternLayersOf } from './patterns';
 import { swapSymbol, editSymbol } from './symbols';
 import { isPressed } from '../canvas';
 import { WIDTH_PROFILES } from '../width';
+import { MODIFIERS, modDef, newModifier, Modifier } from '../modifiers';
+import { builderSection } from './fxbuilder';
 const profileName = (wp?: { t: number; w: number }[]) => { if (!wp || !wp.length) return 'Uniform'; const j = JSON.stringify(wp); return Object.keys(WIDTH_PROFILES).find(k => JSON.stringify(WIDTH_PROFILES[k]) === j) || 'Custom'; };
 import { selectedPoint, setSelectedPoint, setNodeType } from '../tools/direct';
 
@@ -59,6 +61,8 @@ function buildProps() {
   const sel = store.selected();
   const scroll = propsEl.scrollTop;
   propsEl.innerHTML = '';
+  // on an effect costume, its builder comes first (whatever is selected: you draw its artwork here too)
+  if (store.page.effect) propsEl.append(builderSection(commit, live, () => renderProps()));
   if (!sel.length) { propsEl.append(...pageProps()); propsEl.scrollTop = scroll; return; }
   const first = sel[0];
   const head = h('div', { class: 'props-head' },
@@ -77,6 +81,7 @@ function buildProps() {
     h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => editSymbol(first.id) }, 'Edit symbol'), h('button', { class: 'btn small', onclick: () => run('symbol.detach') }, 'Detach')),
     h('div', { class: 'hint' }, 'Editing the symbol updates every instance. Detach turns this one into an editable group.')]));
   if (sel.length === 1 && !first.clip) propsEl.append(patternLayersSection(first));
+  if (sel.every(i => i.type === 'path')) propsEl.append(modifiersSection(sel as PathItem[]));
   propsEl.append(effectsSection(sel));
   propsEl.append(actionsSection(sel));
   propsEl.scrollTop = scroll;
@@ -272,22 +277,79 @@ function patternLayersSection(base: Item) {
 
 // ---------- effects ----------
 const fxOpen = new Set<string>();
+/** Live shape modifiers (modifiers.ts): non-destructive outline changes, applied in order. */
+const modOpen = new Set<string>();
+function modifiersSection(sel: PathItem[]) {
+  const it = sel[0];
+  const mods = (it.mods || []) as Modifier[];
+  const addBtn = h('button', { class: 'mini-btn add', 'data-tip': 'Add a shape modifier', html: I.plus });
+  addBtn.addEventListener('click', e => {
+    e.stopPropagation();
+    menu(addBtn, MODIFIERS.map(d => ({ label: d.label, run: () => { const nm = newModifier(d.type); modOpen.add(nm.id); sel.forEach(i => { i.mods = [...(i.mods || []), { ...nm, p: { ...nm.p } }]; }); commit('Add ' + d.label); renderProps(); } })));
+  });
+  const list = h('div', { class: 'fx-list' });
+  if (!mods.length) list.append(h('div', { class: 'fx-empty' }, 'Live outline changes that stay editable: grow, round, roughen, zig-zag, twist, mirror, radial copies…'));
+  mods.forEach((m, idx) => {
+    const def = modDef(m.type);
+    const each = (fn: (x: Modifier) => void) => sel.forEach(i => { const x = (i.mods || [])[idx] as Modifier | undefined; if (x && x.type === m.type) fn(x); });
+    const body = h('div', { class: 'fx-body' });
+    def.params.forEach(pd => {
+      if (pd.kind === 'select') body.append(h('div', { class: 'row fx-sel' }, h('span', { class: 'field-label' }, pd.label), select(String(m.p[pd.key]), (pd.options || []).map(o => ({ v: o, l: o[0].toUpperCase() + o.slice(1) })), v => { each(x => (x.p[pd.key] = v)); commit(def.label); })));
+      else {
+        const v = +m.p[pd.key];
+        const n = numInput(v, (nv, fin) => { each(x => (x.p[pd.key] = nv)); sl.value = String(nv); fin ? commit(def.label) : live(); }, { label: pd.label, min: pd.min, max: pd.max, step: pd.step });
+        const sl = slider(v, pd.min!, pd.max!, pd.step || 1, (nv, fin) => { each(x => (x.p[pd.key] = nv)); (n as any).set(nv); fin ? commit(def.label) : live(); });
+        body.append(h('div', { class: 'fx-param' }, n, sl));
+      }
+    });
+    body.style.display = modOpen.has(m.id) ? '' : 'none';
+    list.append(h('div', { class: 'fx-item' + (m.on ? '' : ' off') },
+      h('div', { class: 'fx-head' },
+        h('button', { class: 'fx-caret' + (modOpen.has(m.id) ? ' open' : ''), html: I.chevronRight, onclick: (e: MouseEvent) => { if (modOpen.has(m.id)) modOpen.delete(m.id); else modOpen.add(m.id); body.style.display = modOpen.has(m.id) ? '' : 'none'; (e.currentTarget as HTMLElement).classList.toggle('open'); } }),
+        h('input', { type: 'checkbox', checked: m.on, onchange: (e: Event) => { each(x => (x.on = (e.target as HTMLInputElement).checked)); commit('Toggle modifier'); renderProps(); } }),
+        h('span', { class: 'fx-name' }, def.label),
+        h('button', { class: 'mini-btn', 'data-tip': 'Move up', disabled: idx === 0 ? true : undefined, onclick: () => { sel.forEach(i => { const l = i.mods || []; if (idx > 0) [l[idx - 1], l[idx]] = [l[idx], l[idx - 1]]; }); commit('Reorder modifiers'); renderProps(); } }, '↑'),
+        h('button', { class: 'mini-btn', 'data-tip': 'Move down', onclick: () => { sel.forEach(i => { const l = i.mods || []; if (idx < l.length - 1) [l[idx + 1], l[idx]] = [l[idx], l[idx + 1]]; }); commit('Reorder modifiers'); renderProps(); } }, '↓'),
+        h('button', { class: 'mini-btn', 'data-tip': 'Remove', html: I.close, onclick: () => { sel.forEach(i => { i.mods = (i.mods || []).filter((_, j) => j !== idx); if (!i.mods.length) delete i.mods; }); commit('Remove modifier'); renderProps(); } })),
+      body));
+  });
+  if (mods.length) list.append(h('div', { class: 'row' }, h('button', { class: 'btn small', 'data-tip': 'Make the modified outline the path\'s own points (the modifiers are removed)', onclick: () => run('path.applyMods') }, 'Apply to points')));
+  return section(`Shape modifiers${mods.length ? ` (${mods.length})` : ''}`, [list], addBtn, mods.length > 0);
+}
 function effectsSection(sel: Item[]) {
   const it = sel[0];
   const addBtn = h('button', { class: 'mini-btn add', 'data-tip': 'Add effect', html: I.plus });
   addBtn.addEventListener('click', e => {
     e.stopPropagation();
     const groups = [...new Set(EFFECTS.map(x => x.group))];
-    menu(addBtn, groups.map(g => ({ label: g, sub: EFFECTS.filter(x => x.group === g).map(x => ({ label: x.label, run: () => { const ne = newEffect(x.type); fxOpen.add(ne.id); sel.forEach(i => i.fx.push({ ...ne, p: { ...ne.p }, id: i === it ? ne.id : ne.id + i.id.slice(-3) })); commit('Add ' + x.label); renderProps(); } })) })));
+    const add = (ne: Effect, label: string) => { fxOpen.add(ne.id); sel.forEach(i => i.fx.push({ ...ne, p: { ...ne.p }, id: i === it ? ne.id : ne.id + i.id.slice(-3) })); commit('Add ' + label); renderProps(); };
+    const custom = customFx.list();
+    menu(addBtn, [...groups.map(g => ({ label: g, sub: EFFECTS.filter(x => x.group === g).map(x => ({ label: x.label, run: () => add(newEffect(x.type), x.label) })) })),
+      { label: 'Custom (effect costumes)', sub: [...custom.map(c => ({ label: c.name, run: () => add(customFx.make(c.id), c.name) })), ...(custom.length ? [{ label: '', sep: true } as any] : []), { label: 'New effect costume…', run: () => run('fx.newCostume') }] }]);
+  });
+  // saved effect styles: the whole stack under a name, for reuse on other objects (kept in the drawing)
+  const stylesBtn = h('button', { class: 'mini-btn', 'data-tip': 'Effect styles: save this stack, or apply a saved one', html: I.fx });
+  stylesBtn.addEventListener('click', e => {
+    e.stopPropagation();
+    const doc = store.doc as any; doc.fxStyles ??= [];
+    const styles = doc.fxStyles as { id: string; name: string; fx: Effect[] }[];
+    menu(stylesBtn, [
+      { label: 'Save these effects as a style…', disabled: !it.fx.length, run: () => promptDialog('Style name', `Style ${styles.length + 1}`, name => { styles.push({ id: 'st' + Date.now().toString(36), name: name || 'Style', fx: JSON.parse(JSON.stringify(it.fx)) }); commit('Save effect style'); }) },
+      ...(styles.length ? [{ label: '', sep: true } as any] : []),
+      ...styles.map(st => ({ label: 'Apply “' + st.name + '”', run: () => { sel.forEach(i => { i.fx = st.fx.map(f => ({ ...JSON.parse(JSON.stringify(f)), id: 'fx' + Math.random().toString(36).slice(2, 9) })); }); commit('Apply effect style'); renderProps(); } })),
+      ...(styles.length ? [{ label: 'Delete a style', sub: styles.map(st => ({ label: st.name, run: () => { doc.fxStyles = styles.filter(x => x !== st); commit('Delete effect style'); } })) }] : []),
+      { label: '', sep: true } as any,
+      { label: 'Turn this stack into an effect costume', disabled: !it.fx.length, run: () => run('fx.stackToCostume') },
+    ]);
   });
   const list = h('div', { class: 'fx-list' });
   if (!it.fx.length) list.append(h('div', { class: 'fx-empty' }, 'No effects. Add shadows, glows, bevels, grain, blur…', h('div', { class: 'fx-quick' },
     ...(['dropShadow', 'innerShadow', 'bevel', 'outerGlow', 'pattern', 'texture', 'noise'] as const).map(t => h('button', { class: 'chip-btn', onclick: () => { const ne = newEffect(t); fxOpen.add(ne.id); sel.forEach(i => i.fx.push({ ...ne, p: { ...ne.p } })); commit('Add effect'); renderProps(); } }, effectDef(t).label)))));
   it.fx.forEach((fx, idx) => list.append(effectRow(sel, fx, idx)));
-  return section(`Effects${it.fx.length ? ` (${it.fx.length})` : ''}`, [list], addBtn);
+  return section(`Effects${it.fx.length ? ` (${it.fx.length})` : ''}`, [list], h('span', { class: 'sec-btns' }, stylesBtn, addBtn));
 }
 function effectRow(sel: Item[], fx: Effect, idx: number) {
-  const def = effectDef(fx.type);
+  const def = fxDef(fx);
   const eachFx = (fn: (e: Effect) => void) => sel.forEach(i => { const e = i.fx[idx]; if (e && e.type === fx.type) fn(e); });
   const open = fxOpen.has(fx.id);
   const body = h('div', { class: 'fx-body' });
@@ -315,6 +377,12 @@ function effectRow(sel: Item[], fx: Effect, idx: number) {
       body.append(h('div', { class: 'fx-param' }, n, s));
     }
   });
+  // every effect: Mix (how strongly it applies) and Blend (how it combines with what's below it in the stack)
+  const mixV = fx.p.mix === undefined ? 100 : Math.round(+fx.p.mix * 100);
+  body.append(h('div', { class: 'fx-param fx-mix' },
+    numInput(mixV, (nv, fin) => { eachFx(e => { if (nv >= 100) delete e.p.mix; else e.p.mix = Math.max(0, nv) / 100; }); fin ? commit('Effect mix') : live(); }, { label: 'Mix', min: 0, max: 100, unit: '%', precision: 0 }),
+    select(String(fx.p.blendMode || 'normal'), ['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn', 'hard-light', 'soft-light', 'difference', 'exclusion', 'hue', 'saturation', 'color', 'luminosity'].map(v => ({ v, l: v === 'normal' ? 'Blend: normal' : v })), v => { eachFx(e => { if (v === 'normal') delete e.p.blendMode; else e.p.blendMode = v; }); commit('Effect blend'); })));
+  if (fx.type === 'custom') body.append(h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => customFx.edit(String(fx.p.ref)) }, 'Edit effect costume')));
   body.style.display = open ? '' : 'none';
   const row = h('div', { class: 'fx-item' + (fx.on ? '' : ' off') },
     h('div', { class: 'fx-head' },

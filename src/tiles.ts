@@ -1,3 +1,4 @@
+import { drawSub } from './modifiers';
 // Tiled progressive rendering. In heavy conditions the canvas stops asking the browser to draw the whole
 // drawing at once (which stalls frames) and draws it itself, in small square tiles, a few per frame:
 //   1. the page background appears in every tile that has nothing to show yet, straight away;
@@ -1004,8 +1005,8 @@ function paintItems(L: Level, items: { it: PathItem; M: number[] }[]): boolean {
   lastDirty = performance.now();
   if (levels.length > 1) { levels.slice(0, -1).forEach(o => o.el.remove()); levels = [L]; }
   const d = dpr();
-  const boxes = items.map(({ it, M }) => { const b = subBounds(itemSub(it), M as any); const pad = (it.stroke.t !== 'none' ? it.sw * Math.hypot(M[0], M[1]) : 0) + 2 / (L.z * d); return b ? { x: b.x - pad, y: b.y - pad, w: b.w + pad * 2, h: b.h + pad * 2 } : null; });
-  const paths = items.map(({ it }) => new Path2D(subToD(itemSub(it))));
+  const boxes = items.map(({ it, M }) => { const b = subBounds(drawSub(it), M as any); const pad = (it.stroke.t !== 'none' ? it.sw * Math.hypot(M[0], M[1]) : 0) + 2 / (L.z * d); return b ? { x: b.x - pad, y: b.y - pad, w: b.w + pad * 2, h: b.h + pad * 2 } : null; });
+  const paths = items.map(({ it }) => new Path2D(subToD(drawSub(it))));
   // painted into the tiles on screen and the cached ones (other zoom levels, away from the view) alike
   for (const Lv of [L, ...cached]) {
     const s = Lv.z * d;

@@ -8,6 +8,7 @@ import { commands, run, shortcutFor, keysFor, keyLabel, eventKey, cmdMap, rebuil
 import { paintCss, paintPicker } from './colorpicker';
 import { toast } from '../ops';
 import { normHex } from '../color';
+import { customFx } from '../effects';
 import { openToolWheel, openProjectWheel } from './wheel';
 import { paintButton, propsEl, layersEl, historyEl, renderProps, renderLayers, renderHistory } from './panels';
 import { modal, promptDialog } from './dialogs';
@@ -58,7 +59,7 @@ export function buildApp(root: HTMLElement) {
   const menus: Record<string, () => MenuItem[]> = {
     File: () => [c('file.new'), c('file.open'), c('file.save'), c('file.saveAs'), sep(), c('file.import'), c('file.addFont'), sep(), c('file.export'),
       { label: 'Quick export PNG', sub: [c('file.export1k'), c('file.export2k'), c('file.export3k'), c('file.export4k')] }, c('file.exportSvg'), c('file.copyPng'), sep(), { label: 'Scratch / TurboWarp', sub: [c('file.exportSprite3'), c('file.exportSprite3Png'), c('file.importSprite3'), sep(), c('file.spriteSheet'), c('page.importSheet'), sep(), c('page.tween'), c('page.fromSelection'), c('page.rotationCentre')] }, sep(), c('page.size'), c('doc.resolution'), c('page.new'), c('page.duplicate'), c('page.delete')],
-    Edit: () => [c('edit.undo'), c('edit.redo'), sep(), c('edit.cut'), c('edit.copy'), c('edit.paste'), c('edit.pasteInPlace'), c('edit.duplicate'), c('edit.delete'), sep(), c('edit.selectAll'), c('edit.deselect'), c('edit.invert'), c('edit.sameFill'), c('edit.sameStroke'), sep(), c('fx.copy'), c('fx.paste'), sep(), c('app.prefs')],
+    Edit: () => [c('edit.undo'), c('edit.redo'), sep(), c('edit.cut'), c('edit.copy'), c('edit.paste'), c('edit.pasteInPlace'), c('edit.duplicate'), c('edit.delete'), sep(), c('edit.selectAll'), c('edit.deselect'), c('edit.invert'), c('edit.sameFill'), c('edit.sameStroke'), sep(), c('fx.copy'), c('fx.paste'), sep(), c('app.prefs'), c('app.wheels')],
     Object: () => [c('obj.group'), c('obj.ungroup'), sep(), { label: 'Arrange', sub: [c('obj.front'), c('obj.forward'), c('obj.backward'), c('obj.back')] },
       { label: 'Align', sub: ['left', 'hcenter', 'right', 'top', 'vcenter', 'bottom'].map(k => c('align.' + k)).concat([sep(), c('align.distH'), c('align.distV'), c('align.center')]) },
       { label: 'Transform', sub: [c('obj.flipH'), c('obj.flipV'), c('obj.rotCW'), c('obj.rotCCW'), c('obj.bake'), sep(), c('obj.puppet'), c('obj.perspPlane')] },
@@ -66,7 +67,7 @@ export function buildApp(root: HTMLElement) {
       { label: 'Layer', sub: [c('layer.new'), c('layer.duplicate'), c('layer.mergeDown'), c('layer.delete')] },
       sep(), { label: 'Symbols', sub: [c('symbol.make'), c('symbol.edit'), c('symbol.detach'), sep(), ...(symbolPages().length ? symbolPages().map(pg => ({ label: 'Insert “' + pg.name + '”', run: () => insertSymbol(pg.id) })) : [{ label: 'No symbols yet', disabled: true }])] },
       c('obj.warp'), c('obj.trace')],
-    Path: () => [c('path.unite'), c('path.subtract'), c('path.intersect'), c('path.exclude'), c('path.divide'), sep(), c('path.compound'), c('path.break'), sep(), c('path.outline'), c('path.offset'), c('path.convert'), sep(), c('path.simplify'), c('path.smooth'), c('path.flatten'), c('path.roughen'), c('path.zigzag'), sep(), c('path.reverse'), c('path.close'), c('path.corner'), c('path.smoothPts')],
+    Path: () => [c('path.unite'), c('path.subtract'), c('path.intersect'), c('path.exclude'), c('path.divide'), sep(), c('path.compound'), c('path.break'), sep(), c('path.outline'), c('path.offset'), c('path.convert'), sep(), c('path.applyMods'), sep(), c('path.simplify'), c('path.smooth'), c('path.flatten'), c('path.roughen'), c('path.zigzag'), sep(), c('path.reverse'), c('path.close'), c('path.corner'), c('path.smoothPts')],
     Shading: () => [c('shade.auto'), c('shade.gradient'), c('shade.cast'), c('shade.blend'), sep(), { label: 'Spray / Stipple tool', key: 'J', run: () => store.setTool('spray') }, { label: 'Blend tool', key: 'W', run: () => store.setTool('blend') }, sep(), c('shade.darker'), c('shade.lighter'), sep(), { label: 'Shade Brush tool', key: 'U', run: () => store.setTool('shade') }, { label: 'Draw inside selection', checked: store.opts.brushInside, run: () => run('shade.inside') }, sep(),
       ...(['innerShadow', 'bevel', 'dropShadow', 'longShadow', 'innerGlow'] as const).map(t => c('fx.' + t))],
     Library: () => [{ label: 'Patterns', disabled: true }, c('pattern.newPage'), c('pattern.new'), store.page.pattern ? c('pattern.stopPage') : c('pattern.fromPage'), c('pattern.fromSelection'), c('pattern.layer'), { label: 'Pattern Brush tool', key: 'B ×3', run: () => store.setTool('patternBrush') },
@@ -75,7 +76,9 @@ export function buildApp(root: HTMLElement) {
       { label: 'Symbols', sub: [c('symbol.make'), c('symbol.edit'), c('symbol.detach'), sep(), ...(symbolPages().length ? symbolPages().map(pg => ({ label: 'Insert “' + pg.name + '”', run: () => insertSymbol(pg.id) })) : [{ label: 'No symbols yet', disabled: true }])] }, sep(),
       { label: 'Edit pattern', sub: (store.doc.patterns || []).length ? (store.doc.patterns || []).map(p => ({ label: (p.page && store.doc.pages.find(pg => pg.id === p.page)?.name) || p.name, run: () => editPat(p.id) })) : [{ label: 'No custom patterns yet', disabled: true }] },
       ...(patternReturnPage() ? [sep(), { label: `Back to “${patternReturnPage()!.name}”`, run: () => backFromPattern() }] : [])],
-    Effects: () => [...['Shading', 'Light', 'Texture', 'Stylize', 'Color', 'Blur & Distort'].map(g => ({ label: g, sub: EFFECTS.filter(e => e.group === g).map(e => c('fx.' + e.type, e.label)) })), sep(), c('fx.clear'), c('fx.copy'), c('fx.paste')],
+    Effects: () => [...['Shading', 'Light', 'Texture', 'Stylize', 'Color', 'Blur & Distort'].map(g => ({ label: g, sub: EFFECTS.filter(e => e.group === g).map(e => c('fx.' + e.type, e.label)) })),
+      { label: 'Custom (effect costumes)', sub: [...customFx.list().map(x => ({ label: x.name, disabled: !store.selection.length, run: () => { store.selected().forEach(i => i.fx.push(customFx.make(x.id))); store.commit('Add ' + x.name); } })), ...(customFx.list().length ? [sep()] : []), c('fx.newCostume')] },
+      sep(), c('fx.clear'), c('fx.copy'), c('fx.paste'), c('fx.stackToCostume')],
     View: () => [c('view.zoomIn'), c('view.zoomOut'), c('view.fit'), c('view.actual'), c('view.selection'), sep(),
       { ...c('view.grid'), checked: store.prefs.showGrid }, { ...c('view.snapGrid'), checked: store.prefs.snapGrid }, { ...c('view.snapObj'), checked: store.prefs.snapObjects }, { ...c('view.snapPixel'), checked: store.prefs.snapPixel }, sep(),
       { ...c('view.outline'), checked: store.prefs.outlineView }, { ...c('view.dim'), checked: store.prefs.dimOutside }, { ...c('view.panels'), checked: !store.prefs.dockCollapsed }, { ...c('pref.returnToSelect'), checked: store.prefs.returnToSelect }, { ...c('view.rulers'), checked: store.prefs.rulers }, { ...c('anim.onion'), checked: store.prefs.onion }, c('anim.play'), { label: 'Lock guides', checked: store.prefs.guidesLocked, run: () => { store.prefs.guidesLocked = !store.prefs.guidesLocked; store.savePrefs(); } }, c('view.clearGuides'), c('view.measure'), sep(), { label: 'Turn view', sub: [c('view.rotLeft'), c('view.rotRight'), c('view.rotReset'), { label: 'Shift+Space+drag turns freely', disabled: true }] }, { ...c('view.flip'), checked: viewRotation().flip }, { label: 'Navigator when zoomed in', checked: store.prefs.navigator, run: () => { store.prefs.navigator = !store.prefs.navigator; store.savePrefs(); store.emit('prefs'); } }, { label: 'Pixel grid at high zoom', checked: store.prefs.pixelGrid, run: () => { store.prefs.pixelGrid = !store.prefs.pixelGrid; store.savePrefs(); requestOverlay(); } }, sep(),
@@ -218,10 +221,17 @@ export function buildApp(root: HTMLElement) {
   const renderPatBar = (force = false) => {
     const p = store.page;
     // rebuilt only when something it shows changes (not on every drawing update)
-    const key = [p.id, p.w, p.h, JSON.stringify(p.pattern || null), !!p.symbol, !!p.brush, store.opts.brushTip, patternReturnPage()?.id, p.symbol ? symbolUses(p.id) : ''].join('|');
+    const key = [p.id, p.w, p.h, JSON.stringify(p.pattern || null), !!p.symbol, !!p.brush, !!p.effect, p.name, store.opts.brushTip, patternReturnPage()?.id, p.symbol ? symbolUses(p.id) : ''].join('|');
     if (!force && key === patBarKey) return;
     patBarKey = key;
-    patBar.classList.toggle('on', !!p.pattern || !!p.symbol || !!p.brush);
+    patBar.classList.toggle('on', !!p.pattern || !!p.symbol || !!p.brush || !!p.effect);
+    if (p.effect) {
+      const back = patternReturnPage();
+      const uses = store.doc.pages.reduce((n, pg) => n + pg.layers.reduce((m, l) => m + l.items.filter(i => i.fx.some(f => f.type === 'custom' && f.p.ref === p.id)).length, 0), 0);
+      patBar.innerHTML = '';
+      patBar.append(h('span', { class: 'pb-title', html: I.fx + '<span>Effect costume</span>' }), h('span', { class: 'mhint' }, `Build it in Properties · draw its Artwork here · used by ${uses} object${uses === 1 ? '' : 's'}`), h('span', { class: 'grow' }), asCostumeBtn(), backBtn(back));
+      return;
+    }
     if (p.brush && !p.pattern && !p.symbol) {
       const back = patternReturnPage();
       patBar.innerHTML = '';
@@ -410,6 +420,7 @@ export function buildApp(root: HTMLElement) {
         h('div', { class: 'page-size' }, `${p.w}×${p.h}`),
         p.symbol ? h('span', { class: 'page-pat', 'data-tip': 'Symbol: instances update live', html: I.symbol }) : null,
         p.brush ? h('span', { class: 'page-pat', 'data-tip': 'Brush tip', html: I.brush }) : null,
+        p.effect ? h('span', { class: 'page-pat', 'data-tip': 'Effect costume: a custom effect', html: I.fx }) : null,
         p.pattern ? h('span', { class: 'page-pat', 'data-tip': 'Pattern tile: used live wherever this pattern appears', html: I.patterns }) : null,
         store.doc.pages.length > 1 && i === store.pageIdx ? h('button', { class: 'page-del', 'data-tip': 'Delete page', html: I.close, onclick: (e: MouseEvent) => { e.stopPropagation(); run('page.delete'); } }) : null);
       tile.addEventListener('contextmenu', e => { e.preventDefault(); store.setPage(i); menu({ x: e.clientX, y: e.clientY }, [c('page.duplicate'), c('page.size'), sep(), p.pattern ? c('pattern.stopPage') : c('pattern.fromPage'), p.brush ? c('brush.stopPage') : c('brush.fromPage'), c('page.makeCostume'), sep(), c('page.delete')]); });

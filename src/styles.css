@@ -779,3 +779,23 @@ kbd { font-family: inherit; font-size: 0.625rem; font-weight: bold; padding: 1px
 .wheel .wic { display: block; height: 16px; }
 .wheel .wic svg { width: 16px !important; height: 16px !important; display: block; position: static; margin: 0; }
 .wheel .wtitle { position: absolute; transform: translate(-50%, -50%); width: 70px; text-align: center; font: 700 10px/1.2 var(--font); color: var(--text-dim); }
+.wheel.still { animation: none; filter: none; pointer-events: auto; cursor: pointer; }
+.wheel-prefs .wp-main { display: flex; gap: 1.25rem; align-items: center; margin-top: .75rem; flex-wrap: wrap; }
+.wheel-prefs .wp-preview { position: relative; flex: none; }
+.wheel-prefs .wp-side { flex: 1; min-width: 14rem; display: flex; flex-direction: column; gap: .5rem; }
+.wheel-prefs .wp-select { width: 100%; }
+.wheel-prefs .row { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
+.sec-btns { display: inline-flex; gap: 2px; align-items: center; }
+/* ---------- effect costume builder ---------- */
+.fxb .fxb-pvwrap { display: flex; justify-content: center; margin: .25rem 0 .4rem; }
+.fxb .fxb-pv { border-radius: .375rem; border: 1px solid var(--ui-border); max-width: 100%; height: auto; }
+.fxb .fxb-ins { display: flex; gap: .4rem; flex-wrap: wrap; margin-bottom: .3rem; }
+.fxb .fxb-in { display: flex; flex-direction: column; gap: 2px; font-size: 10.5px; color: var(--text-dim); flex: 1; min-width: 6.5rem; }
+.fxb .fxb-in select { width: 100%; }
+.fxb .fxb-param { display: flex; gap: 4px; align-items: center; }
+.fxb .fxb-param > :first-child { flex: 1; min-width: 0; }
+.fxb .fxb-star { color: var(--text-faint); }
+.fxb .fxb-star.on { color: #ffc23d; }
+.fxb .fxb-ctls .row { display: flex; gap: 4px; margin-bottom: 3px; }
+.fxb .fxb-ctls .text-in { flex: 1; }
+.tpl-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: .4rem; }

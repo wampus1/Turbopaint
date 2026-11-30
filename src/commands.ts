@@ -9,6 +9,8 @@ import * as sym from './ui/symbols';
 import * as anim from './ui/anim';
 import { fit, zoomAt, zoomTo, zoomToRect, isTyping, requestOverlay, setViewRotation, viewRotation } from './canvas';
 import { tools, KEvt } from './tools/tool';
+import { drawSub } from './modifiers';
+import * as fxb from './ui/fxbuilder';
 import { EFFECTS, newEffect } from './effects';
 import { newPage, cloneItem, uid } from './model';
 import { shade } from './color';
@@ -123,6 +125,11 @@ add('path.close', 'Close / open path', 'Path', ['mod+shift+j'], () => ops.toggle
 add('path.convert', 'Convert shape to path', 'Path', ['mod+shift+p'], () => ops.convertToPath(), hasPaths);
 add('path.corner', 'Points: make corner', 'Path', [], () => setNodeType('corner'));
 add('path.smoothPts', 'Points: make smooth', 'Path', [], () => setNodeType('smooth'));
+add('path.applyMods', 'Apply shape modifiers', 'Path', [], () => {
+  const ps = store.selectedPaths().filter(p => p.mods?.length);
+  for (const p of ps) { p.sub = drawSub(p); delete p.shape; delete p.mods; }
+  if (ps.length) store.commit('Apply modifiers');
+}, () => store.selectedPaths().some(p => p.mods?.length));
 add('path.splitAt', 'Points: split path here', 'Path', ['alt+x'], () => { if (!splitAtSelectedPoints()) ops.toast('Select points with Reshape first'); }, () => store.tool === 'direct' && directSelectionCount() > 0);
 add('path.joinEnds', 'Points: join two ends', 'Path', ['mod+j'], () => { if (!joinSelectedEnds()) ops.toast('Select two end points of open lines with Reshape'); }, () => store.tool === 'direct' && directSelectionCount() === 2);
 
@@ -152,6 +159,8 @@ add('page.tween', 'Tween to next costume…', 'Page', [], () => dlg.tweenDialog(
 add('page.importSheet', 'Import sprite sheet…', 'Page', [], async () => { const [f] = await io.pickFile('image/*'); if (f) dlg.spriteSheetDialog(f); });
 add('page.rotationCentre', 'Set rotation centre', 'Page', [], () => store.setTool('rcenter'));
 add('page.fromSelection', 'Selection to new costume', 'Page', [], () => ops.selectionToCostume(), has);
+add('fx.newCostume', 'New effect costume…', 'Effects', [], () => fxb.newEffectDialog());
+add('fx.stackToCostume', 'Turn effects into an effect costume', 'Effects', [], () => fxb.stackToCostume(), () => store.selected().some(i => i.fx.length > 0));
 add('obj.blendPath', 'Blend along path', 'Object', [], () => ops.blendAlongPath(), () => store.selection.length === 2);
 add('obj.perspPlane', 'Onto perspective plane', 'Object', [], () => ops.onPerspectivePlane(), has);
 add('obj.alongPath', 'Repeat along path…', 'Object', [], () => dlg.alongPathDialog(), () => store.selection.length > 1);
@@ -161,6 +170,7 @@ add('view.rotLeft', 'Turn view left', 'View', ['alt+,'], () => { setViewRotation
 add('view.rotRight', 'Turn view right', 'View', ['alt+.'], () => { setViewRotation(Math.round(viewRotation().deg / 15) * 15 + 15); ops.toast(`View ${Math.round(viewRotation().deg)}°`); });
 add('view.rotReset', 'Reset view rotation and flip', 'View', ['alt+0'], () => setViewRotation(0, false));
 add('view.flip', 'Flip view horizontally', 'View', ['alt+f'], () => { setViewRotation(viewRotation().deg, !viewRotation().flip); ops.toast(viewRotation().flip ? 'View flipped (the drawing is unchanged)' : 'View flip off'); });
+add('app.wheels', 'Customize quick wheels…', 'Edit', [], () => { void import('./ui/wheelprefs').then(m => m.wheelPrefsDialog()); });
 add('view.measure', 'Measure', 'View', [], () => store.setTool('measure'));
 add('page.toggleLast', 'Switch to previous page', 'Page', ['`'], () => pat.togglePreviousPage());
 add('page.makeCostume', 'Make this a normal costume', 'Page', [], () => pat.makeCostume(), () => !pat.isCostume(store.page));

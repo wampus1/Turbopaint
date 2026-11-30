@@ -42,10 +42,25 @@ export const EFFECTS: EffectDef[] = [
     params: [R('hue', 'Hue', -180, 180), R('sat', 'Saturation', 0, 3, 0.01), R('bright', 'Brightness', 0, 3, 0.01), R('contrast', 'Contrast', 0, 3, 0.01)] },
   { type: 'blur', label: 'Gaussian Blur', group: 'Blur & Distort', defaults: { r: 3 }, params: [R('r', 'Radius', 0, 60, 0.25)] },
   { type: 'motionBlur', label: 'Motion Blur', group: 'Blur & Distort', defaults: { angle: 0, amount: 8 }, params: [R('angle', 'Angle', 0, 180), R('amount', 'Amount', 0, 80, 0.5)] },
+  { type: 'pixelate', label: 'Pixelate', group: 'Stylize', defaults: { size: 8 }, params: [R('size', 'Block size', 2, 80, 1)] },
+  { type: 'halftone', label: 'Halftone', group: 'Stylize', defaults: { size: 8, angle: '45°', color: '#1a1038', mode: 'dots only' },
+    params: [R('size', 'Dot spacing', 3, 60, 0.5), SEL('angle', 'Screen', ['0°', '45°']), C('color', 'Ink'), SEL('mode', 'Mode', ['dots only', 'over colour'])] },
+  { type: 'chroma', label: 'Chromatic Aberration', group: 'Stylize', defaults: { amount: 3, angle: 0 }, params: [R('amount', 'Split', 0, 40, 0.25), R('angle', 'Angle', 0, 360)] },
+  { type: 'edges', label: 'Line Art (edges)', group: 'Stylize', defaults: { strength: 1, mode: 'line art', color: '#1a1038' },
+    params: [R('strength', 'Strength', 0.2, 6, 0.05), SEL('mode', 'Mode', ['line art', 'glowing edges']), C('color', 'Line colour')] },
+  { type: 'gooey', label: 'Gooey Merge', group: 'Stylize', defaults: { blur: 6, hard: 18 }, params: [R('blur', 'Melt', 0.5, 40, 0.5), R('hard', 'Edge hardness', 4, 60, 1)] },
+  { type: 'gradientMap', label: 'Gradient Map', group: 'Color', defaults: { dark: '#1a1038', mid: '#c2185b', light: '#ffe066' },
+    params: [C('dark', 'Shadows'), C('mid', 'Midtones'), C('light', 'Highlights')] },
+  { type: 'threshold', label: 'Threshold (ink)', group: 'Color', defaults: { level: 0.5, dark: '#000000', light: '#ffffff' },
+    params: [R('level', 'Level', 0.02, 0.98, 0.01), C('dark', 'Dark'), C('light', 'Light')] },
+  { type: 'invert', label: 'Invert', group: 'Color', defaults: {}, params: [] },
+  { type: 'sharpen', label: 'Sharpen', group: 'Blur & Distort', defaults: { amount: 0.6 }, params: [R('amount', 'Amount', 0, 3, 0.05)] },
   { type: 'distort', label: 'Roughen / Wave', group: 'Blur & Distort', defaults: { scale: 8, freq: 0.03, octaves: 2, seed: 3 },
     params: [R('scale', 'Strength', 0, 80, 0.5), R('freq', 'Frequency', 0.002, 0.3, 0.001), R('octaves', 'Detail', 1, 6), R('seed', 'Seed', 1, 100)] },
 ];
 export const effectDef = (t: EffectType) => EFFECTS.find(e => e.type === t)!;
+/** An effect's definition (custom effects get theirs from their effect costume: its exposed controls). */
+export const fxDef = (e: Effect): EffectDef => (e.type === 'custom' ? customFx.def(e) : effectDef(e.type)) || { type: e.type, label: 'Unknown effect', group: 'Stylize', defaults: {}, params: [] };
 export function newEffect(t: EffectType): Effect { return { id: uid('fx'), type: t, on: true, p: { ...effectDef(t).defaults } }; }
 
 const n = (v: unknown) => +(v as number) || 0;
@@ -56,7 +71,7 @@ function flood(color: string, opacity: number, result: string) {
 
 /** Returns filter primitive markup for a chain of effects, or '' when nothing is active. */
 /** How far (in the object's own units) an effect chain can paint outside the object. */
-function fxMargin(act: Effect[]): number {
+export function fxMargin(act: Effect[]): number {
   let m = 0;
   for (const e of act) {
     const p = e.p;
@@ -69,6 +84,10 @@ function fxMargin(act: Effect[]): number {
       case 'outline': m += n(p.width); break;
       case 'distort': m += n(p.scale); break;
       case 'bevel': m += 3.5 * n(p.blur); break;
+      case 'chroma': m += n(p.amount); break;
+      case 'gooey': m += 3.5 * n(p.blur); break;
+      case 'pixelate': m += n(p.size); break;
+      case 'custom': m += customFx.reach(e); break;
       default: break; // inner effects, colour changes and textures stay inside the shape
     }
   }
@@ -89,10 +108,228 @@ export function fxReadReach(act: Effect[]): number {
       case 'innerGlow': m += 3.5 * n(p.blur); break;
       case 'bevel': m += 3.5 * n(p.blur) + n(p.depth); break;
       case 'edgeWear': m += n(p.edge) * 2; break;
+      case 'edges': case 'sharpen': m += 2; break;
+      case 'pixelate': m += n(p.size); break;
+      case 'custom': m += customFx.readReach(e); break;
       default: break;
     }
   }
   return Math.max(m + 2, fxMargin(act));
+}
+/** Filter primitives for one effect: reads `cur`, writes its result to `r` (null: unknown effect). */
+export function effectBody(e: Effect, cur: string, r: string, origin = { x: 0, y: 0 }, box?: { x: number; y: number; w: number; h: number } | null): string | null {
+  const p = e.p, t = (k: string) => `${r}${k}`;
+  let s = '';
+    switch (e.type) {
+    case 'blur': s += `<feGaussianBlur in="${cur}" stdDeviation="${n(p.r)}" result="${r}"/>`; break;
+    case 'motionBlur': {
+      const a = (n(p.angle) * Math.PI) / 180, am = n(p.amount);
+      s += `<feGaussianBlur in="${cur}" stdDeviation="${(Math.abs(Math.cos(a)) * am).toFixed(2)} ${(Math.abs(Math.sin(a)) * am).toFixed(2)}" result="${r}"/>`; break;
+    }
+    case 'dropShadow':
+      // the browser's native drop shadow: by definition the same as flood → composite → blur → offset → merge,
+      // but done in one optimised step
+      { const c = parseColor(p.color as string);
+        s += `<feDropShadow in="${cur}" dx="${n(p.x)}" dy="${n(p.y)}" stdDeviation="${n(p.blur)}" flood-color="rgb(${c.r | 0},${c.g | 0},${c.b | 0})" flood-opacity="${(n(p.opacity) * c.a).toFixed(3)}" result="${r}"/>`; }
+      break;
+    case 'longShadow': {
+      const a = (n(p.angle) * Math.PI) / 180, L = n(p.length), steps = Math.min(48, Math.max(4, Math.round(L / 2)));
+      s += flood(p.color as string, 1, t('f')) + `<feComposite in="${t('f')}" in2="${cur}" operator="in" result="${t('c')}"/>`;
+      let nodes = '';
+      for (let k = 1; k <= steps; k++) {
+        const d = (L * k) / steps;
+        s += `<feOffset in="${t('c')}" dx="${(Math.cos(a) * d).toFixed(2)}" dy="${(Math.sin(a) * d).toFixed(2)}" result="${t('o' + k)}"/>`;
+        nodes += `<feMergeNode in="${t('o' + k)}"/>`;
+      }
+      s += `<feMerge result="${t('m')}">${nodes}</feMerge><feComponentTransfer in="${t('m')}" result="${t('a')}"><feFuncA type="linear" slope="${n(p.opacity)}"/></feComponentTransfer>`
+        + `<feMerge result="${r}"><feMergeNode in="${t('a')}"/><feMergeNode in="${cur}"/></feMerge>`; break;
+    }
+    case 'innerShadow':
+    case 'innerGlow': {
+      const dx = e.type === 'innerShadow' ? n(p.x) : 0, dy = e.type === 'innerShadow' ? n(p.y) : 0;
+      const blur = e.type === 'innerShadow' ? n(p.blur) : n(p.blur);
+      s += flood(p.color as string, n(p.opacity), t('f')) + `<feComposite in="${t('f')}" in2="${cur}" operator="out" result="${t('inv')}"/>`
+        + `<feOffset in="${t('inv')}" dx="${dx}" dy="${dy}" result="${t('o')}"/><feGaussianBlur in="${t('o')}" stdDeviation="${blur}" result="${t('b')}"/>`
+        + `<feComposite in="${t('b')}" in2="${cur}" operator="in" result="${t('c')}"/>`
+        + `<feMerge result="${r}"><feMergeNode in="${cur}"/><feMergeNode in="${t('c')}"/></feMerge>`; break;
+    }
+    case 'outerGlow':
+      s += `<feMorphology in="${cur}" operator="dilate" radius="${n(p.spread)}" result="${t('d')}"/>` + flood(p.color as string, n(p.opacity), t('f'))
+        + `<feComposite in="${t('f')}" in2="${t('d')}" operator="in" result="${t('c')}"/><feGaussianBlur in="${t('c')}" stdDeviation="${n(p.blur)}" result="${t('b')}"/>`
+        + `<feMerge result="${r}"><feMergeNode in="${t('b')}"/><feMergeNode in="${cur}"/></feMerge>`; break;
+    case 'outline':
+      s += `<feMorphology in="${cur}" operator="dilate" radius="${n(p.width)}" result="${t('d')}"/>` + flood(p.color as string, n(p.opacity), t('f'))
+        + `<feComposite in="${t('f')}" in2="${t('d')}" operator="in" result="${t('c')}"/>`
+        + `<feMerge result="${r}"><feMergeNode in="${t('c')}"/><feMergeNode in="${cur}"/></feMerge>`; break;
+    case 'bevel': {
+      const el = n(p.elevation), k = 1 / Math.max(0.05, Math.sin((el * Math.PI) / 180));
+      const sh = n(p.shadow);
+      s += `<feColorMatrix in="${cur}" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0" result="${t('al')}"/>`
+        + `<feGaussianBlur in="${t('al')}" stdDeviation="${n(p.blur)}" result="${t('bl')}"/>`
+        + `<feDiffuseLighting in="${t('bl')}" surfaceScale="${n(p.depth)}" diffuseConstant="1" lighting-color="#fff" result="${t('dl')}"><feDistantLight azimuth="${n(p.angle)}" elevation="${el}"/></feDiffuseLighting>`
+        + `<feComponentTransfer in="${t('dl')}" result="${t('dn')}"><feFuncR type="linear" slope="${(k * sh).toFixed(3)}" intercept="${(1 - sh).toFixed(3)}"/><feFuncG type="linear" slope="${(k * sh).toFixed(3)}" intercept="${(1 - sh).toFixed(3)}"/><feFuncB type="linear" slope="${(k * sh).toFixed(3)}" intercept="${(1 - sh).toFixed(3)}"/></feComponentTransfer>`
+        + `<feBlend in="${cur}" in2="${t('dn')}" mode="multiply" result="${t('mu')}"/>`
+        + `<feSpecularLighting in="${t('bl')}" surfaceScale="${n(p.depth)}" specularConstant="${n(p.highlight)}" specularExponent="18" lighting-color="#fff" result="${t('sp')}"><feDistantLight azimuth="${n(p.angle)}" elevation="${el}"/></feSpecularLighting>`
+        + `<feComposite in="${t('mu')}" in2="${t('sp')}" operator="arithmetic" k1="0" k2="1" k3="1" k4="0" result="${t('ad')}"/>`
+        + `<feComposite in="${t('ad')}" in2="${cur}" operator="in" result="${r}"/>`; break;
+    }
+    case 'noise': {
+      const a = n(p.amount);
+      s += `<feTurbulence type="fractalNoise" baseFrequency="${n(p.scale)}" numOctaves="2" seed="${n(p.seed)}" stitchTiles="stitch" result="${t('t')}"/>`
+        + `<feColorMatrix in="${t('t')}" type="matrix" values="0.33 0.33 0.33 0 0  0.33 0.33 0.33 0 0  0.33 0.33 0.33 0 0  0 0 0 0 1" result="${t('g')}"/>`
+        + `<feComposite in="${t('g')}" in2="${cur}" operator="in" result="${t('gi')}"/>`
+        + `<feComposite in="${cur}" in2="${t('gi')}" operator="arithmetic" k1="0" k2="1" k3="${a}" k4="${(-a / 2).toFixed(3)}" result="${t('ar')}"/>`
+        + `<feComposite in="${t('ar')}" in2="${cur}" operator="in" result="${r}"/>`; break;
+    }
+    case 'posterize': {
+      const L = Math.max(2, Math.round(n(p.levels)));
+      const tv = Array.from({ length: L }, (_, k) => (k / (L - 1)).toFixed(3)).join(' ');
+      s += `<feComponentTransfer in="${cur}" result="${r}"><feFuncR type="discrete" tableValues="${tv}"/><feFuncG type="discrete" tableValues="${tv}"/><feFuncB type="discrete" tableValues="${tv}"/></feComponentTransfer>`; break;
+    }
+    case 'adjust': {
+      const c = n(p.contrast), b = n(p.bright);
+      const sl = (c * b).toFixed(3), ic = (0.5 - 0.5 * c).toFixed(3);
+      s += `<feColorMatrix in="${cur}" type="hueRotate" values="${n(p.hue)}" result="${t('h')}"/><feColorMatrix in="${t('h')}" type="saturate" values="${n(p.sat)}" result="${t('s')}"/>`
+        + `<feComponentTransfer in="${t('s')}" result="${r}"><feFuncR type="linear" slope="${sl}" intercept="${ic}"/><feFuncG type="linear" slope="${sl}" intercept="${ic}"/><feFuncB type="linear" slope="${sl}" intercept="${ic}"/></feComponentTransfer>`; break;
+    }
+    case 'colorOverlay': {
+      const o = n(p.opacity);
+      s += flood(p.color as string, 1, t('f')) + `<feComposite in="${t('f')}" in2="${cur}" operator="in" result="${t('c')}"/>`
+        + `<feComposite in="${t('c')}" in2="${cur}" operator="arithmetic" k1="0" k2="${o}" k3="${1 - o}" k4="0" result="${r}"/>`; break;
+    }
+    case 'pattern': {
+      const size = Math.max(1, n(p.size)), url = patternTile(String(p.pattern), size, n(p.thickness));
+      const sh = size * patternAspect(String(p.pattern));
+      // the tile must sit inside the filter region, so anchor it to the element's own bounds
+      const tx = Math.floor(origin.x / size) * size, ty = Math.floor(origin.y / sh) * sh;
+      s += `<feImage href="${url}" x="${tx}" y="${ty}" width="${size}" height="${sh}" preserveAspectRatio="none" result="${t('i')}"/><feTile in="${t('i')}" result="${t('t')}"/>`;
+      const mode = String(p.mode);
+      if (mode === 'tile colours') {
+        s += `<feComponentTransfer in="${t('t')}" result="${t('o')}"><feFuncA type="linear" slope="${n(p.opacity)}"/></feComponentTransfer>`
+          + `<feComposite in="${t('o')}" in2="${cur}" operator="in" result="${t('pc')}"/><feMerge result="${r}"><feMergeNode in="${cur}"/><feMergeNode in="${t('pc')}"/></feMerge>`;
+        break;
+      }
+      if (mode === 'cut out') { s += `<feComposite in="${cur}" in2="${t('t')}" operator="in" result="${r}"/>`; break; }
+      if (mode === 'knock out') { s += `<feComposite in="${cur}" in2="${t('t')}" operator="out" result="${r}"/>`; break; }
+      s += flood(p.color as string, n(p.opacity), t('f')) + `<feComposite in="${t('f')}" in2="${t('t')}" operator="in" result="${t('p')}"/><feComposite in="${t('p')}" in2="${cur}" operator="in" result="${t('pc')}"/>`;
+      if (mode === 'overlay') s += `<feMerge result="${r}"><feMergeNode in="${cur}"/><feMergeNode in="${t('pc')}"/></feMerge>`;
+      else s += `<feBlend in="${t('pc')}" in2="${cur}" mode="${mode}" result="${t('b')}"/><feComposite in="${t('b')}" in2="${cur}" operator="in" result="${r}"/>`;
+      break;
+    }
+    case 'texture': {
+      const sf = SURFACE[String(p.surface)] || SURFACE.paper, sc = Math.max(0.05, n(p.scale));
+      const freq = sf.f.map(v => (v / sc).toFixed(5)).join(' ');
+      const c = n(p.contrast), st = n(p.strength);
+      s += `<feTurbulence type="${sf.t}" baseFrequency="${freq}" numOctaves="${Math.max(1, Math.min(sf.o, Math.round(n(p.detail) || sf.o)))}" seed="${n(p.seed)}" result="${t('n')}"/>`
+        + `<feColorMatrix in="${t('n')}" type="matrix" values="1 0 0 0 0  1 0 0 0 0  1 0 0 0 0  0 0 0 0 1" result="${t('g')}"/>`;
+      let g = t('g');
+      if (sf.table) { s += `<feComponentTransfer in="${g}" result="${t('bd')}"><feFuncR type="table" tableValues="${sf.table}"/><feFuncG type="table" tableValues="${sf.table}"/><feFuncB type="table" tableValues="${sf.table}"/></feComponentTransfer>`; g = t('bd'); }
+      s += `<feComponentTransfer in="${g}" result="${t('c')}"><feFuncR type="linear" slope="${c}" intercept="${(0.5 - 0.5 * c).toFixed(3)}"/><feFuncG type="linear" slope="${c}" intercept="${(0.5 - 0.5 * c).toFixed(3)}"/><feFuncB type="linear" slope="${c}" intercept="${(0.5 - 0.5 * c).toFixed(3)}"/></feComponentTransfer>`
+        + `<feComposite in="${t('c')}" in2="${cur}" operator="in" result="${t('gi')}"/>`
+        + `<feBlend in="${t('gi')}" in2="${cur}" mode="${String(p.blend)}" result="${t('bl')}"/>`
+        + `<feComposite in="${t('bl')}" in2="${cur}" operator="arithmetic" k1="0" k2="${st}" k3="${(1 - st).toFixed(3)}" k4="0" result="${t('mx')}"/>`
+        + `<feComposite in="${t('mx')}" in2="${cur}" operator="in" result="${r}"/>`;
+      break;
+    }
+    case 'edgeWear': {
+      const a = n(p.amount);
+      s += `<feColorMatrix in="${cur}" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0" result="${t('a')}"/>`
+        + `<feGaussianBlur in="${t('a')}" stdDeviation="${n(p.edge)}" result="${t('ab')}"/>`
+        + `<feTurbulence type="fractalNoise" baseFrequency="${n(p.scale)}" numOctaves="3" seed="${n(p.seed)}" result="${t('n')}"/>`
+        + `<feColorMatrix in="${t('n')}" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  1 0 0 0 0" result="${t('na')}"/>`
+        + `<feComposite in="${t('ab')}" in2="${t('na')}" operator="arithmetic" k1="0" k2="1" k3="${(a * 1.4).toFixed(3)}" k4="${(-a * 0.7).toFixed(3)}" result="${t('s')}"/>`
+        + `<feComponentTransfer in="${t('s')}" result="${t('m')}"><feFuncA type="linear" slope="14" intercept="-6.6"/></feComponentTransfer>`
+        + `<feComposite in="${cur}" in2="${t('m')}" operator="in" result="${r}"/>`;
+      break;
+    }
+    case 'stipple': {
+      const d = n(p.density);
+      s += `<feTurbulence type="fractalNoise" baseFrequency="${(1 / Math.max(0.02, n(p.scale))).toFixed(3)}" numOctaves="1" seed="${n(p.seed)}" result="${t('n')}"/>`
+        + `<feColorMatrix in="${t('n')}" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  1 0 0 0 0" result="${t('na')}"/>`
+        + `<feComponentTransfer in="${t('na')}" result="${t('m')}"><feFuncA type="linear" slope="24" intercept="${(-24 * (1 - d) + 12 - 12).toFixed(2)}"/></feComponentTransfer>`
+        + `<feComposite in="${cur}" in2="${t('m')}" operator="in" result="${r}"/>`;
+      break;
+    }
+    case 'pixelate': {
+      // a 1-pixel sample in the middle of every block, tiled, then grown to fill the block (blocks line up
+      // with the object, so every tile of a big drawing agrees)
+      const sz = Math.max(2, n(p.size)), hz = sz / 2;
+      const ox = Math.floor(origin.x / sz) * sz, oy = Math.floor(origin.y / sz) * sz;
+      s += `<feFlood x="${ox + hz}" y="${oy + hz}" width="1" height="1" flood-color="#000" result="${t('f')}"/>`
+        + `<feComposite in="${t('f')}" in2="${t('f')}" x="${ox}" y="${oy}" width="${sz}" height="${sz}" operator="over" result="${t('c')}"/>`
+        + `<feTile in="${t('c')}" result="${t('t')}"/><feComposite in="${cur}" in2="${t('t')}" operator="in" result="${t('s')}"/>`
+        + `<feMorphology in="${t('s')}" operator="dilate" radius="${hz.toFixed(2)}" result="${t('d')}"/>`
+        + `<feComposite in="${t('d')}" in2="${cur}" operator="in" result="${r}"/>`; break;
+    }
+    case 'halftone': {
+      // a dot screen: ink where the dot's falloff is brighter than the picture; the 45° screen is a
+      // diamond-arranged tile
+      // 45°: a tile twice the spacing wide with two dots, both wholly inside it (dots cut by the tile's edge
+      // leave seams); 0°: one centred dot. Dots never overlap (overlapping falloffs would draw rings).
+      const sz = Math.max(3, n(p.size)), diag = String(p.angle) === '45°', T = diag ? sz * Math.SQRT2 : sz;
+      const dot = (cx: number, cy: number, rr: number) => `<circle cx="${cx}" cy="${cy}" r="${rr}" fill="url(#g)"/>`;
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${Math.round(T * 4)}" height="${Math.round(T * 4)}" viewBox="0 0 ${T} ${T}"><defs><radialGradient id="g"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#000"/></radialGradient></defs><rect width="${T}" height="${T}"/>${diag ? dot(T / 4, T / 4, T / 4) + dot((3 * T) / 4, (3 * T) / 4, T / 4) : dot(T / 2, T / 2, T / 2)}</svg>`;
+      const ox = Math.floor(origin.x / T) * T, oy = Math.floor(origin.y / T) * T;
+      const ink = parseColor(String(p.color));
+      s += `<feImage href="${svgUrl(svg)}" x="${ox}" y="${oy}" width="${T}" height="${T}" preserveAspectRatio="none" result="${t('i')}"/><feTile in="${t('i')}" result="${t('d')}"/>`
+        // everything stays opaque (black under the dots, the picture's darkness as 1 − brightness), so the
+        // arithmetic below never meets partly transparent pixels at tile seams
+        + `<feFlood flood-color="#000" result="${t('bk')}"/><feMerge result="${t('do')}"><feMergeNode in="${t('bk')}"/><feMergeNode in="${t('d')}"/></feMerge>`
+        + `<feColorMatrix in="${cur}" type="matrix" values="-0.3 -0.59 -0.11 0 1  -0.3 -0.59 -0.11 0 1  -0.3 -0.59 -0.11 0 1  0 0 0 0 1" result="${t('l')}"/>`
+        + `<feComposite in="${t('do')}" in2="${t('l')}" operator="arithmetic" k1="0" k2="1" k3="1" k4="-0.45" result="${t('x')}"/>`
+        + `<feColorMatrix in="${t('x')}" type="matrix" values="0 0 0 0 ${(ink.r / 255).toFixed(3)}  0 0 0 0 ${(ink.g / 255).toFixed(3)}  0 0 0 0 ${(ink.b / 255).toFixed(3)}  14 0 0 0 -7" result="${t('k')}"/>`
+        + `<feComposite in="${t('k')}" in2="${cur}" operator="in" result="${t('kc')}"/>`;
+      s += String(p.mode) === 'over colour' ? `<feMerge result="${r}"><feMergeNode in="${cur}"/><feMergeNode in="${t('kc')}"/></feMerge>` : `<feMerge result="${r}"><feMergeNode in="${t('kc')}"/></feMerge>`;
+      break;
+    }
+    case 'chroma': {
+      const a = (n(p.angle) * Math.PI) / 180, am = n(p.amount), dx = Math.cos(a) * am, dy = Math.sin(a) * am;
+      // red one way, blue the other, green stays: screened back together
+      s += `<feColorMatrix in="${cur}" type="matrix" values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0" result="${t('r')}"/><feOffset in="${t('r')}" dx="${dx.toFixed(2)}" dy="${dy.toFixed(2)}" result="${t('ro')}"/>`
+        + `<feColorMatrix in="${cur}" type="matrix" values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0" result="${t('g')}"/>`
+        + `<feColorMatrix in="${cur}" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0" result="${t('b')}"/><feOffset in="${t('b')}" dx="${(-dx).toFixed(2)}" dy="${(-dy).toFixed(2)}" result="${t('bo')}"/>`
+        + `<feBlend in="${t('ro')}" in2="${t('g')}" mode="screen" result="${t('rg')}"/><feBlend in="${t('bo')}" in2="${t('rg')}" mode="screen" result="${r}"/>`; break;
+    }
+    case 'edges': {
+      const k = Math.max(0.2, n(p.strength)), lc = parseColor(String(p.color));
+      s += `<feConvolveMatrix in="${cur}" order="3" kernelMatrix="-1 -1 -1 -1 8 -1 -1 -1 -1" divisor="${(1 / k).toFixed(3)}" preserveAlpha="true" result="${t('e')}"/>`
+        + `<feColorMatrix in="${t('e')}" type="matrix" values="0.33 0.33 0.33 0 0  0.33 0.33 0.33 0 0  0.33 0.33 0.33 0 0  0 0 0 1 0" result="${t('g')}"/>`;
+      if (String(p.mode) === 'glowing edges') s += `<feComposite in="${t('g')}" in2="${cur}" operator="in" result="${r}"/>`;
+      else s += `<feColorMatrix in="${t('g')}" type="matrix" values="0 0 0 0 ${(lc.r / 255).toFixed(3)}  0 0 0 0 ${(lc.g / 255).toFixed(3)}  0 0 0 0 ${(lc.b / 255).toFixed(3)}  3 0 0 0 0" result="${t('l')}"/>`
+        + `<feFlood flood-color="#fff" result="${t('w')}"/><feComposite in="${t('w')}" in2="${cur}" operator="in" result="${t('p')}"/>`
+        + `<feMerge result="${t('m')}"><feMergeNode in="${t('p')}"/><feMergeNode in="${t('l')}"/></feMerge><feComposite in="${t('m')}" in2="${cur}" operator="in" result="${r}"/>`;
+      break;
+    }
+    case 'sharpen': {
+      const a = n(p.amount);
+      s += `<feConvolveMatrix in="${cur}" order="3" kernelMatrix="0 ${-a} 0 ${-a} ${1 + 4 * a} ${-a} 0 ${-a} 0" preserveAlpha="true" result="${r}"/>`; break;
+    }
+    case 'gooey':
+      s += `<feGaussianBlur in="${cur}" stdDeviation="${n(p.blur)}" result="${t('b')}"/>`
+        + `<feColorMatrix in="${t('b')}" type="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 ${n(p.hard)} ${(-n(p.hard) * 0.45).toFixed(2)}" result="${r}"/>`; break;
+    case 'gradientMap': {
+      const a = parseColor(String(p.dark)), m2 = parseColor(String(p.mid)), b = parseColor(String(p.light));
+      const tv = (k: 'r' | 'g' | 'b') => `${(a[k] / 255).toFixed(3)} ${(m2[k] / 255).toFixed(3)} ${(b[k] / 255).toFixed(3)}`;
+      s += `<feColorMatrix in="${cur}" type="saturate" values="0" result="${t('g')}"/>`
+        + `<feComponentTransfer in="${t('g')}" result="${r}"><feFuncR type="table" tableValues="${tv('r')}"/><feFuncG type="table" tableValues="${tv('g')}"/><feFuncB type="table" tableValues="${tv('b')}"/></feComponentTransfer>`; break;
+    }
+    case 'invert':
+      s += `<feComponentTransfer in="${cur}" result="${r}"><feFuncR type="table" tableValues="1 0"/><feFuncG type="table" tableValues="1 0"/><feFuncB type="table" tableValues="1 0"/></feComponentTransfer>`; break;
+    case 'threshold': {
+      const L = n(p.level), dk = parseColor(String(p.dark)), lt = parseColor(String(p.light));
+      const ch = (k: 'r' | 'g' | 'b') => `type="discrete" tableValues="${(dk[k] / 255).toFixed(3)} ${(lt[k] / 255).toFixed(3)}"`;
+      // shift the grey so the chosen level lands on the step between the two table entries
+      const sh = (0.5 - L).toFixed(3);
+      s += `<feColorMatrix in="${cur}" type="matrix" values="0.3 0.59 0.11 0 ${sh}  0.3 0.59 0.11 0 ${sh}  0.3 0.59 0.11 0 ${sh}  0 0 0 1 0" result="${t('g')}"/>`
+        + `<feComponentTransfer in="${t('g')}" result="${r}"><feFuncR ${ch('r')}/><feFuncG ${ch('g')}/><feFuncB ${ch('b')}/></feComponentTransfer>`; break;
+    }
+    case 'custom': s += customFx.prims(e, cur, r, origin, box) || `<feMerge result="${r}"><feMergeNode in="${cur}"/></feMerge>`; break;
+    case 'distort':
+      s += `<feTurbulence type="turbulence" baseFrequency="${n(p.freq)}" numOctaves="${n(p.octaves)}" seed="${n(p.seed)}" result="${t('t')}"/>`
+        + `<feDisplacementMap in="${cur}" in2="${t('t')}" scale="${n(p.scale)}" xChannelSelector="R" yChannelSelector="G" result="${r}"/>`; break;
+    default: return null;
+  }
+  return s;
 }
 /**
  * Returns filter markup for a chain of effects, or '' when nothing is active. With the object's local
@@ -105,141 +342,18 @@ export function buildFilter(id: string, fx: Effect[], origin = { x: 0, y: 0 }, b
   let cur = 'SourceGraphic';
   let s = '';
   act.forEach((e, i) => {
-    const p = e.p, r = `r${i}`, t = (k: string) => `${r}${k}`;
-    switch (e.type) {
-      case 'blur': s += `<feGaussianBlur in="${cur}" stdDeviation="${n(p.r)}" result="${r}"/>`; break;
-      case 'motionBlur': {
-        const a = (n(p.angle) * Math.PI) / 180, am = n(p.amount);
-        s += `<feGaussianBlur in="${cur}" stdDeviation="${(Math.abs(Math.cos(a)) * am).toFixed(2)} ${(Math.abs(Math.sin(a)) * am).toFixed(2)}" result="${r}"/>`; break;
-      }
-      case 'dropShadow':
-        // the browser's native drop shadow: by definition the same as flood → composite → blur → offset → merge,
-        // but done in one optimised step
-        { const c = parseColor(p.color as string);
-          s += `<feDropShadow in="${cur}" dx="${n(p.x)}" dy="${n(p.y)}" stdDeviation="${n(p.blur)}" flood-color="rgb(${c.r | 0},${c.g | 0},${c.b | 0})" flood-opacity="${(n(p.opacity) * c.a).toFixed(3)}" result="${r}"/>`; }
-        break;
-      case 'longShadow': {
-        const a = (n(p.angle) * Math.PI) / 180, L = n(p.length), steps = Math.min(48, Math.max(4, Math.round(L / 2)));
-        s += flood(p.color as string, 1, t('f')) + `<feComposite in="${t('f')}" in2="${cur}" operator="in" result="${t('c')}"/>`;
-        let nodes = '';
-        for (let k = 1; k <= steps; k++) {
-          const d = (L * k) / steps;
-          s += `<feOffset in="${t('c')}" dx="${(Math.cos(a) * d).toFixed(2)}" dy="${(Math.sin(a) * d).toFixed(2)}" result="${t('o' + k)}"/>`;
-          nodes += `<feMergeNode in="${t('o' + k)}"/>`;
-        }
-        s += `<feMerge result="${t('m')}">${nodes}</feMerge><feComponentTransfer in="${t('m')}" result="${t('a')}"><feFuncA type="linear" slope="${n(p.opacity)}"/></feComponentTransfer>`
-          + `<feMerge result="${r}"><feMergeNode in="${t('a')}"/><feMergeNode in="${cur}"/></feMerge>`; break;
-      }
-      case 'innerShadow':
-      case 'innerGlow': {
-        const dx = e.type === 'innerShadow' ? n(p.x) : 0, dy = e.type === 'innerShadow' ? n(p.y) : 0;
-        const blur = e.type === 'innerShadow' ? n(p.blur) : n(p.blur);
-        s += flood(p.color as string, n(p.opacity), t('f')) + `<feComposite in="${t('f')}" in2="${cur}" operator="out" result="${t('inv')}"/>`
-          + `<feOffset in="${t('inv')}" dx="${dx}" dy="${dy}" result="${t('o')}"/><feGaussianBlur in="${t('o')}" stdDeviation="${blur}" result="${t('b')}"/>`
-          + `<feComposite in="${t('b')}" in2="${cur}" operator="in" result="${t('c')}"/>`
-          + `<feMerge result="${r}"><feMergeNode in="${cur}"/><feMergeNode in="${t('c')}"/></feMerge>`; break;
-      }
-      case 'outerGlow':
-        s += `<feMorphology in="${cur}" operator="dilate" radius="${n(p.spread)}" result="${t('d')}"/>` + flood(p.color as string, n(p.opacity), t('f'))
-          + `<feComposite in="${t('f')}" in2="${t('d')}" operator="in" result="${t('c')}"/><feGaussianBlur in="${t('c')}" stdDeviation="${n(p.blur)}" result="${t('b')}"/>`
-          + `<feMerge result="${r}"><feMergeNode in="${t('b')}"/><feMergeNode in="${cur}"/></feMerge>`; break;
-      case 'outline':
-        s += `<feMorphology in="${cur}" operator="dilate" radius="${n(p.width)}" result="${t('d')}"/>` + flood(p.color as string, n(p.opacity), t('f'))
-          + `<feComposite in="${t('f')}" in2="${t('d')}" operator="in" result="${t('c')}"/>`
-          + `<feMerge result="${r}"><feMergeNode in="${t('c')}"/><feMergeNode in="${cur}"/></feMerge>`; break;
-      case 'bevel': {
-        const el = n(p.elevation), k = 1 / Math.max(0.05, Math.sin((el * Math.PI) / 180));
-        const sh = n(p.shadow);
-        s += `<feColorMatrix in="${cur}" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0" result="${t('al')}"/>`
-          + `<feGaussianBlur in="${t('al')}" stdDeviation="${n(p.blur)}" result="${t('bl')}"/>`
-          + `<feDiffuseLighting in="${t('bl')}" surfaceScale="${n(p.depth)}" diffuseConstant="1" lighting-color="#fff" result="${t('dl')}"><feDistantLight azimuth="${n(p.angle)}" elevation="${el}"/></feDiffuseLighting>`
-          + `<feComponentTransfer in="${t('dl')}" result="${t('dn')}"><feFuncR type="linear" slope="${(k * sh).toFixed(3)}" intercept="${(1 - sh).toFixed(3)}"/><feFuncG type="linear" slope="${(k * sh).toFixed(3)}" intercept="${(1 - sh).toFixed(3)}"/><feFuncB type="linear" slope="${(k * sh).toFixed(3)}" intercept="${(1 - sh).toFixed(3)}"/></feComponentTransfer>`
-          + `<feBlend in="${cur}" in2="${t('dn')}" mode="multiply" result="${t('mu')}"/>`
-          + `<feSpecularLighting in="${t('bl')}" surfaceScale="${n(p.depth)}" specularConstant="${n(p.highlight)}" specularExponent="18" lighting-color="#fff" result="${t('sp')}"><feDistantLight azimuth="${n(p.angle)}" elevation="${el}"/></feSpecularLighting>`
-          + `<feComposite in="${t('mu')}" in2="${t('sp')}" operator="arithmetic" k1="0" k2="1" k3="1" k4="0" result="${t('ad')}"/>`
-          + `<feComposite in="${t('ad')}" in2="${cur}" operator="in" result="${r}"/>`; break;
-      }
-      case 'noise': {
-        const a = n(p.amount);
-        s += `<feTurbulence type="fractalNoise" baseFrequency="${n(p.scale)}" numOctaves="2" seed="${n(p.seed)}" stitchTiles="stitch" result="${t('t')}"/>`
-          + `<feColorMatrix in="${t('t')}" type="matrix" values="0.33 0.33 0.33 0 0  0.33 0.33 0.33 0 0  0.33 0.33 0.33 0 0  0 0 0 0 1" result="${t('g')}"/>`
-          + `<feComposite in="${t('g')}" in2="${cur}" operator="in" result="${t('gi')}"/>`
-          + `<feComposite in="${cur}" in2="${t('gi')}" operator="arithmetic" k1="0" k2="1" k3="${a}" k4="${(-a / 2).toFixed(3)}" result="${t('ar')}"/>`
-          + `<feComposite in="${t('ar')}" in2="${cur}" operator="in" result="${r}"/>`; break;
-      }
-      case 'posterize': {
-        const L = Math.max(2, Math.round(n(p.levels)));
-        const tv = Array.from({ length: L }, (_, k) => (k / (L - 1)).toFixed(3)).join(' ');
-        s += `<feComponentTransfer in="${cur}" result="${r}"><feFuncR type="discrete" tableValues="${tv}"/><feFuncG type="discrete" tableValues="${tv}"/><feFuncB type="discrete" tableValues="${tv}"/></feComponentTransfer>`; break;
-      }
-      case 'adjust': {
-        const c = n(p.contrast), b = n(p.bright);
-        const sl = (c * b).toFixed(3), ic = (0.5 - 0.5 * c).toFixed(3);
-        s += `<feColorMatrix in="${cur}" type="hueRotate" values="${n(p.hue)}" result="${t('h')}"/><feColorMatrix in="${t('h')}" type="saturate" values="${n(p.sat)}" result="${t('s')}"/>`
-          + `<feComponentTransfer in="${t('s')}" result="${r}"><feFuncR type="linear" slope="${sl}" intercept="${ic}"/><feFuncG type="linear" slope="${sl}" intercept="${ic}"/><feFuncB type="linear" slope="${sl}" intercept="${ic}"/></feComponentTransfer>`; break;
-      }
-      case 'colorOverlay': {
-        const o = n(p.opacity);
-        s += flood(p.color as string, 1, t('f')) + `<feComposite in="${t('f')}" in2="${cur}" operator="in" result="${t('c')}"/>`
-          + `<feComposite in="${t('c')}" in2="${cur}" operator="arithmetic" k1="0" k2="${o}" k3="${1 - o}" k4="0" result="${r}"/>`; break;
-      }
-      case 'pattern': {
-        const size = Math.max(1, n(p.size)), url = patternTile(String(p.pattern), size, n(p.thickness));
-        const sh = size * patternAspect(String(p.pattern));
-        // the tile must sit inside the filter region, so anchor it to the element's own bounds
-        const tx = Math.floor(origin.x / size) * size, ty = Math.floor(origin.y / sh) * sh;
-        s += `<feImage href="${url}" x="${tx}" y="${ty}" width="${size}" height="${sh}" preserveAspectRatio="none" result="${t('i')}"/><feTile in="${t('i')}" result="${t('t')}"/>`;
-        const mode = String(p.mode);
-        if (mode === 'tile colours') {
-          s += `<feComponentTransfer in="${t('t')}" result="${t('o')}"><feFuncA type="linear" slope="${n(p.opacity)}"/></feComponentTransfer>`
-            + `<feComposite in="${t('o')}" in2="${cur}" operator="in" result="${t('pc')}"/><feMerge result="${r}"><feMergeNode in="${cur}"/><feMergeNode in="${t('pc')}"/></feMerge>`;
-          break;
-        }
-        if (mode === 'cut out') { s += `<feComposite in="${cur}" in2="${t('t')}" operator="in" result="${r}"/>`; break; }
-        if (mode === 'knock out') { s += `<feComposite in="${cur}" in2="${t('t')}" operator="out" result="${r}"/>`; break; }
-        s += flood(p.color as string, n(p.opacity), t('f')) + `<feComposite in="${t('f')}" in2="${t('t')}" operator="in" result="${t('p')}"/><feComposite in="${t('p')}" in2="${cur}" operator="in" result="${t('pc')}"/>`;
-        if (mode === 'overlay') s += `<feMerge result="${r}"><feMergeNode in="${cur}"/><feMergeNode in="${t('pc')}"/></feMerge>`;
-        else s += `<feBlend in="${t('pc')}" in2="${cur}" mode="${mode}" result="${t('b')}"/><feComposite in="${t('b')}" in2="${cur}" operator="in" result="${r}"/>`;
-        break;
-      }
-      case 'texture': {
-        const sf = SURFACE[String(p.surface)] || SURFACE.paper, sc = Math.max(0.05, n(p.scale));
-        const freq = sf.f.map(v => (v / sc).toFixed(5)).join(' ');
-        const c = n(p.contrast), st = n(p.strength);
-        s += `<feTurbulence type="${sf.t}" baseFrequency="${freq}" numOctaves="${Math.max(1, Math.min(sf.o, Math.round(n(p.detail) || sf.o)))}" seed="${n(p.seed)}" result="${t('n')}"/>`
-          + `<feColorMatrix in="${t('n')}" type="matrix" values="1 0 0 0 0  1 0 0 0 0  1 0 0 0 0  0 0 0 0 1" result="${t('g')}"/>`;
-        let g = t('g');
-        if (sf.table) { s += `<feComponentTransfer in="${g}" result="${t('bd')}"><feFuncR type="table" tableValues="${sf.table}"/><feFuncG type="table" tableValues="${sf.table}"/><feFuncB type="table" tableValues="${sf.table}"/></feComponentTransfer>`; g = t('bd'); }
-        s += `<feComponentTransfer in="${g}" result="${t('c')}"><feFuncR type="linear" slope="${c}" intercept="${(0.5 - 0.5 * c).toFixed(3)}"/><feFuncG type="linear" slope="${c}" intercept="${(0.5 - 0.5 * c).toFixed(3)}"/><feFuncB type="linear" slope="${c}" intercept="${(0.5 - 0.5 * c).toFixed(3)}"/></feComponentTransfer>`
-          + `<feComposite in="${t('c')}" in2="${cur}" operator="in" result="${t('gi')}"/>`
-          + `<feBlend in="${t('gi')}" in2="${cur}" mode="${String(p.blend)}" result="${t('bl')}"/>`
-          + `<feComposite in="${t('bl')}" in2="${cur}" operator="arithmetic" k1="0" k2="${st}" k3="${(1 - st).toFixed(3)}" k4="0" result="${t('mx')}"/>`
-          + `<feComposite in="${t('mx')}" in2="${cur}" operator="in" result="${r}"/>`;
-        break;
-      }
-      case 'edgeWear': {
-        const a = n(p.amount);
-        s += `<feColorMatrix in="${cur}" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0" result="${t('a')}"/>`
-          + `<feGaussianBlur in="${t('a')}" stdDeviation="${n(p.edge)}" result="${t('ab')}"/>`
-          + `<feTurbulence type="fractalNoise" baseFrequency="${n(p.scale)}" numOctaves="3" seed="${n(p.seed)}" result="${t('n')}"/>`
-          + `<feColorMatrix in="${t('n')}" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  1 0 0 0 0" result="${t('na')}"/>`
-          + `<feComposite in="${t('ab')}" in2="${t('na')}" operator="arithmetic" k1="0" k2="1" k3="${(a * 1.4).toFixed(3)}" k4="${(-a * 0.7).toFixed(3)}" result="${t('s')}"/>`
-          + `<feComponentTransfer in="${t('s')}" result="${t('m')}"><feFuncA type="linear" slope="14" intercept="-6.6"/></feComponentTransfer>`
-          + `<feComposite in="${cur}" in2="${t('m')}" operator="in" result="${r}"/>`;
-        break;
-      }
-      case 'stipple': {
-        const d = n(p.density);
-        s += `<feTurbulence type="fractalNoise" baseFrequency="${(1 / Math.max(0.02, n(p.scale))).toFixed(3)}" numOctaves="1" seed="${n(p.seed)}" result="${t('n')}"/>`
-          + `<feColorMatrix in="${t('n')}" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  1 0 0 0 0" result="${t('na')}"/>`
-          + `<feComponentTransfer in="${t('na')}" result="${t('m')}"><feFuncA type="linear" slope="24" intercept="${(-24 * (1 - d) + 12 - 12).toFixed(2)}"/></feComponentTransfer>`
-          + `<feComposite in="${cur}" in2="${t('m')}" operator="in" result="${r}"/>`;
-        break;
-      }
-      case 'distort':
-        s += `<feTurbulence type="turbulence" baseFrequency="${n(p.freq)}" numOctaves="${n(p.octaves)}" seed="${n(p.seed)}" result="${t('t')}"/>`
-          + `<feDisplacementMap in="${cur}" in2="${t('t')}" scale="${n(p.scale)}" xChannelSelector="R" yChannelSelector="G" result="${r}"/>`; break;
-      default: return;
+    const p = e.p, r = `r${i}`;
+    const b = effectBody(e, cur, r, origin, box);
+    if (b === null) return;
+    s += b;
+    // every effect: how strongly (Mix) and how (Blend) its result goes over what came before it
+    const mix = p.mix === undefined ? 1 : n(p.mix), bm = (p.blendMode as string) || 'normal';
+    if (bm !== 'normal' || mix < 0.999) {
+      let top = r;
+      if (bm !== 'normal') { s += `<feBlend in="${r}" in2="${cur}" mode="${bm}" result="${r}b"/>`; top = r + 'b'; }
+      s += `<feComposite in="${top}" in2="${cur}" operator="arithmetic" k1="0" k2="${mix}" k3="${(1 - mix).toFixed(3)}" k4="0" result="${r}m"/>`;
+      cur = r + 'm';
+      return;
     }
     cur = r;
   });
@@ -336,3 +450,19 @@ export function patternThumb(v: string, color = '#000') {
   return svgUrl(`<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 16 16" color="${color}">${builtinBody(v, 16, 0.25)}</svg>`);
 }
 (window as any).tpEffectDefaults = (t: EffectType) => ({ ...effectDef(t).defaults });
+
+// ---------- custom effects (effect costumes) ----------
+type FxBox = { x: number; y: number; w: number; h: number };
+/** Custom effects come from effect costumes: compiled into filter primitives by effectpages.ts (set up there). */
+export const customFx: {
+  prims: (e: Effect, cur: string, r: string, origin: { x: number; y: number }, box?: FxBox | null) => string;
+  reach: (e: Effect) => number;
+  readReach: (e: Effect) => number;
+  def: (e: Effect) => EffectDef | null;
+  list: () => { id: string; name: string }[];
+  make: (id: string) => Effect;
+  edit: (id: string) => void;
+} = { prims: () => '', reach: () => 0, readReach: () => 0, def: () => null, list: () => [], make: (id: string) => ({ id: uid('fx'), type: 'custom', on: true, p: { ref: id } }), edit: () => {} };
+
+/** Called whenever the renderer picks up a drawing (custom effects read their effect costumes from it). */
+export const docSyncHooks: ((doc: any) => void)[] = [];

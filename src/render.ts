@@ -2,7 +2,8 @@ import { Doc, Item, Layer, Page, Paint, fontCss, Effect, PatternPaint, CustomPat
 import { itemSig } from './fastjson';
 import { itemSub, matStr, subToD as subToDRaw, isIdentity, subBounds, decimateSub, clipSubToRect, mul, inv, transformSub } from './geom';
 import { subJSONKey } from './fastjson';
-import { buildFilter, syncPatterns, customPatterns, builtinBody } from './effects';
+import { drawSub } from './modifiers';
+import { docSyncHooks, buildFilter, syncPatterns, customPatterns, builtinBody } from './effects';
 import { widthOutlineD } from './width';
 import { parseColor } from './color';
 import { HEAVY, patternBitmap } from './patternraster';
@@ -61,7 +62,7 @@ export function renderContextKey(doc: Doc, outline: boolean): string {
   return k;
 }
 function renderContextKey0(doc: Doc, outline: boolean): string {
-  const lib = doc.pages.filter(p => p.pattern || p.symbol || p.brush);
+  const lib = doc.pages.filter(p => p.pattern || p.symbol || p.brush || p.effect); // (effect costumes: editing one updates every object using it)
   // the library pages by signature (their point lists by checksum, computed once per drawing version), not
   // their full JSON: this runs after every edit
   const libSig = lib.map(p => { const { layers, ...head } = p; return JSON.stringify(head) + layers.map(l => { const { items, ...lh } = l; return JSON.stringify(lh) + items.map(itemSig).join(','); }).join(';'); }).join('|');
@@ -207,7 +208,7 @@ class Ctx {
     if (it.opacity < 1) a += ` opacity="${it.opacity}"`;
     if (it.blend && it.blend !== 'normal') a += ` style="mix-blend-mode:${it.blend}${extra}"`;
     else if (extra) a += ` style="${extra.slice(1)}"`;
-    const f = it.fx.length && !this.o.lite ? buildFilter('fx-' + it.id, it.fx, it.fx.some(e => e.on && e.type === 'pattern') ? localOrigin(it as any) : undefined, fxBox(it as any)) : '';
+    const f = it.fx.length && !this.o.lite ? buildFilter('fx-' + it.id, it.fx, it.fx.some(e => e.on && (e.type === 'pattern' || e.type === 'pixelate' || e.type === 'halftone' || e.type === 'custom')) ? localOrigin(it as any) : undefined, fxBox(it as any)) : '';
     if (f) { this.defs.push(f); a += ` filter="url(#fx-${it.id})"`; }
     return a;
   }
@@ -284,7 +285,7 @@ class Ctx {
     const idA = ` id="el-${it.id}" data-id="${it.id}"`;
     switch (it.type) {
       case 'path': {
-        let sub = itemSub(it);
+        let sub = drawSub(it);
         // tiles: only the part of a long path that can show in this tile (gradients and width profiles
         // depend on the whole shape, so those stay whole)
         const cr = this.o.clipTo && !it.wp?.length && it.fill.t !== 'linear' && it.fill.t !== 'radial' && it.stroke.t !== 'linear' && it.stroke.t !== 'radial' ? this.o.clipTo(it) : null;
@@ -294,7 +295,7 @@ class Ctx {
         if (it.wp?.length && it.stroke.t !== 'none' && it.sw > 0 && !this.o.outline) {
           // variable-width stroke: draw the stroke as a filled outline
           const sp = this.paint(it.stroke, 'gs-' + it.id);
-          const od = widthOutlineD(itemSub(it), it.sw, it.wp, it.cap);
+          const od = widthOutlineD(drawSub(it), it.sw, it.wp, it.cap);
           const fillEl = it.fill.t !== 'none' ? `<path d="${d}"${this.fillAttrs(it)}${it.rule === 'evenodd' ? ' fill-rule="evenodd"' : ''}/>` : '';
           return `<g${idA}${tr}${this.common(it)}>${fillEl}<path d="${od}" fill="${sp.v}" fill-rule="evenodd"${sp.op !== undefined && sp.op < 1 ? ` fill-opacity="${sp.op.toFixed(3)}"` : ''}/></g>`;
         }
@@ -388,7 +389,7 @@ class Ctx {
     if (this.o.outline || !it || (it.type !== 'path' && it.type !== 'text') || it.stroke.t === 'none' || !it.sw) return '';
     const tr = isIdentity(it.m) ? '' : ` transform="${matStr(it.m)}"`;
     const op = it.opacity < 1 ? ` opacity="${it.opacity}"` : '';
-    if (it.type === 'path' && it.wp?.length) { const sp = this.paint(it.stroke, 'gso-' + it.id); return `<path data-overlay-of="${it.id}"${tr} d="${widthOutlineD(itemSub(it), it.sw, it.wp, it.cap)}" fill="${sp.v}" fill-rule="evenodd"${op} pointer-events="none"/>`; }
+    if (it.type === 'path' && it.wp?.length) { const sp = this.paint(it.stroke, 'gso-' + it.id); return `<path data-overlay-of="${it.id}"${tr} d="${widthOutlineD(drawSub(it), it.sw, it.wp, it.cap)}" fill="${sp.v}" fill-rule="evenodd"${op} pointer-events="none"/>`; }
     if (it.type === 'path') return `<path data-overlay-of="${it.id}"${tr} d="${subToD(itemSub(it))}" fill="none"${this.strokeAttrs({ ...it, id: it.id + 'o' }, it)}${op} pointer-events="none"/>`;
     return '';
   }
@@ -466,14 +467,14 @@ function maskBox(base: any) {
 /** Local bounds (with outline) of a path, for sizing its effect region; null for other object types. */
 function fxBox(it: Item): { x: number; y: number; w: number; h: number } | null {
   if (it.type !== 'path') return null;
-  const b = subBounds(itemSub(it)); if (!b) return null;
+  const b = subBounds(drawSub(it)); if (!b) return null;
   const wmax = it.wp?.length ? Math.max(1, ...it.wp.map(p => p.w)) : 1;
   const s = it.stroke.t !== 'none' ? it.sw * wmax * (it.join === 'miter' ? 2 : 0.75) : 0;
   return { x: b.x - s, y: b.y - s, w: b.w + 2 * s, h: b.h + 2 * s };
 }
 /** Top-left of an item's own geometry (local space), used to anchor tiled textures. */
 function localOrigin(it: Item): { x: number; y: number } {
-  if (it.type === 'path') { const b = subBounds(itemSub(it)); return b ? { x: b.x, y: b.y } : { x: 0, y: 0 }; }
+  if (it.type === 'path') { const b = subBounds(drawSub(it)); return b ? { x: b.x, y: b.y } : { x: 0, y: 0 }; }
   if (it.type === 'group') {
     let x = Infinity, y = Infinity;
     for (const c of it.children) { const o = localOrigin(c); const q = { x: c.m[0] * o.x + c.m[2] * o.y + c.m[4], y: c.m[1] * o.x + c.m[3] * o.y + c.m[5] }; x = Math.min(x, q.x); y = Math.min(y, q.y); }
@@ -596,6 +597,7 @@ export function pageTile(doc: Doc, page: Page): { vb: [number, number, number, n
 }
 /** Resolves every custom pattern for this render, drawing page-linked ones from their page. */
 export function syncDocPatterns(doc: Doc) {
+  for (const f of docSyncHooks) f(doc);
   const list = doc.patterns || [];
   syncPatterns(list);
   for (const p of list) {

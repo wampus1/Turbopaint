@@ -1297,7 +1297,7 @@ function tweenItem(a: Item, b: Item, t: number): Item {
  */
 export function tweenToNextCostume(steps: number) {
   const pages = store.doc.pages, i0 = store.pageIdx;
-  const isCostume = (p: typeof pages[number]) => !p.pattern && !p.symbol && !p.brush;
+  const isCostume = (p: typeof pages[number]) => !p.pattern && !p.symbol && !p.brush && !p.effect;
   const j = pages.findIndex((p, k) => k > i0 && isCostume(p));
   if (j < 0) { toast('Add the costume to tween to after this one'); return; }
   const A = pages[i0], B = pages[j];

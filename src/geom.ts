@@ -1,3 +1,4 @@
+import { drawSub } from './modifiers';
 import paper from 'paper';
 import { subJSONKey } from './fastjson';
 import { Mat, IDENTITY, PNode, SubPath, ShapeMeta, Item, PathItem } from './model';
@@ -390,7 +391,7 @@ export function snapAngle(from: Pt, to: Pt, step = Math.PI / 12): Pt {
   return { x: from.x + Math.cos(s) * d, y: from.y + Math.sin(s) * d };
 }
 export function itemLocalBoundsNoDom(it: Item): Rect | null {
-  if (it.type === 'path') return subBounds(itemSub(it));
+  if (it.type === 'path') return subBounds(drawSub(it)); // what's drawn: live modifiers included
   if (it.type === 'image') return { x: 0, y: 0, w: it.w, h: it.h };
   return null;
 }

@@ -102,6 +102,33 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
   - **Symmetry** (mirror, quad or radial) works for shapes, lines and pen paths as well as brushes.
   - **Text**: put text on a path, Title style (thick outline and shadow), and convert text to shapes.
   - **Tool presets**: save and recall a tool's settings from its mode bar.
+- **Effect costumes (custom effects):** Effects → Custom → New effect costume…
+  - **What it is:** a costume whose recipe of steps is a custom effect. Use it on any object like a built-in effect; edit the costume and every object using it updates.
+  - **Steps:**
+    - Sources: colour, noise, gradient, the costume's Artwork.
+    - Shape: blur, move, grow/shrink, recolour, opacity, edge band.
+    - Colour: levels, channel to grey, brightness to transparency, colour matrix.
+    - Combine: blend modes, combine/mask, mix, arithmetic.
+    - Distort: displace, 3×3 kernels.
+    - Light: matte and shiny lighting.
+    - Any built-in effect as a single step.
+  - **Inputs:** each step reads the previous step, the object, its silhouette, the Artwork, or any earlier step, so a recipe can branch and recombine.
+  - **Artwork:** draw on the effect costume with any tool. The drawing is the Artwork input (a texture, a splatter mask, a light or displacement map), stretched over the object, tiled, or centred.
+  - **Controls:** click ★ beside a step's setting and every object using the effect gets its own slider for it.
+  - **Getting started:** templates (Neon glow, Sticker, Glossy, Lit emboss, Wobble, Grunge, Texture overlay). The builder shows a live preview.
+  - **From an existing stack:** "Turn effects into an effect costume" converts an object's effect stack into one, to keep building on it.
+  - **Cost:** a custom effect compiles to the same SVG filter you would write by hand. The Artwork image is made once and reused until the costume changes.
+- **New effects:** Pixelate, Halftone (0° or 45° screen), Chromatic Aberration, Line Art (edges), Gooey Merge, Gradient Map, Threshold, Invert, Sharpen.
+  - **Mix and Blend:** every effect has a Mix amount and a Blend mode for how it combines with the effects before it.
+  - **Effect styles:** the ✦ button in Effects saves a stack under a name and applies it to other objects.
+- **Shape modifiers (live):** Grow / Shrink, Round Corners, Roughen, Zig-Zag / Wave, Pucker & Bloat, Twist, Mirror, Radial Copies.
+  - **Non-destructive:** they stack in Properties and the path keeps its own points (Reshape edits those, and the modifiers apply on top).
+  - **Apply:** Path → Apply shape modifiers bakes them in.
+  - **Cost:** the modified outline is cached, so moving or restyling never recomputes it.
+- **Customizable quick wheels:** Edit → Customize quick wheels… (also in Preferences). For the project wheel and each tool's wheel:
+  - choose 4, 8 or 12 slices;
+  - click a slice in the preview and pick any of the tool's settings, a colour action, a tool, or any menu command;
+  - move slices around, or reset.
 - **Quick wheels:**
   - **Tool wheel:** hold the left button still on the canvas (about ⅓ s) to open a wheel of the current tool's most used modes and settings.
     - **Same directions on every wheel:** right is bigger or thicker, left is smaller or thinner, and down is Pick colour (click anywhere to sample it) or Back to the previous tool. Up is the tool's main mode, such as Merge for the Brush, Fill/Outline for Fill, Arrow end for Line or Corners/Curve for Pen. The diagonals hold the next most used settings: smoothing, pressure, Draw inside, a quick switch to the Eraser.

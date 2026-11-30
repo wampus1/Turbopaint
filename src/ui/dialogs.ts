@@ -239,6 +239,7 @@ export function prefsDialog() {
     checkbox(p.springTools, 'Spring-loaded tools: holding a tool key switches back on release', v => { p.springTools = v; save(); }),
     checkbox(p.radialHold !== false, 'Hold the left button still on the canvas for the tool\'s quick wheel', v => { p.radialHold = v; save(); }),
     checkbox(p.radialRight !== false, 'Right button opens the project quick wheel (its “Menu…” slice has the full right-click menu)', v => { p.radialRight = v; save(); }),
+    h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => { void import('./wheelprefs').then(m => m.wheelPrefsDialog()); } }, 'Customize quick wheels…')),
     row('Wheel hold time', numInput(p.radialDelay || 380, v => { p.radialDelay = Math.max(200, Math.min(1500, Math.round(v))); save(); }, { min: 200, max: 1500, unit: 'ms', width: '5rem', precision: 0 })),
     h('div', { class: 'hint pref-hint' }, 'Flick towards a slice and let go to pick it, or let go in the middle and click one. Drawing tools open the wheel wherever you hold still; Select, Reshape, Pen and Gradient only on empty canvas, so pressing on an object and pausing before you drag still works.'),
     h('div', { class: 'pref-sec' }, 'Detail work'),

@@ -1,3 +1,4 @@
+import { drawSub } from './modifiers';
 // Shape-accurate picking. The browser's own hit test (elementsFromPoint) is already exact for what's drawn,
 // but it gives up on anything thinner than a pixel or two, and boxes were used everywhere else (hover outline,
 // marquee, lasso). This module keeps flattened world-space outlines of every visible object so:
@@ -74,7 +75,7 @@ function leafGeom(it: Item, W: Mat): { polys: Outline[]; filled: boolean; half: 
     const stroked = it.stroke.t !== 'none' && it.sw > 0;
     if (!filled && !stroked) return null;
     // flatten finely enough for ~1 screen px accuracy at the zoom it's built for
-    return { polys: flattenCached(itemSub(it as PathItem), W, Math.max(0.5 / store.view.zoom, 1e-3)), filled, half: stroked ? it.sw * sc / 2 : 0 };
+    return { polys: flattenCached(drawSub(it as PathItem), W, Math.max(0.5 / store.view.zoom, 1e-3)), filled, half: stroked ? it.sw * sc / 2 : 0 };
   }
   // text, images, symbols: their drawn box (measured from the DOM), transformed
   const el = document.getElementById('el-' + it.id) as unknown as SVGGraphicsElement | null;

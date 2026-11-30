@@ -11,7 +11,7 @@ import { zip, unzip, md5 } from '../zip';
 import { setOnionProvider, overlayExtras } from '../canvas';
 
 /** Costume pages = everything except pattern tiles and symbols. */
-export const costumePages = () => store.doc.pages.filter(p => !p.pattern && !p.symbol && !p.brush);
+export const costumePages = () => store.doc.pages.filter(p => !p.pattern && !p.symbol && !p.brush && !p.effect);
 
 // ---------- onion skin ----------
 const rcOf = (p: Page) => p.rc ? p.rc : { x: p.w / 2, y: p.h / 2 };
