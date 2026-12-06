@@ -202,13 +202,13 @@ class Ctx {
     const tr = `translate(${+p.x.toFixed(3)} ${+p.y.toFixed(3)})${p.a ? ` rotate(${+p.a.toFixed(3)})` : ''}`;
     return `<g clip-path="url(#${cid})"${op < 1 ? ` opacity="${op}"` : ''}><g transform="${tr}">${cells}</g></g><path d="${d}" fill="none"${this.strokeAttrs(it, it)}/>`;
   }
-  common(it: { id: string; opacity: number; blend: string; fx: Effect[]; visible: boolean }, extra = ''): string {
+  common(it: { id: string; opacity: number; blend: string; fx: Effect[]; visible: boolean }, extra = '', place?: { x: number; y: number; w: number; h: number } | null): string {
     let a = '';
     if (this.o.outline) return a;
     if (it.opacity < 1) a += ` opacity="${it.opacity}"`;
     if (it.blend && it.blend !== 'normal') a += ` style="mix-blend-mode:${it.blend}${extra}"`;
     else if (extra) a += ` style="${extra.slice(1)}"`;
-    const f = it.fx.length && !this.o.lite ? buildFilter('fx-' + it.id, it.fx, it.fx.some(e => e.on && (e.type === 'pattern' || e.type === 'pixelate' || e.type === 'halftone' || e.type === 'custom')) ? localOrigin(it as any) : undefined, fxBox(it as any)) : '';
+    const f = it.fx.length && !this.o.lite ? buildFilter('fx-' + it.id, it.fx, it.fx.some(e => e.on && (e.type === 'pattern' || e.type === 'pixelate' || e.type === 'halftone' || e.type === 'custom')) ? localOrigin(it as any) : undefined, fxBox(it as any), place ?? (it.fx.some(e => e.on && PLACED.has(e.type)) ? placeBox(it as Item) : null)) : '';
     if (f) { this.defs.push(f); a += ` filter="url(#fx-${it.id})"`; }
     return a;
   }
@@ -395,17 +395,40 @@ class Ctx {
   }
   layer(l: Layer): string {
     if (!l.visible || this.o.hidden?.has(l.id)) return '';
-    return `<g id="el-${l.id}" data-layer="${l.id}"${this.common({ ...l, visible: true })}>${this.list(this.o.cull ? cullRuns(l.items, this.o.cull) : l.items)}</g>`;
+    return `<g id="el-${l.id}" data-layer="${l.id}"${this.common({ ...l, visible: true }, '', this.pageBox)}>${this.list(this.o.cull ? cullRuns(l.items, this.o.cull) : l.items)}</g>`;
   }
+  /** the page being drawn: layer effects are placed on it */
+  pageBox: { x: number; y: number; w: number; h: number } | null = null;
   page(p: Page): string {
-    return this.list(p.layers, l => this.layer(l));
+    this.pageBox = { x: 0, y: 0, w: p.w, h: p.h };
+    return this.layersUpTo(p.layers);
+  }
+  /**
+   * Layers in order; an adjustment layer wraps everything drawn so far in its effects (so they apply to all the
+   * layers below it), then draws its own objects on top.
+   */
+  layersUpTo(layers: Layer[]): string {
+    let k = -1;
+    for (let i = layers.length - 1; i >= 0; i--) if (isAdjust(layers[i], this.o.hidden)) { k = i; break; }
+    if (k < 0 || this.o.outline) return this.list(layers, l => this.layer(l));
+    const L = layers[k];
+    const below = this.layersUpTo(layers.slice(0, k));
+    const f = this.o.lite ? '' : buildFilter('fx-' + L.id, L.fx, undefined, null, this.pageBox);
+    if (f) this.defs.push(f);
+    const own = L.items.length ? `<g id="el-${L.id}" data-layer="${L.id}"${this.common({ ...L, fx: [], visible: true })}>${this.list(L.items)}</g>` : '';
+    return `<g data-adjust="${L.id}"${f ? ` filter="url(#fx-${L.id})"` : ''}>${below}</g>${own}` + this.list(layers.slice(k + 1), l => this.layer(l));
   }
   /** The page as patchable blocks: plain layers also expose their own object blocks. */
   pageBlocks(p: Page): RBlock[] {
     const inner = new Map<string, { open: string; kids: string[] }>();
-    const strs = this.blocks(p.layers, (l: Layer) => {
+    this.pageBox = { x: 0, y: 0, w: p.w, h: p.h };
+    // everything up to the last adjustment layer is one block (its effects cover all of it)
+    let k = -1;
+    for (let i = p.layers.length - 1; i >= 0; i--) if (isAdjust(p.layers[i], this.o.hidden)) { k = i; break; }
+    const pre = k >= 0 && !this.o.outline ? [{ s: this.layersUpTo(p.layers.slice(0, k + 1)) }] : [];
+    const strs = this.blocks(pre.length ? p.layers.slice(k + 1) : p.layers, (l: Layer) => {
       if (!l.visible || this.o.hidden?.has(l.id)) return '';
-      const open = `<g id="el-${l.id}" data-layer="${l.id}"${this.common({ ...l, visible: true })}>`;
+      const open = `<g id="el-${l.id}" data-layer="${l.id}"${this.common({ ...l, visible: true }, '', this.pageBox)}>`;
       const kids = this.blocks(l.items);
       // clipped layers end up inside a mask group, so they need their real markup
       if (l.clip) return open + kids.join('') + '</g>';
@@ -414,7 +437,7 @@ class Ctx {
       inner.set(str, { open, kids });
       return str;
     });
-    return strs.map(s => { const k = inner.get(s); return k ? layerBlock(k.open, k.kids) : { s }; });
+    return [...pre, ...strs.map(s => { const k = inner.get(s); return k ? layerBlock(k.open, k.kids) : { s }; })];
   }
 }
 export interface RBlock { s: string; open?: string; kids?: string[] }
@@ -471,6 +494,24 @@ function fxBox(it: Item): { x: number; y: number; w: number; h: number } | null 
   const wmax = it.wp?.length ? Math.max(1, ...it.wp.map(p => p.w)) : 1;
   const s = it.stroke.t !== 'none' ? it.sw * wmax * (it.join === 'miter' ? 2 : 0.75) : 0;
   return { x: b.x - s, y: b.y - s, w: b.w + 2 * s, h: b.h + 2 * s };
+}
+/** A visible adjustment layer with at least one active effect. */
+export const isAdjust = (l: Layer, hidden?: Set<string> | null) => !!l.adjust && l.visible && !hidden?.has(l.id) && l.fx.some(e => e.on);
+/** Effects placed relative to the object's box (they need one even on groups and images). */
+const PLACED = new Set(['light', 'lightRays', 'fog', 'vignette', 'custom']);
+/** An item's own-space bounds for placing box-relative effects (paths have their box already). */
+function placeBox(it: Item): { x: number; y: number; w: number; h: number } | null {
+  if (it.type === 'image') return { x: 0, y: 0, w: it.w, h: it.h };
+  if (it.type === 'group') {
+    let b: { x: number; y: number; w: number; h: number } | null = null;
+    for (const c of it.children) {
+      if (!c.visible || c.clip) continue;
+      const cb = itemBox(c); if (!cb) continue;
+      b = b ? { x: Math.min(b.x, cb.x), y: Math.min(b.y, cb.y), w: Math.max(b.x + b.w, cb.x + cb.w) - Math.min(b.x, cb.x), h: Math.max(b.y + b.h, cb.y + cb.h) - Math.min(b.y, cb.y) } : cb;
+    }
+    return b;
+  }
+  return null;
 }
 /** Top-left of an item's own geometry (local space), used to anchor tiled textures. */
 function localOrigin(it: Item): { x: number; y: number } {

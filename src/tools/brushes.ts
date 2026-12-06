@@ -5,7 +5,7 @@ import { I } from '../ui/icons';
 import { hitTest, requestOverlay, lastPointer } from '../canvas';
 import { brushCursor, sp, traditional } from './helpers';
 import { paper, fromPaper, toPaper, itemSub, mul, inv, Pt, subBounds, rectsIntersect, transformSub, subToD, simplifyTo, translate as translateM, rotateM, scaleM } from '../geom';
-import type { Mat, PNode } from '../model';
+import type { Mat, PNode, Effect } from '../model';
 import { PathItem, Item, newPath, solid, NONE, uid, newGroup, SubPath, cloneItem } from '../model';
 import { shade, normHex } from '../color';
 import { autoShadeDefaults, basePaintColor, addShadePiece, styleEffects, unifiedLight, unifiedShadow, ShadeStyle, clipRun, fuseGeoms, mergedStyle, applyTransform } from '../ops';
@@ -170,6 +170,15 @@ function nibPts(points: SP[]): SP[] {
   }
   return out;
 }
+/** Soft-edge brush: a feather (blur) scaled to the brush size, marked so soft strokes merge only with their own kind. */
+function softFx(): Effect[] {
+  const k = +((store.opts as any).brushSoft || 0);
+  return k > 0 ? [{ id: uid('fx'), type: 'blur', on: true, p: { r: +(k * sz(store.opts.brushSize) * 0.3).toFixed(2), brushSoft: 1 } }] : [];
+}
+/** The preview's feather, in screen pixels. */
+const softCss = () => { const k = +((store.opts as any).brushSoft || 0); return k > 0 ? `;filter:blur(${(k * sz(store.opts.brushSize) * 0.3 * store.view.zoom).toFixed(1)}px)` : ''; };
+/** The feather radius of a soft brush stroke (0: a hard-edged shape). */
+const softOf = (it: Item) => { const e = it.fx.find(f => f.type === 'blur' && f.p.brushSoft); return e ? +e.p.r : 0; };
 function brushOpts() {
   const o = store.opts;
   if (o.brushNib === 'flat' || o.brushTip === 'calligraphy') return { taper: o.brushTaper, pressure: true, thin: 0.95, smoothing: o.brushSmoothing };
@@ -242,6 +251,7 @@ function commitStamps(strokes: SP[][]) {
       return { id: uid(), name: page.name, type: 'symbol', page: page.id, visible: true, locked: false, opacity: 1, blend: 'normal', m: mul(Pi, local), fx: [] } as Item;
     }), 'Brush stroke · ' + page.name);
     if (o.tipTint && store.fill.t === 'solid') g.fx.push({ ...newEffect('colorOverlay'), p: { color: store.fill.c.slice(0, 7), opacity: 1 } });
+    g.fx.push(...softFx());
     cont.push(g);
     store.commit('Costume brush');
     return;
@@ -253,6 +263,7 @@ function commitStamps(strokes: SP[][]) {
     if (target) { const g = toPaper(sub).intersect(worldGeom(target)); if (area(g) < 0.5) return; sub = fromPaper(g); }
   }
   const it = newPath(sub, fillPaint, NONE, 0, 'Brush stroke');
+  it.fx = softFx();
   it.sub = it.sub.map(sb => ({ ...sb, pts: sb.pts.map(q => { const a = { x: Pi[0] * q.x + Pi[2] * q.y + Pi[4], y: Pi[1] * q.x + Pi[3] * q.y + Pi[5] }; return { ...q, x: a.x, y: a.y, ix: Pi[0] * q.ix + Pi[2] * q.iy, iy: Pi[1] * q.ix + Pi[3] * q.iy, ox: Pi[0] * q.ox + Pi[2] * q.oy, oy: Pi[1] * q.ox + Pi[3] * q.oy }; }) }));
   cont.push(it);
   store.selection = [];
@@ -263,7 +274,7 @@ function stampPreview(strokes: SP[][]): string {
   const stamps = strokes.flatMap(m => placeStamps(m)).slice(0, 600);
   if (tip.startsWith('brush:')) return stamps.map(st => { const q = sp(st); const r = (st.s * z) / 2; return `<rect x="${q.x - r}" y="${q.y - r}" width="${2 * r}" height="${2 * r}" transform="rotate(${(st.a * 180) / Math.PI} ${q.x} ${q.y})" class="ov-stamp"/>`; }).join('');
   const sub = stamps.flatMap(st => stampSubs(st, tip === 'splatter' ? 'dot' : tip));
-  return `<path d="${subToD(transformSub(sub, [z, 0, 0, z, v.x, v.y]))}" class="ov-stroke" style="fill:${previewColor()}"/>`;
+  return `<path d="${subToD(transformSub(sub, [z, 0, 0, z, v.x, v.y]))}" class="ov-stroke" style="fill:${previewColor()}${softCss()}"/>`;
 }
 /** Small preview of a tip for pickers. */
 export function tipPreviewSvg(tip: string): string {
@@ -376,16 +387,20 @@ export const brushTool: Tool = {
       const gb = g.bounds;
       const gr = { x: gb.x, y: gb.y, w: gb.width, h: gb.height };
       const key = normHex(fillPaint.c);
+      const sfx = softFx(), soft = sfx.length ? +sfx[0].p.r : 0;
       // every touching shape of the same colour joins the stroke (outlined and effect shapes too)
       const hits: { it: PathItem; wg: paper.PathItem }[] = [];
       for (let i = cont.length - 1; i >= 0; i--) {
         const it = cont[i];
         if (it.type !== 'path' || it.locked || !it.visible || it.fill.t !== 'solid' || normHex(it.fill.c) !== key || it.clip) continue;
+        if (Math.abs(softOf(it) - soft) > 0.01 * Math.max(1, soft)) continue; // soft strokes blend only with equally soft ones
         const b = subBounds(itemSub(it), store.worldMatrix(it.id)); if (!b || !rectsIntersect(b, gr)) continue;
         const wg = worldGeom(it);
         if (!wg.intersects(g) && !wg.contains(g.interiorPoint) && !g.contains(wg.interiorPoint)) continue;
         // plain shapes merge seamlessly; shapes with an outline or effects only when the stroke starts on them
-        if ((it.stroke.t !== 'none' && it.sw > 0) || it.fx.length) { const s0 = raw[0].firstSegment.point; if (!wg.contains(s0)) continue; }
+        // (a soft stroke is just a feathered plain shape: soft strokes join freely, like plain ones)
+        const plainSoft = soft > 0 && it.fx.length === 1 && it.stroke.t === 'none';
+        if (((it.stroke.t !== 'none' && it.sw > 0) || it.fx.length) && !plainSoft) { const s0 = raw[0].firstSegment.point; if (!wg.contains(s0)) continue; }
         hits.push({ it, wg });
       }
       if (hits.length) {
@@ -437,6 +452,7 @@ export const brushTool: Tool = {
       }
     }
     const it = newPath(fromPaper(intoParent(g, P)), fillPaint, NONE, 0, 'Brush stroke');
+    it.fx = softFx();
     it.rule = 'nonzero'; // overlapping parts of the stroke stay filled, exactly like the preview
     if ((o as any).brushBehind) placeBehind(cont, it); else cont.push(it);
     store.selection = [];
@@ -447,7 +463,7 @@ export const brushTool: Tool = {
     if (drawing && pts.length) {
       const o = store.opts;
       if (isStampTip()) s += stampPreview(mirrored(pts));
-      else for (const m of mirrored(pts)) s += `<path d="${polyD(outline(nibPts(m), sz(o.brushSize), brushOpts()))}" class="ov-stroke" style="fill:${previewColor()}"/>`;
+      else for (const m of mirrored(pts)) s += `<path d="${polyD(outline(nibPts(m), sz(o.brushSize), brushOpts()))}" class="ov-stroke" style="fill:${previewColor()}${softCss()}"/>`;
     }
     return s + stabOverlay() + brushCursor(sz(store.opts.brushSize), lastPointer);
   },
@@ -490,6 +506,7 @@ function commitEditableStroke(strokes: SP[][]) {
     }
     void L;
     const it = newPath(fromPaper(intoParent(path, P)), NONE, paint, size, 'Brush line');
+    it.fx = softFx();
     it.cap = 'round'; it.join = 'round';
     if (wp.some(q => Math.abs(q.w - 1) > 0.03)) it.wp = wp;
     if ((o as any).brushBehind) placeBehind(container(), it); else container().push(it);

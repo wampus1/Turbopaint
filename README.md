@@ -219,6 +219,24 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 
 **Effects** are non-destructive, stackable and can be reordered, on any object or layer: Drop Shadow, Inner Shadow, Bevel & Emboss, Long Shadow, Outer and Inner Glow, Outline, Grain, Posterize, Colour Overlay, Adjust Colour, Gaussian and Motion Blur, Roughen/Wave. Every object has 16 blend modes and an opacity setting.
 
+**Light & atmosphere effects** (Effects → Light), placed on the object's box, or on the whole page when used on a layer:
+- **Lighting**: a coloured point light (position, height, brightness, shadow level). The *Surface* can be flat (a pool of light), *shape* (each shape bulges), or *painted* (the art's own brightness becomes relief, so brush strokes catch the light like impasto). *Shine* adds a specular glint.
+- **Light Rays**: a fan of soft god-rays from any source point (direction, spread, count, length, width, softness, seed). They can draw over the art, inside it, or screened inside it.
+- **Bloom**: the bright parts glow (threshold, size, strength).
+- **Fog / Mist**: drifting fractal cloud that rises from an edge (or covers evenly), with size, fade, wispiness and colour.
+- **Vignette**: darkens (or tints) towards the edges, oval or round.
+
+**Adjustment layers** (Layer → New adjustment layer): a layer whose effects apply to **every layer below it**. Use it to grade a whole painting at the end: Adjust Colour, Gradient Map, Lighting, Fog, Vignette, Bloom and the rest. Objects on the adjustment layer itself are drawn on top, unaffected. With no object selected, the Properties panel shows the active layer's effects and the *Adjust all layers below* switch. Each effect's Mix sets its strength. Hide the layer (eye icon) while painting if a heavy grade slows a big drawing down.
+
+**Soft brush**: the Brush's **Soft** slider feathers every stroke (the preview shows the feather too). Use it for painterly blending, glazes, glows and atmosphere. Soft strokes merge only with strokes of the same colour and softness, so hard edges stay hard.
+
+**Print (playmats, cards, posters)**: File → Print:
+- **Print setup…** sizes the page in inches, mm or cm. Presets include a 24 × 14 in playmat, a two-player mat, a desk mat, poker and tarot cards, A4/A3, Letter and a poster. You set the bleed, a safe margin, the corner radius, a working detail (page units per inch) and the print DPI. Existing art can be scaled to fit.
+  - Vector art stays sharp at any DPI, so a 100-units-per-inch page (2450 × 1450 for a mat with bleed) edits quickly and still prints at 7350 × 4350 px at 300 DPI.
+- **Print guides** on the canvas: the area that gets cut off (bleed and rounded corners) is shaded, the trim line is red and the safe line is blue. View → Show print guides toggles them.
+- **Export for print** (also the *Print* size in Export): 150, 300 or 600 DPI, with the bleed included (for the printer) or the final size only. The DPI is written into the PNG (pHYs) and JPG (JFIF) so print shops read the right physical size. Large exports are rendered in overlapping tiles, so effects match exactly across tile edges.
+- **Add playmat zones…**: card-sized zones (Library, Graveyard, Exile, plus Command, Tokens and Lands) on their own layer inside the safe area. They can be right- or left-handed, outlined and/or tinted, labelled, and restyled with effects.
+
 **Layers & pages**: Layers have their own opacity, blend mode and clipping, and can be merged down. You can drag items to reorder or regroup them. The layer tree shows thumbnails. A document can have several pages, like Scratch costumes, and each page has its own size and background.
 
 **Import / export**: Export PNG, JPG or WebP at **1K, 2K, 3K or 4K**, or at a custom scale. You can export the page or just the selection, with or without transparency, for one page or all pages. You can also export SVG or copy the result as a PNG. You can import SVG and images by drag-and-drop or by pasting.

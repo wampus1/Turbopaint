@@ -12,12 +12,12 @@ import { drawSub } from './modifiers';
 // keeps working: objects you change are shown live, the tiles under them are hidden, and those tiles are
 // redrawn once the edit pauses. Dragging objects switches back to the live layers.
 import { store } from './store';
-import { tileSVG, renderContextKey } from './render';
+import { tileSVG, renderContextKey, isAdjust } from './render';
 import { svgURL } from './svgurl';
 import { perfOn, currentAction } from './perfmodel';
 import { fastJSON } from './fastjson';
 import { unitsOf, measure, revealAll } from './reveal';
-import type { Item, PathItem } from './model';
+import type { Item, PathItem, Layer } from './model';
 import { subToD, subBounds, itemSub } from './geom';
 import { fxReadReach } from './effects';
 import type { Rect } from './geom';
@@ -894,6 +894,7 @@ export function tilesAppend(ids: string[]): boolean {
     if (it.stroke.t !== 'none' && (it.stroke.t !== 'solid' || (it.dash && it.dash.length))) return false;
     const layer = store.page.layers.find(l => l.items === f.parent); // directly in a layer (not inside a group)
     if (!layer || !layer.visible || layer.opacity !== 1 || (layer.blend && layer.blend !== 'normal') || layer.fx.length || layer.clip) return false;
+    if (adjustAbove(layer)) return false;
     items.push({ it, M: store.worldMatrix(id) });
   }
   return paintItems(L, items);
@@ -902,10 +903,13 @@ export function tilesAppend(ids: string[]): boolean {
  * Paints these shapes over the tiles (a brush stroke that merged into a shape below everything it touches:
  * the merged shape looks like the old one with the stroke painted on). The caller checks they're plain.
  */
+/** An adjustment layer above this one (its effects cover the layer, so nothing can be painted straight onto tiles). */
+const adjustAbove = (layer: Layer) => store.page.layers.slice(store.page.layers.indexOf(layer) + 1).some(l => isAdjust(l));
 export function tilesPaintOver(items: { it: PathItem; M: number[] }[]): boolean {
   if (!active || !host || backdrop || !items.length) return false;
   const L = cur(); if (!L) return false;
   if (renderContextKey(store.doc, store.prefs.outlineView) !== ctxKey || store.prefs.outlineView) return false;
+  if (store.page.layers.some(l => isAdjust(l))) return false;
   return paintItems(L, items);
 }
 /**
@@ -927,7 +931,7 @@ export function tilesOverlay(ids: string[], rects: Rect[], quick: { it: PathItem
     // everything after these objects in their layer must be part of the overlay, and no visible layer above
     // may have content (they're on top of everything)
     const li = store.page.layers.indexOf(layer);
-    if (store.page.layers.slice(li + 1).some(l => l.visible && l.items.length)) return false;
+    if (store.page.layers.slice(li + 1).some(l => (l.visible && l.items.length) || isAdjust(l))) return false;
   }
   const want = new Set(ids);
   const top = store.page.layers.filter(l => l.visible && l.items.length).pop();

@@ -23,6 +23,19 @@ export const EFFECTS: EffectDef[] = [
     params: [R('blur', 'Size', 0, 80, 0.5), R('spread', 'Spread', 0, 30, 0.5), C('color', 'Color'), R('opacity', 'Opacity', 0, 1, 0.01)] },
   { type: 'innerGlow', label: 'Inner Glow', group: 'Light', defaults: { blur: 8, color: '#ffffff', opacity: 0.7 },
     params: [R('blur', 'Size', 0, 80, 0.5), C('color', 'Color'), R('opacity', 'Opacity', 0, 1, 0.01)] },
+  { type: 'light', label: 'Lighting', group: 'Light', defaults: { x: 25, y: 15, height: 45, color: '#fff0d0', strength: 1.25, ambient: 0.3, relief: 'flat', depth: 3, shine: 0 },
+    params: [R('x', 'Light X %', -50, 150), R('y', 'Light Y %', -50, 150), R('height', 'Light height', 2, 200), C('color', 'Light colour'), R('strength', 'Brightness', 0, 3, 0.05), R('ambient', 'Shadow level', 0, 1, 0.01),
+      SEL('relief', 'Surface', ['flat', 'shape', 'painted']), R('depth', 'Relief depth', 0, 30, 0.5), R('shine', 'Shine', 0, 2, 0.05)] },
+  { type: 'lightRays', label: 'Light Rays', group: 'Light', defaults: { x: 50, y: -5, angle: 90, spread: 70, count: 14, length: 110, width: 1, soft: 6, color: '#fff2c4', opacity: 0.5, seed: 3, mode: 'over' },
+    params: [R('x', 'Source X %', -50, 150), R('y', 'Source Y %', -50, 150), R('angle', 'Direction', 0, 360), R('spread', 'Spread', 2, 360), R('count', 'Rays', 1, 60), R('length', 'Length %', 10, 250),
+      R('width', 'Ray width', 0.1, 4, 0.05), R('soft', 'Softness', 0, 60, 0.5), C('color', 'Colour'), R('opacity', 'Opacity', 0, 1, 0.01), R('seed', 'Seed', 1, 100), SEL('mode', 'Mode', ['over', 'inside', 'screen inside'])] },
+  { type: 'bloom', label: 'Bloom (glow of brights)', group: 'Light', defaults: { threshold: 0.65, radius: 10, strength: 0.8 },
+    params: [R('threshold', 'Threshold', 0, 0.98, 0.01), R('radius', 'Size', 0.5, 80, 0.5), R('strength', 'Strength', 0, 3, 0.05)] },
+  { type: 'fog', label: 'Fog / Mist', group: 'Light', defaults: { density: 0.6, size: 300, from: 'bottom', fade: 60, wisps: 0.4, color: '#dfe8f0', seed: 5, mode: 'inside' },
+    params: [R('density', 'Density', 0, 1, 0.01), R('size', 'Cloud size', 10, 2000, 5), SEL('from', 'Rises from', ['bottom', 'top', 'left', 'right', 'even']), R('fade', 'Fade %', 5, 100),
+      R('wisps', 'Wispiness', 0, 1, 0.01), C('color', 'Colour'), R('seed', 'Seed', 1, 100), SEL('mode', 'Mode', ['inside', 'whole area'])] },
+  { type: 'vignette', label: 'Vignette', group: 'Light', defaults: { size: 60, soft: 55, color: '#000000', strength: 0.6, shape: 'oval' },
+    params: [R('size', 'Clear centre %', 0, 100), R('soft', 'Softness %', 1, 100), C('color', 'Colour'), R('strength', 'Strength', 0, 1, 0.01), SEL('shape', 'Shape', ['oval', 'round'])] },
   { type: 'outline', label: 'Outline', group: 'Stylize', defaults: { width: 3, color: '#000000', opacity: 1 },
     params: [R('width', 'Width', 0.5, 40, 0.5), C('color', 'Color'), R('opacity', 'Opacity', 0, 1, 0.01)] },
   { type: 'pattern', label: 'Pattern / Hatching', group: 'Texture', defaults: { pattern: 'diagonal', mode: 'multiply', size: 16, thickness: 0.22, color: '#2b2d42', opacity: 0.45 },
@@ -87,6 +100,8 @@ export function fxMargin(act: Effect[]): number {
       case 'chroma': m += n(p.amount); break;
       case 'gooey': m += 3.5 * n(p.blur); break;
       case 'pixelate': m += n(p.size); break;
+      case 'bloom': m += 3.5 * n(p.radius); break;
+      case 'lightRays': m += 3 * n(p.soft); break;
       case 'custom': m += customFx.reach(e); break;
       default: break; // inner effects, colour changes and textures stay inside the shape
     }
@@ -110,6 +125,8 @@ export function fxReadReach(act: Effect[]): number {
       case 'edgeWear': m += n(p.edge) * 2; break;
       case 'edges': case 'sharpen': m += 2; break;
       case 'pixelate': m += n(p.size); break;
+      case 'light': if (p.relief !== 'flat') m += n(p.depth) + 8; break;
+      case 'bloom': m += 3.5 * n(p.radius); break;
       case 'custom': m += customFx.readReach(e); break;
       default: break;
     }
@@ -122,6 +139,7 @@ export function effectBody(e: Effect, cur: string, r: string, origin = { x: 0, y
   let s = '';
     switch (e.type) {
     case 'blur': s += `<feGaussianBlur in="${cur}" stdDeviation="${n(p.r)}" result="${r}"/>`; break;
+    case 'light': case 'lightRays': case 'fog': case 'vignette': case 'bloom': s += lightBody(e, cur, r, box); break;
     case 'motionBlur': {
       const a = (n(p.angle) * Math.PI) / 180, am = n(p.amount);
       s += `<feGaussianBlur in="${cur}" stdDeviation="${(Math.abs(Math.cos(a)) * am).toFixed(2)} ${(Math.abs(Math.sin(a)) * am).toFixed(2)}" result="${r}"/>`; break;
@@ -336,14 +354,18 @@ export function effectBody(e: Effect, cur: string, r: string, origin = { x: 0, y
  * bounds, the filter region is sized to what the effects can actually reach instead of a fixed 3× box,
  * so the browser rasterises far fewer pixels.
  */
-export function buildFilter(id: string, fx: Effect[], origin = { x: 0, y: 0 }, box?: { x: number; y: number; w: number; h: number } | null): string {
+/**
+ * `box`: the object's bounds (also sets the filter region); `place`: where box-relative effects (lighting,
+ * rays, fog, vignette, custom effects) sit when there is no `box` — a group's or image's bounds, a layer's page.
+ */
+export function buildFilter(id: string, fx: Effect[], origin = { x: 0, y: 0 }, box?: { x: number; y: number; w: number; h: number } | null, place?: { x: number; y: number; w: number; h: number } | null): string {
   const act = fx.filter(e => e.on);
   if (!act.length) return '';
   let cur = 'SourceGraphic';
   let s = '';
   act.forEach((e, i) => {
     const p = e.p, r = `r${i}`;
-    const b = effectBody(e, cur, r, origin, box);
+    const b = effectBody(e, cur, r, origin, box || place);
     if (b === null) return;
     s += b;
     // every effect: how strongly (Mix) and how (Blend) its result goes over what came before it
@@ -466,3 +488,100 @@ export const customFx: {
 
 /** Called whenever the renderer picks up a drawing (custom effects read their effect costumes from it). */
 export const docSyncHooks: ((doc: any) => void)[] = [];
+
+// ---------- light & atmosphere ----------
+/** Where a light / atmosphere effect is placed: the object's box (layers: the page). */
+const placeOf = (box?: { x: number; y: number; w: number; h: number } | null) => box && isFinite(box.x) && box.w > 0 && box.h > 0 ? box : { x: 0, y: 0, w: 100, h: 100 };
+const rgb = (c: string) => { const k = parseColor(c); return `rgb(${k.r | 0},${k.g | 0},${k.b | 0})`; };
+/** A seeded random sequence (the same rays every redraw). */
+function rng(seed: number) { let s = (Math.floor(seed) * 2654435761) >>> 0 || 1; return () => ((s = (s * 16807) % 2147483647) / 2147483647); }
+/** An SVG drawn over the effect's box as a filter input. */
+const boxImage = (b: { x: number; y: number; w: number; h: number }, inner: string, res: string) => {
+  const f = (v: number) => +v.toFixed(2);
+  return `<feImage href="${svgUrl(`<svg xmlns="http://www.w3.org/2000/svg" width="${f(b.w)}" height="${f(b.h)}" viewBox="${f(b.x)} ${f(b.y)} ${f(b.w)} ${f(b.h)}" preserveAspectRatio="none">${inner}</svg>`)}" x="${f(b.x)}" y="${f(b.y)}" width="${f(b.w)}" height="${f(b.h)}" preserveAspectRatio="none" result="${res}"/>`;
+};
+function lightBody(e: Effect, cur: string, r: string, box?: { x: number; y: number; w: number; h: number } | null): string {
+  const p = e.p, t = (k: string) => `${r}${k}`, b = placeOf(box), f = (v: number) => +v.toFixed(2);
+  const diag = Math.hypot(b.w, b.h);
+  switch (e.type) {
+    case 'light': {
+      // a point light over the art: a flat surface gives a soft pool of light; "shape" bulges each shape;
+      // "painted" uses the art's own brightness as relief, so brush strokes catch the light
+      const lx = b.x + (n(p.x) / 100) * b.w, ly = b.y + (n(p.y) / 100) * b.h, lz = (n(p.height) / 100) * diag;
+      const light = `<fePointLight x="${f(lx)}" y="${f(ly)}" z="${f(lz)}"/>`;
+      let s = '', surf = cur, depth = 0;
+      if (p.relief === 'shape') { s += `<feGaussianBlur in="${cur}" stdDeviation="${f(Math.max(0.5, n(p.depth)))}" result="${t('sb')}"/>`; surf = t('sb'); depth = n(p.depth); }
+      else if (p.relief === 'painted') { s += `<feColorMatrix in="${cur}" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0.2126 0.7152 0.0722 0 0" result="${t('lu')}"/><feGaussianBlur in="${t('lu')}" stdDeviation="0.7" result="${t('sb')}"/>`; surf = t('sb'); depth = n(p.depth); }
+      const st = n(p.strength), am = n(p.ambient);
+      s += `<feDiffuseLighting in="${surf}" surfaceScale="${depth}" diffuseConstant="1" lighting-color="${rgb(p.color as string)}" result="${t('d')}">${light}</feDiffuseLighting>`
+        + `<feComponentTransfer in="${t('d')}" result="${t('L')}"><feFuncR type="linear" slope="${st}" intercept="${am}"/><feFuncG type="linear" slope="${st}" intercept="${am}"/><feFuncB type="linear" slope="${st}" intercept="${am}"/><feFuncA type="linear" slope="0" intercept="1"/></feComponentTransfer>`
+        // art × light: alpha stays the art's own (arithmetic k1 multiplies premultiplied colour by the opaque light)
+        + `<feComposite in="${cur}" in2="${t('L')}" operator="arithmetic" k1="1" k2="0" k3="0" k4="0" result="${t('m')}"/>`;
+      if (n(p.shine) > 0) {
+        s += `<feSpecularLighting in="${surf}" surfaceScale="${Math.max(depth, 1)}" specularConstant="${n(p.shine)}" specularExponent="22" lighting-color="${rgb(p.color as string)}" result="${t('sp')}">${light}</feSpecularLighting>`
+          + `<feComposite in="${t('sp')}" in2="${cur}" operator="in" result="${t('spi')}"/>`
+          + `<feComposite in="${t('m')}" in2="${t('spi')}" operator="arithmetic" k1="0" k2="1" k3="1" k4="0" result="${t('ms')}"/>`
+          + `<feComposite in="${t('ms')}" in2="${cur}" operator="in" result="${r}"/>`;
+      } else s += `<feComposite in="${t('m')}" in2="${cur}" operator="in" result="${r}"/>`;
+      return s;
+    }
+    case 'lightRays': {
+      // a fan of beams from the source, fading along their length, softened with a blur
+      const sx = b.x + (n(p.x) / 100) * b.w, sy = b.y + (n(p.y) / 100) * b.h, L = (n(p.length) / 100) * diag;
+      const cnt = Math.max(1, Math.round(n(p.count))), spread = (n(p.spread) * Math.PI) / 180, dir = (n(p.angle) * Math.PI) / 180;
+      const R = rng(n(p.seed)), wid = n(p.width);
+      let rays = '';
+      for (let i = 0; i < cnt; i++) {
+        const a = dir + (cnt === 1 ? 0 : (i / (cnt - 1) - 0.5) * spread) + (R() - 0.5) * (spread / cnt) * 0.8;
+        const hw = (spread / cnt) * 0.22 * wid * (0.4 + R() * 1.2), len = L * (0.6 + R() * 0.4), op = 0.35 + R() * 0.65;
+        rays += `<path d="M${f(sx)},${f(sy)}L${f(sx + Math.cos(a - hw) * len)},${f(sy + Math.sin(a - hw) * len)}L${f(sx + Math.cos(a + hw) * len)},${f(sy + Math.sin(a + hw) * len)}Z" fill-opacity="${op.toFixed(2)}"/>`;
+      }
+      const inner = `<defs><radialGradient id="g" gradientUnits="userSpaceOnUse" cx="${f(sx)}" cy="${f(sy)}" r="${f(Math.max(1, L))}"><stop offset="0" stop-color="${rgb(p.color as string)}"/><stop offset="1" stop-color="${rgb(p.color as string)}" stop-opacity="0"/></radialGradient></defs><g fill="url(#g)">${rays}</g>`;
+      let s = boxImage(b, inner, t('i'));
+      s += n(p.soft) > 0 ? `<feGaussianBlur in="${t('i')}" stdDeviation="${n(p.soft)}" result="${t('b')}"/>` : `<feOffset in="${t('i')}" result="${t('b')}"/>`;
+      s += `<feComponentTransfer in="${t('b')}" result="${t('o')}"><feFuncA type="linear" slope="${n(p.opacity)}"/></feComponentTransfer>`;
+      const mode = String(p.mode);
+      if (mode === 'inside') s += `<feComposite in="${t('o')}" in2="${cur}" operator="atop" result="${r}"/>`;
+      else if (mode === 'screen inside') s += `<feBlend in="${t('o')}" in2="${cur}" mode="screen" result="${t('s')}"/><feComposite in="${t('s')}" in2="${cur}" operator="in" result="${r}"/>`;
+      else s += `<feMerge result="${r}"><feMergeNode in="${cur}"/><feMergeNode in="${t('o')}"/></feMerge>`;
+      return s;
+    }
+    case 'bloom': {
+      // the bright parts (above the threshold) blurred and added back as light
+      const th = n(p.threshold), k = 1 / Math.max(0.02, 1 - th);
+      return `<feColorMatrix in="${cur}" type="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  ${f(0.2126 * k)} ${f(0.7152 * k)} ${f(0.0722 * k)} 0 ${f(-th * k)}" result="${t('k')}"/>`
+        + `<feComposite in="${t('k')}" in2="${cur}" operator="in" result="${t('ki')}"/>`
+        + `<feGaussianBlur in="${t('ki')}" stdDeviation="${n(p.radius)}" result="${t('b')}"/>`
+        + `<feComposite in="${cur}" in2="${t('b')}" operator="arithmetic" k1="0" k2="1" k3="${n(p.strength)}" k4="0" result="${r}"/>`;
+    }
+    case 'fog': {
+      // drifting fractal cloud, thickest at the chosen edge and fading over Fade % of the box
+      const size = Math.max(1, n(p.size)), w = n(p.wisps), d = n(p.density);
+      let s = `<feTurbulence type="fractalNoise" baseFrequency="${(1 / size).toFixed(5)} ${(1 / (size * (1 - 0.6 * w))).toFixed(5)}" numOctaves="4" seed="${n(p.seed)}" result="${t('n')}"/>`
+        + `<feColorMatrix in="${t('n')}" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  ${f(1 + 2.5 * w)} 0 0 0 ${f(-0.5 * (1 + 2.5 * w) + 0.5)}" result="${t('na')}"/>`;
+      const from = String(p.from), fade = Math.max(0.05, n(p.fade) / 100);
+      let mask = '';
+      if (from !== 'even') {
+        const [x1, y1, x2, y2] = from === 'top' ? [0, 0, 0, fade] : from === 'left' ? [0, 0, fade, 0] : from === 'right' ? [1, 0, 1 - fade, 0] : [0, 1, 0, 1 - fade];
+        s += boxImage(b, `<defs><linearGradient id="g" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"><stop offset="0" stop-color="#000"/><stop offset="1" stop-color="#000" stop-opacity="0"/></linearGradient></defs><rect x="${f(b.x)}" y="${f(b.y)}" width="${f(b.w)}" height="${f(b.h)}" fill="url(#g)"/>`, t('g'));
+        s += `<feComposite in="${t('na')}" in2="${t('g')}" operator="arithmetic" k1="${f(1.6 * d)}" k2="0" k3="${f(0.35 * d)}" k4="0" result="${t('m')}"/>`;
+        mask = t('m');
+      } else { s += `<feComponentTransfer in="${t('na')}" result="${t('m')}"><feFuncA type="linear" slope="${f(d)}"/></feComponentTransfer>`; mask = t('m'); }
+      s += `<feFlood flood-color="${rgb(p.color as string)}" result="${t('c')}"/><feComposite in="${t('c')}" in2="${mask}" operator="in" result="${t('fc')}"/>`;
+      if (p.mode === 'whole area') s += `<feMerge result="${r}"><feMergeNode in="${cur}"/><feMergeNode in="${t('fc')}"/></feMerge>`;
+      else s += `<feComposite in="${t('fc')}" in2="${cur}" operator="atop" result="${r}"/>`;
+      return s;
+    }
+    case 'vignette': {
+      const inner = Math.min(0.99, n(p.size) / 100), soft = Math.max(0.01, n(p.soft) / 100), o1 = Math.min(1, inner + soft * (1 - inner) + 0.001);
+      const round = p.shape === 'round', cx = b.x + b.w / 2, cy = b.y + b.h / 2, rr = (round ? Math.max(b.w, b.h) : diag) / 2;
+      const grad = round
+        ? `<radialGradient id="g" gradientUnits="userSpaceOnUse" cx="${f(cx)}" cy="${f(cy)}" r="${f(rr)}">`
+        : `<radialGradient id="g" cx="0.5" cy="0.5" r="0.7071">`;
+      let s = boxImage(b, `<defs>${grad}<stop offset="${inner.toFixed(3)}" stop-color="${rgb(p.color as string)}" stop-opacity="0"/><stop offset="${o1.toFixed(3)}" stop-color="${rgb(p.color as string)}" stop-opacity="1"/></radialGradient></defs><rect x="${f(b.x)}" y="${f(b.y)}" width="${f(b.w)}" height="${f(b.h)}" fill="url(#g)"/>`, t('i'));
+      s += `<feComponentTransfer in="${t('i')}" result="${t('o')}"><feFuncA type="linear" slope="${n(p.strength)}"/></feComponentTransfer><feComposite in="${t('o')}" in2="${cur}" operator="atop" result="${r}"/>`;
+      return s;
+    }
+  }
+  return '';
+}

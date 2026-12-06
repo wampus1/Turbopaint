@@ -25,7 +25,8 @@ export type EffectType =
   | 'blur' | 'dropShadow' | 'innerShadow' | 'outerGlow' | 'innerGlow' | 'bevel'
   | 'outline' | 'noise' | 'adjust' | 'posterize' | 'distort' | 'colorOverlay' | 'longShadow' | 'motionBlur' | 'halftone'
   | 'pattern' | 'texture' | 'edgeWear' | 'stipple'
-  | 'pixelate' | 'chroma' | 'gradientMap' | 'invert' | 'threshold' | 'edges' | 'sharpen' | 'gooey' | 'custom';
+  | 'pixelate' | 'chroma' | 'gradientMap' | 'invert' | 'threshold' | 'edges' | 'sharpen' | 'gooey' | 'custom'
+  | 'light' | 'lightRays' | 'bloom' | 'fog' | 'vignette';
 export interface Effect { id: string; type: EffectType; on: boolean; p: Record<string, number | string> }
 
 export interface PNode {
@@ -96,12 +97,18 @@ export type Item = PathItem | TextItem | ImageItem | GroupItem | SymbolItem;
 export interface Layer {
   id: string; name: string; visible: boolean; locked: boolean;
   opacity: number; blend: Blend; clip?: boolean; collapsed?: boolean;
+  /** an adjustment layer: its effects apply to everything below it (its own objects are drawn on top, unaffected) */ adjust?: boolean;
   fx: Effect[];
   items: Item[];
 }
 export type PatternRepeat = 'grid' | 'brick' | 'halfdrop';
 /** `pattern` marks a page as a pattern tile: the editor shows repeats around it and wraps art across its edges. */
-export interface Page { id: string; name: string; w: number; h: number; bg: string | null; layers: Layer[]; /** costume rotation centre (Scratch), page units; the page centre if unset */ rc?: { x: number; y: number }; pattern?: { repeat: PatternRepeat; preview?: boolean }; symbol?: boolean; brush?: boolean; /** an effect costume: a recipe of filter steps (its drawing is the Artwork input), used as a custom effect */ effect?: EffectRecipe; guides?: Guide[]; /** perspective guides: vanishing points in page units */ persp?: { vps: { x: number; y: number }[]; on: boolean } }
+export interface Page { id: string; name: string; w: number; h: number; bg: string | null; layers: Layer[]; /** costume rotation centre (Scratch), page units; the page centre if unset */ rc?: { x: number; y: number }; pattern?: { repeat: PatternRepeat; preview?: boolean }; symbol?: boolean; brush?: boolean; /** an effect costume: a recipe of filter steps (its drawing is the Artwork input), used as a custom effect */ effect?: EffectRecipe; guides?: Guide[]; /** perspective guides: vanishing points in page units */ persp?: { vps: { x: number; y: number }[]; on: boolean }; /** print setup: real-world size, bleed and safe area */ print?: PrintSpec }
+/**
+ * Print setup of a page. The page is the trim size plus `bleed` on every side; `ppi` is page units per
+ * unit inch (the working detail), `dpi` the output resolution. bleed / safe / radius are in page units.
+ */
+export interface PrintSpec { unit: 'in' | 'mm' | 'cm'; ppi: number; dpi: number; bleed: number; safe: number; radius: number }
 /** A ruler guide: a vertical line at x (o = 'v') or a horizontal line at y (o = 'h'). */
 export interface Guide { o: 'v' | 'h'; v: number }
 /** A user-made repeating tile. `body` is SVG markup drawn in the `vb` viewBox. */

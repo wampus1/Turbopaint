@@ -83,6 +83,9 @@ add('file.export4k', 'Quick export PNG 4K', 'File', [], () => dlg.quickExport(40
 add('file.exportSvg', 'Export SVG', 'File', [], () => io.doExport({ format: 'svg', transparent: true, selectionOnly: false, pages: 'current', quality: 1, padding: 0 }));
 add('file.copyPng', 'Copy as PNG', 'File', ['mod+shift+c'], () => io.copyAsPNG());
 add('page.size', 'Page size…', 'File', [], () => dlg.sizeDialog('page'));
+add('page.print', 'Print setup…', 'File', [], () => import('./ui/printui').then(m => m.printDialog()));
+add('page.zones', 'Add playmat zones…', 'File', [], () => import('./ui/printui').then(m => m.zonesDialog()));
+add('file.exportPrint', 'Export for print', 'File', [], () => dlg.printExport(), () => !!store.page.print);
 add('doc.resolution', 'Project resolution…', 'File', [], () => dlg.resolutionDialog());
 
 // ---------- edit ----------
@@ -230,6 +233,7 @@ let appearanceClip = '';
 
 // ---------- layers & pages ----------
 add('layer.new', 'New layer', 'Layer', ['mod+shift+n'], () => ops.addLayer());
+add('layer.newAdjust', 'New adjustment layer (grade everything below)', 'Layer', [], () => ops.addAdjustmentLayer());
 add('layer.duplicate', 'Duplicate layer', 'Layer', [], () => ops.duplicateLayer());
 add('layer.delete', 'Delete layer', 'Layer', [], () => ops.deleteLayer());
 add('layer.mergeDown', 'Merge layer down', 'Layer', ['mod+alt+e'], () => ops.mergeDown());
@@ -261,6 +265,7 @@ add('view.snapObj', 'Smart guides (snap to objects)', 'View', [';'], () => toggl
 add('view.snapPixel', 'Snap to pixels', 'View', ['shift+;'], () => togglePref('snapPixel'));
 add('view.outline', 'Outline view', 'View', ['mod+shift+y'], () => { togglePref('outlineView'); store.live(); });
 add('view.rulers', 'Show rulers & guides', 'View', ['mod+r'], () => { store.prefs.rulers = !store.prefs.rulers; store.savePrefs(); store.emit('prefs'); requestOverlay(); });
+add('view.printGuides', 'Show print guides (bleed, trim, safe)', 'View', [], () => { togglePref('printGuides'); });
 add('view.clearGuides', 'Clear guides', 'View', [], () => { store.page.guides = []; store.commit('Clear guides'); });
 add('view.dim', 'Dim outside page', 'View', [], () => { togglePref('dimOutside'); store.live(); });
 add('view.panels', 'Toggle side panels', 'View', ['tab', 'mod+\\'], () => { togglePref('dockCollapsed'); });
@@ -352,7 +357,7 @@ function strokeStep(dir: number) {
   store.emit('paint'); (window as any).tpToast?.(`Outline ${v} px`);
 }
 
-function togglePref(k: 'showGrid' | 'snapGrid' | 'snapObjects' | 'snapPixel' | 'outlineView' | 'dimOutside' | 'dockCollapsed') {
+function togglePref(k: 'showGrid' | 'snapGrid' | 'snapObjects' | 'snapPixel' | 'outlineView' | 'dimOutside' | 'dockCollapsed' | 'printGuides') {
   (store.prefs as any)[k] = !store.prefs[k]; store.savePrefs(); store.emit('prefs'); store.live();
 }
 function sizeStep(dir: number) {

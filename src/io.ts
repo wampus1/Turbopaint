@@ -4,7 +4,8 @@ import { fastJSON } from './fastjson';
 import { Doc, Item, newPath, newGroup, newText, newImage, solid, NONE, Paint, uid, PathItem, walkItems, newPage } from './model';
 import { paper, fromPaper, mul, translate, scaleM } from './geom';
 import { pageToSVG } from './render';
-import { svgToCanvas, applyTransform, toast } from './ops';
+import { applyTransform, toast } from './ops';
+import { rasterize, withDPI, trimBox } from './print';
 
 // ---------- download helpers ----------
 export function download(name: string, data: Blob | string) {
@@ -109,37 +110,46 @@ export async function openProject() {
 
 // ---------- export ----------
 export type ExportFormat = 'png' | 'jpeg' | 'webp' | 'svg';
-export interface ExportOpts { format: ExportFormat; longEdge?: number; scale?: number; transparent: boolean; selectionOnly: boolean; pages: 'current' | 'all'; quality: number; padding: number }
-export function exportBox(pageIdx: number, selectionOnly: boolean, padding = 0) {
+export interface ExportOpts {
+  format: ExportFormat; longEdge?: number; scale?: number; transparent: boolean; selectionOnly: boolean; pages: 'current' | 'all'; quality: number; padding: number;
+  /** print export: size from the page's print setup at this DPI (overrides longEdge / scale) */ dpi?: number;
+  /** print export: leave out the bleed (the final trimmed size) */ trim?: boolean;
+}
+export function exportBox(pageIdx: number, selectionOnly: boolean, padding = 0, trim = false) {
   const page = store.doc.pages[pageIdx];
+  if (trim && page.print) return trimBox(page);
   if (selectionOnly && pageIdx === store.pageIdx && store.selection.length) {
     const b = store.selectionBounds();
     if (b) return { x: b.x - padding, y: b.y - padding, w: b.w + padding * 2, h: b.h + padding * 2 };
   }
   return { x: 0, y: 0, w: page.w, h: page.h };
 }
-export function exportSize(box: { w: number; h: number }, o: Pick<ExportOpts, 'longEdge' | 'scale'>) {
-  const s = o.longEdge ? o.longEdge / Math.max(box.w, box.h) : o.scale || 1;
+export function exportSize(box: { w: number; h: number }, o: Pick<ExportOpts, 'longEdge' | 'scale' | 'dpi'>, page = store.page) {
+  const s = o.dpi && page.print ? (o.dpi / page.print.ppi) : o.longEdge ? o.longEdge / Math.max(box.w, box.h) : o.scale || 1;
   return { w: Math.max(1, Math.round(box.w * s)), h: Math.max(1, Math.round(box.h * s)), s };
 }
-export async function renderExport(pageIdx: number, o: ExportOpts): Promise<{ blob: Blob; name: string }> {
+export async function renderExport(pageIdx: number, o: ExportOpts, onProgress?: (f: number) => void): Promise<{ blob: Blob; name: string }> {
   const page = store.doc.pages[pageIdx];
-  const box = exportBox(pageIdx, o.selectionOnly, o.padding);
-  const only = o.selectionOnly && pageIdx === store.pageIdx && store.selection.length ? new Set(store.selection) : null;
+  if (o.dpi && !page.print) o = { ...o, dpi: undefined, scale: o.dpi / 96 };
+  const box = exportBox(pageIdx, o.selectionOnly && !o.dpi, o.padding, !!o.trim);
+  const only = o.selectionOnly && !o.dpi && pageIdx === store.pageIdx && store.selection.length ? new Set(store.selection) : null;
   const svg = pageToSVG(store.doc, page, { bg: !o.transparent, only, box });
   const base = safe(store.doc.name) + (store.doc.pages.length > 1 ? '-' + safe(page.name) : '');
   if (o.format === 'svg') return { blob: new Blob([svg], { type: 'image/svg+xml' }), name: base + '.svg' };
-  const { w, h } = exportSize(box, o);
+  const { w, h } = exportSize(box, o, page);
   const bg = o.format === 'jpeg' ? (page.bg || '#ffffff') : (!o.transparent ? page.bg : null);
-  const canvas = await svgToCanvas(svg, w, h, bg);
-  const blob = await new Promise<Blob>((res, rej) => canvas.toBlob(b => (b ? res(b) : rej(new Error('encode failed'))), 'image/' + o.format, o.quality));
-  const tag = o.longEdge ? `-${Math.round(o.longEdge / 1024)}k` : o.scale && o.scale !== 1 ? `@${o.scale}x` : '';
+  const canvas = await rasterize(svg, box, w, h, bg, onProgress);
+  let blob = await new Promise<Blob>((res, rej) => canvas.toBlob(b => (b ? res(b) : rej(new Error('encode failed'))), 'image/' + o.format, o.quality));
+  canvas.width = canvas.height = 0; // free the pixels now (big print exports)
+  if (o.dpi) blob = await withDPI(blob, o.dpi);
+  const tag = o.dpi ? `-${o.dpi}dpi${o.trim ? '-trim' : ''}` : o.longEdge ? `-${Math.round(o.longEdge / 1024)}k` : o.scale && o.scale !== 1 ? `@${o.scale}x` : '';
   return { blob, name: `${base}${tag}.${o.format === 'jpeg' ? 'jpg' : o.format}` };
 }
 export async function doExport(o: ExportOpts) {
   const idxs = o.pages === 'all' ? store.doc.pages.map((_, i) => i) : [store.pageIdx];
+  const big = (i: number) => { const pg = store.doc.pages[i]; const b = exportBox(i, o.selectionOnly && !o.dpi, o.padding, !!o.trim); const s = exportSize(b, o, pg); return s.w * s.h > 16e6; };
   for (const i of idxs) {
-    const r = await renderExport(i, o);
+    const r = await renderExport(i, o, big(i) ? f => toast(`Rendering print export… ${Math.round(f * 100)}%`) : undefined);
     download(r.name, r.blob);
   }
   toast(idxs.length > 1 ? `Exported ${idxs.length} pages` : 'Exported');
@@ -367,3 +377,5 @@ export async function loadAutosave(): Promise<{ doc: Doc; time: number } | null>
   } catch { return null; }
 }
 export function countItems(d: Doc) { let n = 0; d.pages.forEach(p => p.layers.forEach(l => walkItems(l.items, () => { n++; }))); return n; }
+
+(window as any).tpRenderExport = (o: ExportOpts) => renderExport(store.pageIdx, o).then(async r => ({ url: (o as any).keepUrl ? URL.createObjectURL(r.blob) : '', name: r.name, size: r.blob.size, type: r.blob.type, head: Array.from(new Uint8Array(await r.blob.slice(0, 80).arrayBuffer())) }));

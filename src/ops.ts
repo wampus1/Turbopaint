@@ -1,5 +1,5 @@
 import { store } from './store';
-import { Item, PathItem, Mat, Effect, IDENTITY, SubPath, GroupItem, newGroup, cloneItem, newPath, solid, NONE, Paint, newLayer, Layer, uid, newImage, TextItem, newPage } from './model';
+import { Item, PathItem, Mat, Effect, IDENTITY, SubPath, GroupItem, newGroup, cloneItem, newPath, solid, NONE, Paint, newLayer, Layer, uid, newImage, TextItem, newPage, EffectType } from './model';
 import { mul, inv, translate, scaleM, rotateM, decompose, transformSub, itemSub, toPaper, fromPaper, paper, apv, Rect, shapeToSub, subBounds, simplifyTo } from './geom';
 import { PaperOffset } from 'paperjs-offset';
 import { uniteInWorkers, inWorker, toGeo, fromGeo, workersAvailable } from './boolpool';
@@ -734,6 +734,15 @@ export function addLayer() {
   p.layers.splice(idx + 1, 0, l);
   store.activeLayer = l.id; store.scope = null;
   store.commit('New layer');
+}
+/** A new adjustment layer at the top: its effects (here a colour adjustment to start from) apply to everything below. */
+export function addAdjustmentLayer(type: EffectType = 'adjust') {
+  const p = store.page;
+  const l = newLayer('Adjustments');
+  l.adjust = true; l.fx.push(newEffect(type));
+  p.layers.push(l);
+  store.activeLayer = l.id; store.scope = null; store.select([]);
+  store.commit('New adjustment layer');
 }
 export function deleteLayer(id = store.layer.id) {
   const p = store.page; if (p.layers.length <= 1) { p.layers[0].items = []; store.commit('Clear layer'); return; }

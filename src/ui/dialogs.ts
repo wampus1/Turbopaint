@@ -28,24 +28,39 @@ const row = (label: string, ...kids: (Node | string)[]) => h('div', { class: 'fo
 
 // ---------- export ----------
 let lastExport: ExportOpts = { format: 'png', longEdge: 2048, transparent: true, selectionOnly: false, pages: 'current', quality: 0.92, padding: 0 };
-export function exportDialog() {
+export function printExport() { exportDialog(true); }
+export function exportDialog(forPrint = false) {
+  const pp = store.page.print;
   const o: ExportOpts = { ...lastExport, selectionOnly: lastExport.selectionOnly && store.selection.length > 0 };
+  if (!pp) o.dpi = undefined;
+  else if (forPrint) { o.dpi = pp.dpi; o.longEdge = undefined; if (o.format === 'svg' || o.format === 'webp') o.format = 'png'; }
   const info = h('div', { class: 'export-info' });
   const preview = h('div', { class: 'export-preview' });
-  let sizeMode: string = o.longEdge ? String(o.longEdge) : 'scale';
+  let sizeMode: string = o.dpi ? 'print' : o.longEdge ? String(o.longEdge) : 'scale';
   const update = async () => {
-    const box = exportBox(store.pageIdx, o.selectionOnly, o.padding);
+    const box = exportBox(store.pageIdx, o.selectionOnly && !o.dpi, o.padding, !!(o.dpi && o.trim));
+    printRows.forEach(r => (r.style.display = o.dpi ? '' : 'none'));
     if (o.format === 'svg') info.textContent = `Vector SVG · ${Math.round(box.w)} × ${Math.round(box.h)} units`;
-    else { const s = exportSize(box, o); info.textContent = `${s.w} × ${s.h} px · ${o.format.toUpperCase()}`; }
+    else {
+      const s = exportSize(box, o);
+      const inch = o.dpi ? ` · ${+(s.w / o.dpi).toFixed(2)} × ${+(s.h / o.dpi).toFixed(2)} in at ${o.dpi} DPI${s.w * s.h > 16e6 ? ' · rendered in tiles' : ''}` : '';
+      info.textContent = `${s.w} × ${s.h} px · ${o.format.toUpperCase()}${inch}`;
+    }
     try {
-      const r = await renderExport(store.pageIdx, { ...o, format: 'png', longEdge: 360, scale: undefined });
+      const r = await renderExport(store.pageIdx, { ...o, format: 'png', longEdge: 360, scale: undefined, dpi: undefined, trim: !!(o.dpi && o.trim) });
       preview.innerHTML = ''; const img = h('img', { src: URL.createObjectURL(r.blob) }); preview.appendChild(img);
     } catch { preview.textContent = 'Preview unavailable'; }
   };
   const scaleRow = row('Scale', numInput(o.scale || 1, v => { o.scale = v; update(); }, { min: 0.1, max: 32, step: 0.5, unit: '×', width: '4.5rem' }));
+  const printRows = pp ? [
+    row('Print DPI', segmented(String(o.dpi || pp.dpi), [{ v: '150', l: '150' }, { v: '300', l: '300' }, { v: '600', l: '600' }], v => { o.dpi = +v; update(); })),
+    row('Bleed', segmented(o.trim ? 'trim' : 'bleed', [{ v: 'bleed', l: 'Include bleed (for the printer)' }, { v: 'trim', l: 'Final size only' }], v => { o.trim = v === 'trim'; update(); })),
+  ] : [];
   const setSize = (v: string) => {
     sizeMode = v;
-    if (v === 'scale') { o.longEdge = undefined; o.scale = o.scale || 1; scaleRow.style.display = ''; }
+    o.dpi = v === 'print' && pp ? (o.dpi || pp.dpi) : undefined;
+    if (v === 'print') { o.longEdge = undefined; scaleRow.style.display = 'none'; }
+    else if (v === 'scale') { o.longEdge = undefined; o.scale = o.scale || 1; scaleRow.style.display = ''; }
     else { o.longEdge = +v; scaleRow.style.display = 'none'; }
     update();
   };
@@ -53,8 +68,8 @@ export function exportDialog() {
     preview,
     h('div', { class: 'export-form' },
       row('Format', segmented(o.format, [{ v: 'png', l: 'PNG' }, { v: 'jpeg', l: 'JPG' }, { v: 'webp', l: 'WebP' }, { v: 'svg', l: 'SVG' }], (v: ExportFormat) => { o.format = v; update(); })),
-      row('Size', segmented(sizeMode, [{ v: '1024', l: '1K' }, { v: '2048', l: '2K' }, { v: '3072', l: '3K' }, { v: '4096', l: '4K' }, { v: 'scale', l: 'Custom' }], setSize)),
-      scaleRow,
+      row('Size', segmented(sizeMode, [{ v: '1024', l: '1K' }, { v: '2048', l: '2K' }, { v: '3072', l: '3K' }, { v: '4096', l: '4K' }, { v: 'scale', l: 'Custom' }, ...(pp ? [{ v: 'print', l: 'Print', tip: 'The page\'s print size at its DPI' }] : [])], setSize)),
+      scaleRow, ...printRows,
       row('Area', segmented(o.selectionOnly ? 'sel' : 'page', [{ v: 'page', l: 'Whole page' }, { v: 'sel', l: 'Selection' }], v => { o.selectionOnly = v === 'sel'; update(); })),
       row('Padding', numInput(o.padding, v => { o.padding = v; update(); }, { min: 0, max: 500, unit: 'px', width: '4.5rem' })),
       row('Pages', segmented(o.pages, [{ v: 'current', l: 'Current' }, { v: 'all', l: `All (${store.doc.pages.length})` }], v => { o.pages = v; })),
@@ -63,7 +78,7 @@ export function exportDialog() {
       info));
   setSize(sizeMode);
   if (sizeMode !== 'scale') scaleRow.style.display = 'none';
-  modal('Export', body, [{ label: 'Cancel' }, { label: 'Export', primary: true, run: async () => { lastExport = { ...o }; await doExport(o); } }], { wide: true });
+  modal(forPrint ? 'Export for print' : 'Export', body, [{ label: 'Cancel' }, { label: 'Export', primary: true, run: async () => { if (!o.dpi) o.trim = false; lastExport = { ...o }; await doExport(o); } }], { wide: true });
 }
 export function quickExport(longEdge = 2048) { doExport({ ...lastExport, format: 'png', longEdge, scale: undefined, pages: 'current', selectionOnly: false }); }
 

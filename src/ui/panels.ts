@@ -2,7 +2,7 @@ import { h, numInput, select, slider, checkbox, iconBtn, popover, menu, segmente
 import { itemSig } from '../fastjson';
 import { store } from '../store';
 import { I } from './icons';
-import { Item, PathItem, TextItem, ImageItem, BLENDS, FONTS, Paint, Layer, Effect, NONE, PatternPaint } from '../model';
+import { Item, PathItem, TextItem, ImageItem, BLENDS, FONTS, Paint, Layer, Effect, NONE, PatternPaint, Page } from '../model';
 import { paintPicker, paintCss } from './colorpicker';
 import { EFFECTS, effectDef, newEffect, PATTERNS, patternTile, customFx, fxDef } from '../effects';
 import * as ops from '../ops';
@@ -18,6 +18,7 @@ import { swapSymbol, editSymbol } from './symbols';
 import { isPressed } from '../canvas';
 import { WIDTH_PROFILES } from '../width';
 import { MODIFIERS, modDef, newModifier, Modifier } from '../modifiers';
+import { trimBox, fmtUnit } from '../print';
 import { builderSection } from './fxbuilder';
 const profileName = (wp?: { t: number; w: number }[]) => { if (!wp || !wp.length) return 'Uniform'; const j = JSON.stringify(wp); return Object.keys(WIDTH_PROFILES).find(k => JSON.stringify(WIDTH_PROFILES[k]) === j) || 'Custom'; };
 import { selectedPoint, setSelectedPoint, setNodeType } from '../tools/direct';
@@ -433,7 +434,10 @@ function pageProps(): HTMLElement[] {
         numInput(p.w, v => { p.w = v; commit('Page size'); }, { label: 'W', min: 1, max: 20000, unit: 'px' }),
         numInput(p.h, v => { p.h = v; commit('Page size'); }, { label: 'H', min: 1, max: 20000, unit: 'px' })),
       h('div', { class: 'row' }, h('span', { class: 'field-label' }, 'Background'), bgBtn, h('button', { class: 'btn small', onclick: () => run('page.size') }, 'Presets…')),
+      p.print ? h('div', { class: 'row' }, h('span', { class: 'hint grow' }, printSummary(p)), h('button', { class: 'btn small', onclick: () => run('page.print') }, 'Print setup…'))
+        : h('div', { class: 'row' }, h('button', { class: 'btn small', 'data-tip': 'Size the page in inches or mm, with bleed, safe area, rounded corners and a print DPI (playmats, cards, posters)', onclick: () => run('page.print') }, 'Print setup…')),
     ]),
+    layerFxSection(),
     section('Snapping & guides', [
       checkbox(store.prefs.snapObjects, 'Smart guides', v => { store.prefs.snapObjects = v; store.savePrefs(); store.emit('prefs'); }),
       checkbox(store.prefs.snapGrid, 'Snap to grid', v => { store.prefs.snapGrid = v; store.savePrefs(); store.emit('prefs'); }),
@@ -442,6 +446,24 @@ function pageProps(): HTMLElement[] {
       numInput(store.prefs.gridSize, v => { store.prefs.gridSize = Math.max(2, v); store.savePrefs(); store.live(); }, { label: 'Grid', min: 2, max: 500, unit: 'px' }),
     ]),
   ];
+}
+
+/** "24 × 14 in · 0.25 in bleed · 300 DPI" */
+function printSummary(p: Page) {
+  const sp = p.print!, t = trimBox(p);
+  return `${fmtUnit(t.w, sp).split(' ')[0]} × ${fmtUnit(t.h, sp)} · ${fmtUnit(sp.bleed, sp)} bleed · ${sp.dpi} DPI`;
+}
+/** The active layer's effects; as an adjustment layer they apply to every layer below it. */
+function layerFxSection() {
+  const L = store.layer;
+  const head = section(`Layer “${L.name}”`, [
+    checkbox(!!L.adjust, 'Adjust all layers below', v => { L.adjust = v || undefined; commit(v ? 'Make adjustment layer' : 'Normal layer'); renderProps(); renderLayers(); }),
+    h('div', { class: 'hint' }, L.adjust
+      ? 'Grade the whole painting here (Adjust Color, Gradient Map, Lighting, Fog, Vignette, Bloom…). Objects on this layer are drawn on top, unaffected. Use each effect\'s Mix to soften it.'
+      : 'Effects here apply to this layer\'s objects together. Turn on Adjustment layer to apply them to everything below instead.'),
+  ]);
+  const fx = effectsSection([L as unknown as Item]);
+  return h('div', null, head, fx);
 }
 
 // ======================= Layers =======================
@@ -530,7 +552,7 @@ function buildLayers() {
     const open = !l.collapsed;
     const lrow = h('div', { class: 'lrow layer' + (active ? ' active' : '') + (l.visible ? '' : ' hidden-row'), draggable: 'true', 'data-layer': l.id },
       h('button', { class: 'lcaret' + (open ? ' open' : ''), html: I.chevronRight, onclick: (e: MouseEvent) => { e.stopPropagation(); l.collapsed = !l.collapsed; buildLayers(); } }),
-      h('span', { class: 'lname', 'data-tip': 'Double-click to rename', ondblclick: (e: MouseEvent) => { e.stopPropagation(); inlineRename(e.currentTarget as HTMLElement, l.name, v => { l.name = v; commit('Rename layer'); buildLayers(); }); } }, l.name, l.clip ? h('span', { class: 'ltag' }, 'clip') : null, l.opacity < 1 ? h('span', { class: 'ltag' }, Math.round(l.opacity * 100) + '%') : null),
+      h('span', { class: 'lname', 'data-tip': 'Double-click to rename', ondblclick: (e: MouseEvent) => { e.stopPropagation(); inlineRename(e.currentTarget as HTMLElement, l.name, v => { l.name = v; commit('Rename layer'); buildLayers(); }); } }, l.name, l.clip ? h('span', { class: 'ltag' }, 'clip') : null, l.adjust ? h('span', { class: 'ltag', 'data-tip': 'Adjustment layer: its effects apply to all layers below' }, 'adjust') : l.fx.length ? h('span', { class: 'ltag fx', html: I.fx }) : null, l.opacity < 1 ? h('span', { class: 'ltag' }, Math.round(l.opacity * 100) + '%') : null),
       h('span', { class: 'lcount' }, String(l.items.length)),
       toggleBtn(l.locked ? I.lock : I.unlock, 'Lock layer', l.locked, () => { l.locked = !l.locked; commit('Lock layer'); }),
       toggleBtn(l.visible ? I.eye : I.eyeOff, 'Show/hide layer', !l.visible, () => { l.visible = !l.visible; commit('Layer visibility'); }));
@@ -719,6 +741,7 @@ function syncLayerSelection(): boolean {
 store.on(w => { if (w === 'doc' || w === 'history' || w === 'layer' || w === 'pages') layersStale = true; });
 store.on(w => {
   if (w === 'selection') { renderProps(); if (!syncLayerSelection()) renderLayers(); }
+  else if (w === 'layer') { if (!store.selection.length) renderProps(); }
   else if (w === 'doc') {
     // live updates (dragging a slider, colour picker…) arrive every frame: refresh the panels once things settle
     if (isPressed()) return;

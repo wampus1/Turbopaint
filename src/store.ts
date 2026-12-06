@@ -32,7 +32,7 @@ export interface Prefs {
   outlineView: boolean; dimOutside: boolean; theme: 'dark' | 'light'; accent: 'red' | 'purple' | 'blue' | 'green';
   keys: Record<string, string[]>;
   pagesCollapsed: boolean; dockCollapsed: boolean;
-  returnToSelect: boolean; /** Scratch/TurboWarp-style controls (proportional corner scaling, 45° Shift snapping, double-click deletes points) */ traditional: boolean; navigator: boolean; pixelGrid: boolean; springTools: boolean; /** hold the left button still for the tool wheel */ radialHold: boolean; /** the right button opens the project wheel (else the classic menu) */ radialRight: boolean; radialDelay: number; keymap: string; tilePreview: boolean; dockWidth: number; pagesWidth: number; uiScale: number; rulers: boolean; guidesLocked: boolean; onion: boolean; onionNext: boolean;
+  returnToSelect: boolean; /** Scratch/TurboWarp-style controls (proportional corner scaling, 45° Shift snapping, double-click deletes points) */ traditional: boolean; navigator: boolean; pixelGrid: boolean; springTools: boolean; /** hold the left button still for the tool wheel */ radialHold: boolean; /** the right button opens the project wheel (else the classic menu) */ radialRight: boolean; radialDelay: number; keymap: string; tilePreview: boolean; dockWidth: number; pagesWidth: number; uiScale: number; rulers: boolean; /** bleed / trim / safe lines on print-set-up pages */ printGuides: boolean; guidesLocked: boolean; onion: boolean; onionNext: boolean;
   /** What the plain scroll wheel does on the canvas (default: zoom). */
   wheel?: 'zoom' | 'pan';
   /** 'quality' (default, unoptimized) or 'optimized': quality turns off optimisations that change what you see (GPU-scaled previews, simplified thumbnails). */
@@ -80,7 +80,7 @@ class Store {
   opts: ToolOpts = { ...loadJSON(LS_OPTS, DEFAULT_OPTS), fillMode: 'fill' };
   prefs: Prefs = loadJSON(LS_PREFS, {
     snapGrid: false, snapObjects: true, snapPixel: false, gridSize: 20, showGrid: false,
-    outlineView: false, dimOutside: true, theme: 'dark', accent: 'red', keys: {}, pagesCollapsed: false, dockCollapsed: false, returnToSelect: true, traditional: true, navigator: true, pixelGrid: true, springTools: true, radialHold: true, radialRight: true, radialDelay: 380, keymap: 'default', tilePreview: true, dockWidth: 0, pagesWidth: 0, uiScale: 1, rulers: true, guidesLocked: false, onion: false, onionNext: true, wheel: 'zoom', perfMode: 'dynamic',
+    outlineView: false, dimOutside: true, theme: 'dark', accent: 'red', keys: {}, pagesCollapsed: false, dockCollapsed: false, returnToSelect: true, traditional: true, navigator: true, pixelGrid: true, springTools: true, radialHold: true, radialRight: true, radialDelay: 380, keymap: 'default', tilePreview: true, dockWidth: 0, pagesWidth: 0, uiScale: 1, rulers: true, printGuides: true, guidesLocked: false, onion: false, onionNext: true, wheel: 'zoom', perfMode: 'dynamic',
   } as Prefs);
   recentColors: string[] = [];
   clipboard: Item[] = [];
