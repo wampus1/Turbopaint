@@ -3,7 +3,8 @@ import { itemSig } from './fastjson';
 import { itemSub, matStr, subToD as subToDRaw, isIdentity, subBounds, decimateSub, clipSubToRect, mul, inv, transformSub } from './geom';
 import { subJSONKey } from './fastjson';
 import { drawSub } from './modifiers';
-import { docSyncHooks, buildFilter, syncPatterns, customPatterns, builtinBody } from './effects';
+import { docSyncHooks, buildFilter, syncPatterns, customPatterns, builtinBody, bakeCtx } from './effects';
+import { bakedLight, Baked } from './lightraster';
 import { widthOutlineD } from './width';
 import { parseColor } from './color';
 import { HEAVY, patternBitmap } from './patternraster';
@@ -395,7 +396,33 @@ class Ctx {
   }
   layer(l: Layer): string {
     if (!l.visible || this.o.hidden?.has(l.id)) return '';
-    return `<g id="el-${l.id}" data-layer="${l.id}"${this.common({ ...l, visible: true }, '', this.pageBox)}>${this.list(this.o.cull ? cullRuns(l.items, this.o.cull) : l.items)}</g>`;
+    const kids = this.list(this.o.cull ? cullRuns(l.items, this.o.cull) : l.items);
+    return `<g id="el-${l.id}" data-layer="${l.id}"${this.withBake(this.bakeShafts(l, kids), () => this.common({ ...l, visible: true }, '', this.pageBox))}>${kids}</g>`;
+  }
+  /**
+   * Canvas: a layer's Light Shafts read across the whole page, which the browser would recompute for every
+   * raster tile. Their light is drawn once into a bitmap instead (lightraster.ts); exports compute it exactly.
+   */
+  bakeShafts(L: Layer, content: string): Map<string, Baked | null> | null {
+    if (this.o.lite || this.o.exportMode || this.o.preview || this.o.outline || !this.pageBox) return null;
+    const act = L.fx.filter(e => e.on);
+    if (!act.some(e => e.type === 'lightShafts')) return null;
+    const P = this.pageBox, m = 0.1 * Math.max(P.w, P.h), B = { x: P.x - m, y: P.y - m, w: P.w + 2 * m, h: P.h + 2 * m };
+    const k = Math.min(2, 1400 / Math.max(B.w, B.h)), W = Math.max(1, Math.round(B.w * k)), H = Math.max(1, Math.round(B.h * k));
+    const defs = this.defs.join(''), map = new Map<string, Baked | null>();
+    act.forEach((e, i) => {
+      if (e.type !== 'lightShafts') return;
+      const only: Effect = { ...e, p: { ...e.p, __only: 1, intensity: 1, mode: 'over', mix: 1, blendMode: 'normal' } };
+      const bf = buildFilter('tpbake', [...act.slice(0, i), only], undefined, null, P);
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${W}" height="${H}" viewBox="${B.x} ${B.y} ${B.w} ${B.h}" preserveAspectRatio="none"><defs>${defs}${bf}</defs><g filter="url(#tpbake)">${content}</g></svg>`;
+      map.set(e.id, bakedLight(L.id + ':' + e.id, svg, W, H, B));
+    });
+    return map;
+  }
+  withBake<T>(map: Map<string, Baked | null> | null, fn: () => T): T {
+    if (!map) return fn();
+    bakeCtx.map = map;
+    try { return fn(); } finally { bakeCtx.map = null; }
   }
   /** the page being drawn: layer effects are placed on it */
   pageBox: { x: number; y: number; w: number; h: number } | null = null;
@@ -413,7 +440,7 @@ class Ctx {
     if (k < 0 || this.o.outline) return this.list(layers, l => this.layer(l));
     const L = layers[k];
     const below = this.layersUpTo(layers.slice(0, k));
-    const f = this.o.lite ? '' : buildFilter('fx-' + L.id, L.fx, undefined, null, this.pageBox);
+    const f = this.o.lite ? '' : this.withBake(this.bakeShafts(L, below), () => buildFilter('fx-' + L.id, L.fx, undefined, null, this.pageBox));
     if (f) this.defs.push(f);
     const own = L.items.length ? `<g id="el-${L.id}" data-layer="${L.id}"${this.common({ ...L, fx: [], visible: true })}>${this.list(L.items)}</g>` : '';
     return `<g data-adjust="${L.id}"${f ? ` filter="url(#fx-${L.id})"` : ''}>${below}</g>${own}` + this.list(layers.slice(k + 1), l => this.layer(l));
@@ -428,8 +455,9 @@ class Ctx {
     const pre = k >= 0 && !this.o.outline ? [{ s: this.layersUpTo(p.layers.slice(0, k + 1)) }] : [];
     const strs = this.blocks(pre.length ? p.layers.slice(k + 1) : p.layers, (l: Layer) => {
       if (!l.visible || this.o.hidden?.has(l.id)) return '';
-      const open = `<g id="el-${l.id}" data-layer="${l.id}"${this.common({ ...l, visible: true }, '', this.pageBox)}>`;
       const kids = this.blocks(l.items);
+      const bake = l.fx.some(e => e.on && e.type === 'lightShafts') ? this.bakeShafts(l, kids.join('')) : null;
+      const open = `<g id="el-${l.id}" data-layer="${l.id}"${this.withBake(bake, () => this.common({ ...l, visible: true }, '', this.pageBox))}>`;
       // clipped layers end up inside a mask group, so they need their real markup
       if (l.clip) return open + kids.join('') + '</g>';
       // otherwise a short stand-in: the canvas compares/patches the layer's objects one by one
@@ -498,7 +526,7 @@ function fxBox(it: Item): { x: number; y: number; w: number; h: number } | null 
 /** A visible adjustment layer with at least one active effect. */
 export const isAdjust = (l: Layer, hidden?: Set<string> | null) => !!l.adjust && l.visible && !hidden?.has(l.id) && l.fx.some(e => e.on);
 /** Effects placed relative to the object's box (they need one even on groups and images). */
-const PLACED = new Set(['light', 'lightRays', 'fog', 'vignette', 'particles', 'lensFlare', 'custom']);
+const PLACED = new Set(['light', 'lightRays', 'fog', 'vignette', 'particles', 'lensFlare', 'lightShafts', 'glowOrb', 'custom']);
 /** An item's own-space bounds for placing box-relative effects (paths have their box already). */
 function placeBox(it: Item): { x: number; y: number; w: number; h: number } | null {
   if (it.type === 'image') return { x: 0, y: 0, w: it.w, h: it.h };

@@ -8,7 +8,7 @@ import { Effect, Mat } from '../model';
 import { inv } from '../geom';
 
 interface Handle { fx: Effect; kx: string; ky: string; box: { x: number; y: number; w: number; h: number }; M: Mat; aim?: boolean; label: string }
-const SOURCES: Record<string, string> = { light: 'Light', lightRays: 'Rays', lensFlare: 'Flare' };
+const SOURCES: Record<string, string> = { light: 'Light', lightRays: 'Rays', lensFlare: 'Flare', lightShafts: 'Shafts', glowOrb: 'Orb' };
 const on = () => (store.prefs as any).lightHandles !== false && (store.tool === 'select' || store.tool === 'direct');
 const ap = (M: Mat | number[], x: number, y: number) => ({ x: M[0] * x + M[2] * y + M[4], y: M[1] * x + M[3] * y + M[5] });
 
