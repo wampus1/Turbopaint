@@ -4,3 +4,4 @@ dist
 .DS_Store
 release
 TurboPaint-win-x64.zip
+undefined/t-*.png
