@@ -96,3 +96,4 @@ registerTool({
   overlay() { return brushCursor(blotOpts().size, lastPointer); },
   cancel() { if (group) { const f = store.find(group.id); if (f) f.parent.splice(f.index, 1); group = null; store.live(); } },
 } as Tool);
+(window as any).tpBlot = { makeBlot, blotDefaults };
