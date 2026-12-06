@@ -386,7 +386,10 @@ class Ctx {
           const f = buildFilter(fid, fl, org, box, box);
           if (!f) continue;
           this.defs.push(f);
-          for (const cid of String(e.p.only).split(',')) { const l = wraps.get(cid) || []; l.push(fid); wraps.set(cid, l); }
+          // "all except": the listed parts are the ones left out
+          const listed = String(e.p.only).split(',');
+          const ids = e.p.onlyNot ? it.children.map((c: Item) => c.id).filter((id: string) => !listed.includes(id)) : listed;
+          for (const cid of ids) { const l = wraps.get(cid) || []; l.push(fid); wraps.set(cid, l); }
         }
         const kids = this.list(it.children, (c: Item) => { const s = this.item(c), w = wraps.get(c.id); return s && w ? w.reduce((acc, fid) => `<g filter="url(#${fid})">${acc}</g>`, s) : s; });
         return `<g${idA}${tr}${this.common({ ...it, fx: it.fx.filter(e => !e.p.only) })}>${kids}</g>`;

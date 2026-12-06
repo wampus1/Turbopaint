@@ -303,7 +303,11 @@ class Store {
     this.emit('history');
   }
   /** Emits a re-render without recording history (used while dragging). */
-  live(changed?: string[]) { this.liveHint = changed || null; this.liveUnhinted = !changed; try { this.emit('doc'); } finally { this.liveHint = null; this.liveUnhinted = false; } }
+  /** Run on every live update; may return more ids that changed with it (e.g. linked mirrored twins). */
+  liveHooks: ((changed: string[] | null) => string[] | void)[] = [];
+  live(changed?: string[]) {
+    for (const f of this.liveHooks) { const x = f(changed || null); if (x && x.length && changed) changed = [...changed, ...x]; }
+    this.liveHint = changed || null; this.liveUnhinted = !changed; try { this.emit('doc'); } finally { this.liveHint = null; this.liveUnhinted = false; } }
   /** During a live update with no hint (the canvas checks the selection plus a rotating slice of the rest). */
   liveUnhinted = false;
   /** Optimizations that change what you see (GPU-scaled previews, simplified/deferred previews) are on. */

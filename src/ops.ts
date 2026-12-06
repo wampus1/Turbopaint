@@ -7,7 +7,7 @@ import { busy } from './busy';
 import { traceAlpha } from './trace';
 import { shade, parseColor, normHex, mix } from './color';
 import { newEffect } from './effects';
-import { newModifier, profileStr } from './modifiers';
+import { newModifier, profileStr, bodyParts, bodyPart as bodyPartOf, bodyEdge, drawSub, profileAt, BodyPart } from './modifiers';
 import { pageToSVG } from './render';
 
 // ---------- transforms ----------
@@ -1400,8 +1400,19 @@ export interface AlongOpts {
   jitterSize: number; jitterAngle: number; seed: number;
   /** leave the two ends of an open path free */
   skipEnds: boolean;
+  /**
+   * What the copies run along: the guide line itself, the left or right edge of a Spine Body (or the left/right
+   * side of a plain line), or the guide's whole drawn outline. On an edge or outline "out" is always away from it.
+   */
+  along: 'line' | 'left' | 'right' | 'outline';
+  /** which centreline of a body (0: the first; branches after) */
+  part: number;
+  /** only part of the way along (0..1) */
+  from: number; to: number;
+  /** the copies go under the guide object (spikes behind a body) */
+  behind: boolean;
 }
-export const alongDefaults: AlongOpts = { count: 8, spacing: 0, startScale: 1, endScale: 1, swell: 0, endOpacity: 1, turn: 'follow', offset: 0, flip: false, jitterSize: 0, jitterAngle: 0, seed: 1, skipEnds: false };
+export const alongDefaults: AlongOpts = { count: 8, spacing: 0, startScale: 1, endScale: 1, swell: 0, endOpacity: 1, turn: 'follow', offset: 0, flip: false, jitterSize: 0, jitterAngle: 0, seed: 1, skipEnds: false, along: 'line', part: 0, from: 0, to: 1, behind: false };
 /**
  * Repeat along a path: copies of the selected objects spaced along the selected guide path (the topmost selected
  * path). They can turn with it or stand on it pointing outward (spikes, teeth, claws, frills), grow or shrink
@@ -1413,18 +1424,39 @@ export function repeatAlongPath(count: number | Partial<AlongOpts>, rotate = tru
   const guide = [...sel].reverse().find(i => i.type === 'path') as PathItem | undefined;
   const objs = sel.filter(i => i !== guide);
   if (!guide || !objs.length) { toast('Select the object(s) to repeat and a path to repeat them along'); return; }
-  const g = toPaper(itemSub(guide), store.worldMatrix(guide.id), guide.rule) as any;
-  const path: paper.Path = g.children ? g.children[0] : g;
+  const GW = store.worldMatrix(guide.id);
+  let path: paper.Path;
+  let edgeSide = 0; // a body edge: which way is away from the body (+1 / −1 along the edge's normal)
+  if (o.along === 'left' || o.along === 'right') {
+    const sd = o.along === 'left' ? 1 : -1, bm = bodyModOf(guide);
+    let pts: { x: number; y: number }[];
+    if (bm) pts = bodyEdge(itemSub(guide), bm.p, sd as 1 | -1, Math.max(0, Math.round(o.part || 0)));
+    else { const ln = (toPaper(itemSub(guide).filter(q => !q.closed).slice(0, 1)) as paper.Path); pts = ln && ln.length ? Array.from({ length: 121 }, (_, i) => { const q = ln.getPointAt((ln.length * i) / 120)!; return { x: q.x, y: q.y }; }) : []; }
+    if (pts.length < 2) { toast('That edge could not be found'); return; }
+    path = new paper.Path({ segments: pts.map(q => new paper.Point(q.x, q.y)), insert: false } as any);
+    path.simplify(0.6);
+    path.transform(new paper.Matrix(GW));
+    // a mirrored guide flips which side its normals point to
+    edgeSide = sd * (GW[0] * GW[3] - GW[1] * GW[2] < 0 ? -1 : 1);
+  } else {
+    const src = o.along === 'outline' && guide.type === 'path' ? drawSub(guide) : itemSub(guide);
+    const g = toPaper(src, GW, guide.rule) as any;
+    const kids: paper.Path[] = g.children ? g.children : [g];
+    path = o.along === 'outline' ? kids.reduce((a, b) => (Math.abs(b.area) > Math.abs(a.area) ? b : a)) : kids[0];
+  }
   if (!path || !path.length) return;
   const b0 = store.selectionBounds(objs.map(q => q.id)); if (!b0) return;
   // standing on the edge: the copies' bottom middle sits on the path
   const c0 = o.turn === 'out' ? { x: b0.x + b0.w / 2, y: b0.y + b0.h } : { x: b0.x + b0.w / 2, y: b0.y + b0.h / 2 };
-  const closed = path.closed, L = path.length;
+  const Lfull = path.length, f0 = Math.max(0, Math.min(1, o.from ?? 0)), f1 = Math.max(f0, Math.min(1, o.to ?? 1));
+  const partial = f1 - f0 < 0.9999, closed = path.closed && !partial, L = Lfull * (f1 - f0), L0 = Lfull * f0;
+  if (L <= 0) return;
   let n = o.spacing > 0 ? Math.max(1, Math.floor(L / o.spacing) + (closed ? 0 : 1)) : Math.max(1, Math.round(o.count));
   const t0 = path.getTangentAt(0); const a0 = Math.atan2(t0.y, t0.x);
   // which way is "out": the outside of a closed path; the left of an open one (Other side flips it)
   let side = 1;
-  if (closed) { const q = path.getPointAt(L * 0.37), nm = path.getNormalAt(L * 0.37); if (q && nm && path.contains(q.add(nm.multiply(0.5)))) side = -1; }
+  if (edgeSide) side = edgeSide;
+  else if (path.closed) { const q = path.getPointAt(Lfull * 0.37), nm = path.getNormalAt(Lfull * 0.37); if (q && nm && path.contains(q.add(nm.multiply(0.5)))) side = -1; }
   if (o.flip) side = -side;
   let seed = (o.seed * 2654435761) >>> 0;
   const rnd = () => { seed = (seed + 0x6d2b79f5) >>> 0; let t = seed; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
@@ -1435,7 +1467,7 @@ export function repeatAlongPath(count: number | Partial<AlongOpts>, rotate = tru
     else if (closed) off = (L * k) / n;
     else if (o.skipEnds) off = (L * (k + 1)) / (n + 1);
     else off = n === 1 ? L / 2 : (L * k) / (n - 1);
-    off = Math.max(0, Math.min(L, off));
+    off = L0 + Math.max(0, Math.min(L, off));
     const u = n > 1 ? k / (n - 1) : 0;
     let sc = o.startScale + (o.endScale - o.startScale) * u;
     sc *= 1 + o.swell * Math.sin(Math.PI * u);
@@ -1452,7 +1484,11 @@ export function repeatAlongPath(count: number | Partial<AlongOpts>, rotate = tru
     const M = mul(translate(px, py), mul(rotateM(a, 0, 0), mul(scaleM(sc, sc, 0, 0), translate(-c0.x, -c0.y))));
     for (const ob of objs) {
       const f = store.find(ob.id); if (!f) continue;
-      const c = cloneItem(ob); applyTransform(c, M, false); c.opacity = ob.opacity * op; f.parent.push(c); made.push(c.id);
+      const c = cloneItem(ob); applyTransform(c, M, false); c.opacity = ob.opacity * op;
+      // behind: under the guide object, when they share a parent (keeping the copies' order)
+      const gf = o.behind ? store.find(guide.id) : null;
+      if (gf && gf.parent === f.parent) f.parent.splice(gf.index, 0, c); else f.parent.push(c);
+      made.push(c.id);
     }
   }
   store.selection = made;
@@ -1474,6 +1510,109 @@ export function spanGradient() {
 }
 
 /** Turns the selected open paths into Spine Bodies (the line becomes the centre of a filled, tapered body). */
+const bodyModOf = (it: Item) => (it.type === 'path' ? ((it as PathItem).mods || []).find(m => m.type === 'body' && m.on) : undefined);
+/**
+ * Merge bodies: the selected Spine Bodies become one body (the first one keeps its colour and effects), each
+ * centreline keeping its own width and shape, and the creases where they meet blended smoothly.
+ */
+export function mergeBodies() {
+  const sel = store.selected().filter(i => bodyModOf(i)) as PathItem[];
+  if (sel.length < 2) { toast('Select two or more Spine Bodies to merge'); return; }
+  const first = sel[0], fm = bodyModOf(first)!;
+  const Wi = inv(store.worldMatrix(first.id));
+  const open: SubPath[] = [], closed: SubPath[] = [], parts: BodyPart[] = [];
+  for (const it of sel) {
+    const m = bodyModOf(it)!, T = mul(Wi, store.worldMatrix(it.id)), k = Math.sqrt(Math.abs(T[0] * T[3] - T[1] * T[2])) || 1;
+    const own = bodyParts(m.p);
+    let j = 0;
+    for (const sb of transformSub(itemSub(it), T)) {
+      if (sb.closed || sb.pts.length < 2) { closed.push(sb); continue; }
+      const o = own[j++] || {};
+      const prof = o.prof ?? String(m.p.prof || ''), prof2 = o.prof !== undefined ? o.prof2 : (o.prof2 ?? (m.p.prof2 ? String(m.p.prof2) : undefined));
+      parts.push({ w: +(((o.w ?? +m.p.width) || 1) * k).toFixed(3), prof, ...(prof2 ? { prof2 } : {}), ends: o.ends || String(m.p.ends || 'round') });
+      open.push(sb);
+    }
+  }
+  first.sub = [...open, ...closed]; delete first.shape;
+  // parts shaped like the body's own settings follow them (so the body's profile editor still shapes them)
+  const same = (q: BodyPart) => q.w === +fm.p.width && q.prof === String(fm.p.prof || '') && (q.prof2 || '') === String(fm.p.prof2 || '') && q.ends === String(fm.p.ends || 'round');
+  fm.p.subs = JSON.stringify(parts.map(q => (same(q) ? {} : q)));
+  if (!(+fm.p.blend > 0)) fm.p.blend = Math.max(4, Math.round((+fm.p.width || 20) * 0.15));
+  for (const it of sel.slice(1)) { const f = store.find(it.id); if (f) f.parent.splice(f.index, 1 + clipRun(f.parent, f.index).length); }
+  store.select([first.id]);
+  store.commit('Merge bodies');
+}
+export interface ScaleOpts { kind: 'scales' | 'plates' | 'dots'; rows: number; size: number; darkness: number; opacity: number; from: number; to: number; seed: number }
+/**
+ * Scales along a body: scales, belly plates or spots laid out along each centreline of the selected Spine Bodies
+ * (or along a selected line), following its curve and shrinking with its width, clipped to the body. Running it
+ * again replaces the scales made before.
+ */
+export function bodyScales(op: Partial<ScaleOpts> = {}) {
+  const o: ScaleOpts = { kind: 'scales', rows: 5, size: 1, darkness: 0.35, opacity: 0.55, from: 0, to: 1, seed: 1, ...op };
+  const targets = store.selected().filter(i => i.type === 'path' && itemSub(i as PathItem).some(q => !q.closed && q.pts.length > 1)) as PathItem[];
+  if (!targets.length) { toast('Select a Spine Body (or a line) to lay scales along'); return; }
+  let seed = (o.seed * 2654435761) >>> 0;
+  const rnd = () => { seed = (seed + 0x6d2b79f5) >>> 0; let t = seed; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const made: string[] = [];
+  for (const it of targets) {
+    const bm = bodyModOf(it), out: SubPath[] = [];
+    const lines = itemSub(it).filter(q => !q.closed && q.pts.length > 1);
+    lines.forEach((ln, k) => {
+      const path = toPaper([ln]) as paper.Path, L = path.length; if (!L) return;
+      const part = bm ? bodyPartOf(bm.p, k) : { w: Math.max(6, (it.sw || 4) * 3), prof: [{ t: 0, w: 1 }, { t: 1, w: 1 }], prof2: null as { t: number; w: number }[] | null };
+      const hwAt = (t: number, side: number) => (part.w * profileAt(side > 0 ? part.prof : part.prof2 || part.prof, t)) / 2;
+      const R = Math.max(1, Math.round(o.rows));
+      let off = L * o.from, col = 0;
+      while (off <= L * o.to) {
+        const t = off / L, pt = path.getPointAt(off), tg = path.getTangentAt(off), nm = path.getNormalAt(off);
+        if (!pt || !tg || !nm) break;
+        const hwl = hwAt(t, 1), hwr = hwAt(t, -1), wl = hwl + hwr;
+        const cell = Math.max(0.8, (wl / R) * o.size);
+        const step = o.kind === 'plates' ? cell * 0.9 : cell * 0.78;
+        const P = (u: number, v: number) => pt.add(tg.multiply(u)).add(nm.multiply(v)); // u along, v across (+ = left)
+        if (o.kind === 'plates') {
+          // a band across the body, bowed towards the tail
+          const th = step * 0.2, segs = 10, top: paper.Point[] = [], bot: paper.Point[] = [];
+          for (let q = 0; q <= segs; q++) { const v = -hwr + (wl * q) / segs, bow = step * 0.35 * (1 - Math.pow((2 * q) / segs - 1, 2)); top.push(P(bow, v)); bot.push(P(bow + th, v)); }
+          out.push(...fromPaper(new paper.Path({ segments: [...top, ...bot.reverse()], closed: true, insert: false } as any)));
+        } else {
+          for (let j = 0; j < R + 1; j++) {
+            const across = -hwr + ((j + (col % 2 ? 0 : 0.5)) / R) * wl; if (across > hwl + cell * 0.3 || across < -hwr - cell * 0.3) continue;
+            const r = (cell / 2) * (0.92 + rnd() * 0.16);
+            if (o.kind === 'dots') {
+              if (rnd() < 0.35) continue;
+              const rr = r * (0.3 + rnd() * 0.45), cx = (rnd() - 0.5) * step, seg: paper.Point[] = [];
+              for (let q = 0; q < 10; q++) { const a = (q / 10) * Math.PI * 2; seg.push(P(cx + Math.cos(a) * rr, across + Math.sin(a) * rr * (0.7 + rnd() * 0.3))); }
+              const dp = new paper.Path({ segments: seg, closed: true, insert: false } as any); dp.smooth();
+              out.push(...fromPaper(dp));
+            } else {
+              // a scale's rim: a crescent bulging towards the tail, thickest at its tip
+              const seg: paper.Point[] = [];
+              for (let q = 0; q <= 12; q++) { const a = -Math.PI / 2 + (Math.PI * q) / 12; seg.push(P(Math.cos(a) * r, across + Math.sin(a) * r)); }
+              for (let q = 12; q >= 0; q--) { const a = -Math.PI / 2 + (Math.PI * q) / 12; seg.push(P(-r * 0.22 + Math.cos(a) * r * 0.86, across + Math.sin(a) * r * 0.9)); }
+              const cp = new paper.Path({ segments: seg, closed: true, insert: false } as any); cp.simplify(0.05);
+              out.push(...fromPaper(cp));
+            }
+          }
+        }
+        off += step; col++;
+      }
+    });
+    if (!out.length) continue;
+    const f = store.find(it.id); if (!f) continue;
+    // replace scales made before for this body
+    for (let i = f.index + 1; i < f.parent.length && f.parent[i].clip;) { if ((f.parent[i] as any).scalesOf === it.id) f.parent.splice(i, 1); else i++; }
+    const base = basePaintColor(it.fill.t !== 'none' ? it.fill : it.stroke);
+    const sc = newPath(out, solid(shade(base, -o.darkness)), NONE, 0, o.kind === 'plates' ? 'Belly plates' : o.kind === 'dots' ? 'Spots' : 'Scales');
+    sc.m = [...it.m] as Mat; sc.clip = true; sc.opacity = o.opacity; sc.blend = 'multiply'; (sc as any).scalesOf = it.id;
+    let idx = f.index + 1; while (idx < f.parent.length && f.parent[idx].clip) idx++;
+    f.parent.splice(idx, 0, sc); made.push(sc.id);
+  }
+  if (!made.length) return;
+  store.select(made);
+  store.commit('Scales along body');
+}
 export function makeSpineBody() {
   const ps = store.selected().filter(i => i.type === 'path') as PathItem[];
   const open = ps.filter(p => p.sub.some(s => !s.closed));
@@ -1511,7 +1650,11 @@ export function generateShape(kind: 'ridge' | 'cloud') {
  * Membrane: fills between the selected bone lines (wings, fins, capes, umbrellas, sails). The bones' shared end
  * is the joint; the membrane runs out along the first bone, sags between the tips and comes back along the last.
  */
-export function membrane(sag = 0.35, scallop = 1) {
+export interface MembraneOpts { /** small scallops along each edge between two tips */ scallops: number; /** ragged, torn edge (0..1) */ tear: number; /** sag of the last edge (the first uses `sag`; the ones between change evenly) */ sagEnd?: number; seed: number }
+export function membrane(sag = 0.35, scallop = 1, mo: Partial<MembraneOpts> = {}) {
+  const scN = Math.max(1, Math.round(mo.scallops ?? 1)), tear = Math.max(0, mo.tear ?? 0);
+  let seed = ((mo.seed ?? 1) * 2654435761) >>> 0;
+  const rnd = () => { seed = (seed + 0x6d2b79f5) >>> 0; let t = seed; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
   const bones = store.selected().filter(i => i.type === 'path') as PathItem[];
   if (bones.length < 2) { toast('Select two or more bone lines that meet at a joint'); return; }
   const lines = bones.map(b => { const g = toPaper(itemSub(b).slice(0, 1), store.worldMatrix(b.id)) as paper.Path; return g; }).filter(g => g && g.length);
@@ -1530,14 +1673,41 @@ export function membrane(sag = 0.35, scallop = 1) {
   const out = new paper.Path({ insert: false } as any);
   out.add(joint);
   out.join(order[0].clone({ insert: false } as any) as paper.Path);
-  for (let i = 0; i < order.length - 1; i++) {
+  const nE = order.length - 1;
+  for (let i = 0; i < nE; i++) {
     const a = order[i].lastSegment.point, b = order[i + 1].lastSegment.point, d = a.getDistance(b);
-    const mid = a.add(b).divide(2), toJ = joint.subtract(mid).normalize(d * sag);
+    const sg = mo.sagEnd === undefined || nE < 2 ? sag : sag + ((mo.sagEnd - sag) * i) / (nE - 1);
+    const mid = a.add(b).divide(2), toJ = joint.subtract(mid).normalize(d * sg);
     // the edge between two tips: a curve sagging towards the joint (scalloped)
     const h = d * 0.33 * scallop;
     const dir = b.subtract(a).normalize(h);
-    out.lastSegment.handleOut = dir.add(toJ.multiply(0.9));
-    out.add(new paper.Segment(b, dir.multiply(-1).add(toJ.multiply(0.9)), null as any));
+    let e = new paper.Path({ segments: [new paper.Segment(a, null as any, dir.add(toJ.multiply(0.9))), new paper.Segment(b, dir.multiply(-1).add(toJ.multiply(0.9)), null as any)], insert: false } as any);
+    if (scN > 1) {
+      // smaller scallops along it: each stretch between two points sags a little towards the joint too
+      const L = e.length, q = Array.from({ length: scN + 1 }, (_, k) => (k === scN ? e.lastSegment.point : e.getPointAt((L * k) / scN)!));
+      const s2 = new paper.Path({ insert: false } as any); s2.add(q[0]);
+      for (let k = 0; k < scN; k++) {
+        const p0 = q[k], p1 = q[k + 1], dd = p0.getDistance(p1), m2 = p0.add(p1).divide(2), dj = joint.subtract(m2).normalize(dd * 0.28 * scallop), hh = p1.subtract(p0).normalize(dd * 0.3);
+        s2.lastSegment.handleOut = hh.add(dj); s2.add(new paper.Segment(p1, hh.multiply(-1).add(dj), null as any));
+      }
+      e = s2;
+    }
+    if (tear > 0) {
+      // a torn edge: many small, uneven bites (smooth noise plus a few deeper notches)
+      const L = e.length, n = Math.max(8, Math.round(L / 5)), amp = Math.min(30, L * 0.035) * tear;
+      const lat = Array.from({ length: Math.ceil(n / 6) + 2 }, () => rnd()), notch = Array.from({ length: n + 1 }, () => (rnd() < 0.06 * tear ? 1 + rnd() * 1.5 : 0));
+      const pts: paper.Point[] = [];
+      for (let k = 0; k <= n; k++) {
+        const o = Math.min(L - 1e-4, (L * k) / n), p = k === n ? e.lastSegment.point : e.getPointAt(o)!, nm = e.getNormalAt(o)!, f = k / 6, j = Math.floor(f), t = f - j;
+        const v = lat[j] + (lat[j + 1] - lat[j]) * t * t * (3 - 2 * t) + (rnd() - 0.5) * 0.5;
+        const end = Math.min(k, n - k) / 3; // the tips stay where the bones end
+        const toward = nm.dot(joint.subtract(p)) > 0 ? nm : nm.multiply(-1);
+        pts.push(p.add(toward.multiply(Math.min(1, end) * amp * (v + notch[k]))));
+      }
+      e = new paper.Path({ segments: pts, insert: false } as any);
+    }
+    out.lastSegment.handleOut = e.firstSegment.handleOut;
+    for (let k = 1; k < e.segments.length; k++) { const sgm = e.segments[k]; out.add(new paper.Segment(sgm.point, sgm.handleIn, sgm.handleOut)); }
   }
   // (the bones in between lie inside the membrane; the outline comes back along the last one)
   const last = order[order.length - 1].clone({ insert: false } as any) as paper.Path; last.reverse();
@@ -1673,4 +1843,4 @@ export function coloursInUse(): string[] {
 (window as any).tpParsePalette = parsePalette;
 (window as any).tpAlong = repeatAlongPath;
 (window as any).tpAutoShade = autoShade;
-(window as any).tpMembrane = membrane; (window as any).tpSpanGradient = spanGradient;
+(window as any).tpMembrane = membrane; (window as any).tpBodyScales = bodyScales; (window as any).tpMergeBodies = mergeBodies; (window as any).tpSpanGradient = spanGradient;

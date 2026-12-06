@@ -27,7 +27,7 @@ export type EffectType =
   | 'outline' | 'noise' | 'adjust' | 'posterize' | 'distort' | 'colorOverlay' | 'longShadow' | 'motionBlur' | 'halftone'
   | 'pattern' | 'texture' | 'edgeWear' | 'stipple'
   | 'pixelate' | 'chroma' | 'gradientMap' | 'invert' | 'threshold' | 'edges' | 'sharpen' | 'gooey' | 'custom'
-  | 'light' | 'lightRays' | 'bloom' | 'fog' | 'vignette' | 'rimLight' | 'lightSpots' | 'particles' | 'lensFlare' | 'colorGrade' | 'lightShafts' | 'glowOrb' | 'haze';
+  | 'light' | 'lightRays' | 'bloom' | 'fog' | 'vignette' | 'rimLight' | 'lightSpots' | 'particles' | 'lensFlare' | 'colorGrade' | 'lightShafts' | 'glowOrb' | 'haze' | 'watercolor';
 export interface Effect { id: string; type: EffectType; on: boolean; p: Record<string, number | string> }
 
 export interface PNode {

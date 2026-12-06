@@ -23,8 +23,8 @@ export const EFFECTS: EffectDef[] = [
     params: [R('angle', 'Angle', 0, 360), R('length', 'Length', 2, 300), C('color', 'Color'), R('opacity', 'Opacity', 0, 1, 0.01)] },
   { type: 'outerGlow', label: 'Outer Glow', group: 'Light', defaults: { blur: 8, spread: 1, color: '#ffe066', opacity: 0.8 },
     params: [R('blur', 'Size', 0, 80, 0.5), R('spread', 'Spread', 0, 30, 0.5), C('color', 'Color'), R('opacity', 'Opacity', 0, 1, 0.01)] },
-  { type: 'innerGlow', label: 'Inner Glow', group: 'Light', defaults: { blur: 8, color: '#ffffff', opacity: 0.7 },
-    params: [R('blur', 'Size', 0, 80, 0.5), C('color', 'Color'), R('opacity', 'Opacity', 0, 1, 0.01)] },
+  { type: 'innerGlow', label: 'Inner Glow', group: 'Light', defaults: { blur: 8, color: '#ffffff', opacity: 0.7, adapt: 0 },
+    params: [R('blur', 'Size', 0, 80, 0.5), C('color', 'Color'), R('opacity', 'Opacity', 0, 1, 0.01), R('adapt', 'Less on light colours', 0, 1, 0.01)] },
   { type: 'light', label: 'Lighting', group: 'Light', defaults: { type: 'point', x: 25, y: 15, height: 45, tx: 50, ty: 80, cone: 30, focus: 8, angle: 225, elevation: 35, reach: 0, color: '#fff0d0', strength: 1.1, ambient: 0.35, shadow: '#6f7fa8', glow: 0.25, mode: 'light & shade', relief: 'flat', depth: 3, shine: 0 },
     params: [SEL('type', 'Light', ['point', 'spot', 'sun']),
       when(R('x', 'Light X %', -50, 150), p => lt(p) !== 'sun'), when(R('y', 'Light Y %', -50, 150), p => lt(p) !== 'sun'), when(R('height', 'Light height', 2, 200), p => lt(p) !== 'sun'),
@@ -35,8 +35,8 @@ export const EFFECTS: EffectDef[] = [
       SEL('mode', 'Mode', ['light & shade', 'add light', 'coloured glow']), when(R('ambient', 'Shadow level', 0, 1, 0.01), p => !p.mode || p.mode === 'light & shade'), when(C('shadow', 'Shadow colour'), p => !p.mode || p.mode === 'light & shade'),
       when(R('glow', 'Glow in the air', 0, 2, 0.05), p => lt(p) !== 'sun'),
       SEL('relief', 'Surface', ['flat', 'shape', 'painted']), when(R('depth', 'Relief depth', 0, 30, 0.5), p => p.relief !== 'flat'), R('shine', 'Shine', 0, 2, 0.05)] },
-  { type: 'rimLight', label: 'Rim Light', group: 'Light', defaults: { angle: 225, width: 4, soft: 2, color: '#ffe9b8', strength: 1 },
-    params: [R('angle', 'Light from', 0, 360), R('width', 'Width', 0.5, 60, 0.5), R('soft', 'Softness', 0, 30, 0.5), C('color', 'Colour'), R('strength', 'Strength', 0, 3, 0.05)] },
+  { type: 'rimLight', label: 'Rim Light', group: 'Light', defaults: { angle: 225, width: 4, soft: 2, color: '#ffe9b8', strength: 1, adapt: 0.6 },
+    params: [R('angle', 'Light from', 0, 360), R('width', 'Width', 0.5, 60, 0.5), R('soft', 'Softness', 0, 30, 0.5), C('color', 'Colour'), R('strength', 'Strength', 0, 3, 0.05), R('adapt', 'Less on light colours', 0, 1, 0.01)] },
   { type: 'lightRays', label: 'Light Rays', group: 'Light', defaults: { style: 'natural', x: 50, y: -5, angle: 90, spread: 70, count: 14, length: 110, width: 1, soft: 6, color: '#fff2c4', opacity: 0.5, seed: 3, mode: 'over' },
     params: [SEL('style', 'Style', ['natural', 'beams']), R('x', 'Source X %', -50, 150), R('y', 'Source Y %', -50, 150), R('angle', 'Direction', 0, 360), R('spread', 'Spread', 2, 360), R('count', 'Rays', 1, 60), R('length', 'Length %', 10, 250),
       R('width', 'Ray width', 0.1, 4, 0.05), R('soft', 'Softness', 0, 60, 0.5), C('color', 'Colour'), R('opacity', 'Opacity', 0, 1, 0.01), R('seed', 'Seed', 1, 100), SEL('mode', 'Mode', ['over', 'inside', 'screen inside'])] },
@@ -69,8 +69,12 @@ export const EFFECTS: EffectDef[] = [
     params: [R('width', 'Width', 0.5, 40, 0.5), C('color', 'Color'), R('opacity', 'Opacity', 0, 1, 0.01)] },
   { type: 'pattern', label: 'Pattern / Hatching', group: 'Texture', defaults: { pattern: 'diagonal', mode: 'multiply', size: 16, thickness: 0.22, color: '#2b2d42', opacity: 0.45 },
     params: [SEL('pattern', 'Pattern', PATTERNS), SEL('mode', 'Mode', ['overlay', 'multiply', 'screen', 'cut out', 'knock out', 'tile colours']), R('size', 'Size', 4, 200, 0.5), R('thickness', 'Weight', 0.05, 0.95, 0.01), C('color', 'Color'), R('opacity', 'Opacity', 0, 1, 0.01)] },
-  { type: 'texture', label: 'Surface Texture', group: 'Texture', defaults: { surface: 'paper', blend: 'overlay', scale: 2, strength: 0.4, contrast: 1.2, detail: 2, seed: 2 },
-    params: [SEL('surface', 'Surface', SURFACES), SEL('blend', 'Blend', ['overlay', 'multiply', 'soft-light', 'screen', 'luminosity']), R('scale', 'Scale', 0.1, 8, 0.05), R('strength', 'Strength', 0, 1, 0.01), R('contrast', 'Contrast', 0.2, 4, 0.05), R('detail', 'Detail', 1, 6, 1), R('seed', 'Seed', 1, 100)] },
+  { type: 'texture', label: 'Surface Texture', group: 'Texture', defaults: { surface: 'paper', blend: 'overlay', scale: 2, strength: 0.4, contrast: 1.2, detail: 2, seed: 2, colorize: 'grey', tint: '#4b3566' },
+    params: [SEL('surface', 'Surface', SURFACES), SEL('blend', 'Blend', ['overlay', 'multiply', 'soft-light', 'screen', 'luminosity']), R('scale', 'Scale', 0.1, 8, 0.05), R('strength', 'Strength', 0, 1, 0.01), R('contrast', 'Contrast', 0.2, 4, 0.05), R('detail', 'Detail', 1, 6, 1), R('seed', 'Seed', 1, 100),
+      SEL('colorize', 'Colour', ['grey', 'tinted']), when(C('tint', 'Tint (darkest colour)'), p => p.colorize === 'tinted')] },
+  { type: 'watercolor', label: 'Watercolour (pooled edges, blooms, grain)', group: 'Texture', defaults: { pool: 0.6, poolWidth: 6, wobble: 3, granulate: 0.12, grain: 1.4, blooms: 0.45, bloomSize: 120, bloomEdge: 0.5, seed: 6 },
+    params: [R('pool', 'Pooled edges', 0, 1, 0.01), R('poolWidth', 'Edge width', 0.5, 40, 0.5), R('wobble', 'Wobbly edges', 0, 30, 0.5), R('granulate', 'Granulation', 0, 1, 0.01), R('grain', 'Grain size', 0.2, 4, 0.05),
+      R('blooms', 'Blooms / back-runs', 0, 1, 0.01), R('bloomSize', 'Bloom size', 10, 800, 1), R('bloomEdge', 'Bloom rims', 0, 1, 0.01), R('seed', 'Seed', 1, 100)] },
   { type: 'edgeWear', label: 'Edge Wear / Chalk', group: 'Texture', defaults: { amount: 0.5, edge: 4, scale: 0.05, seed: 4 },
     params: [R('amount', 'Amount', 0, 1, 0.01), R('edge', 'Edge depth', 0.5, 40, 0.5), R('scale', 'Grain', 0.005, 0.6, 0.005), R('seed', 'Seed', 1, 100)] },
   { type: 'stipple', label: 'Stipple / Dissolve', group: 'Texture', defaults: { density: 0.5, scale: 1.4, seed: 7 },
@@ -106,6 +110,11 @@ export const fxDef = (e: Effect): EffectDef => (e.type === 'custom' ? customFx.d
 export function newEffect(t: EffectType): Effect { return { id: uid('fx'), type: t, on: true, p: { ...effectDef(t).defaults } }; }
 
 const n = (v: unknown) => +(v as number) || 0;
+/** An alpha mask that is weaker where the colour underneath is light (adaptive lights: no blown-out halos on pale parts). */
+function darkMask(cur: string, adapt: number, res: string) {
+  const a = Math.max(0, Math.min(1, adapt));
+  return `<feColorMatrix in="${cur}" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  ${(-0.3 * a * 1.15).toFixed(3)} ${(-0.59 * a * 1.15).toFixed(3)} ${(-0.11 * a * 1.15).toFixed(3)} 0 1" result="${res}"/>`;
+}
 function flood(color: string, opacity: number, result: string) {
   const c = parseColor(color);
   return `<feFlood flood-color="rgb(${c.r|0},${c.g|0},${c.b|0})" flood-opacity="${(opacity * c.a).toFixed(3)}" result="${result}"/>`;
@@ -125,6 +134,7 @@ export function fxMargin(act: Effect[]): number {
       case 'outerGlow': m += n(p.spread) + 3.5 * n(p.blur); break;
       case 'outline': m += n(p.width); break;
       case 'distort': m += n(p.scale); break;
+      case 'watercolor': m += n(p.wobble); break;
       case 'bevel': m += 3.5 * n(p.blur); break;
       case 'chroma': m += n(p.amount); break;
       case 'gooey': m += 3.5 * n(p.blur); break;
@@ -151,6 +161,7 @@ export function fxReadReach(act: Effect[]): number {
     switch (e.type) {
       case 'innerShadow': m += 3.5 * n(p.blur) + Math.max(Math.abs(n(p.x)), Math.abs(n(p.y))); break;
       case 'innerGlow': m += 3.5 * n(p.blur); break;
+      case 'watercolor': m += 3.5 * n(p.poolWidth) + n(p.wobble) + 6; break;
       case 'bevel': m += 3.5 * n(p.blur) + n(p.depth); break;
       case 'edgeWear': m += n(p.edge) * 2; break;
       case 'edges': case 'sharpen': m += 2; break;
@@ -199,7 +210,8 @@ export function effectBody(e: Effect, cur: string, r: string, origin = { x: 0, y
       const blur = e.type === 'innerShadow' ? n(p.blur) : n(p.blur);
       s += flood(p.color as string, n(p.opacity), t('f')) + `<feComposite in="${t('f')}" in2="${cur}" operator="out" result="${t('inv')}"/>`
         + `<feOffset in="${t('inv')}" dx="${dx}" dy="${dy}" result="${t('o')}"/><feGaussianBlur in="${t('o')}" stdDeviation="${blur}" result="${t('b')}"/>`
-        + `<feComposite in="${t('b')}" in2="${cur}" operator="in" result="${t('c')}"/>`
+        + `<feComposite in="${t('b')}" in2="${cur}" operator="in" result="${t('c0')}"/>`
+        + (e.type === 'innerGlow' && n(p.adapt) > 0 ? darkMask(cur, n(p.adapt), t('dm')) + `<feComposite in="${t('c0')}" in2="${t('dm')}" operator="in" result="${t('c')}"/>` : `<feOffset in="${t('c0')}" result="${t('c')}"/>`)
         + `<feMerge result="${r}"><feMergeNode in="${cur}"/><feMergeNode in="${t('c')}"/></feMerge>`; break;
     }
     case 'outerGlow':
@@ -241,6 +253,52 @@ export function effectBody(e: Effect, cur: string, r: string, origin = { x: 0, y
       s += `<feColorMatrix in="${cur}" type="hueRotate" values="${n(p.hue)}" result="${t('h')}"/><feColorMatrix in="${t('h')}" type="saturate" values="${n(p.sat)}" result="${t('s')}"/>`
         + `<feComponentTransfer in="${t('s')}" result="${r}"><feFuncR type="linear" slope="${sl}" intercept="${ic}"/><feFuncG type="linear" slope="${sl}" intercept="${ic}"/><feFuncB type="linear" slope="${sl}" intercept="${ic}"/></feComponentTransfer>`; break;
     }
+    case 'watercolor': {
+      // watercolour: wobbly edges; pigment pooled along the edges; granulation in the paper grain; blooms
+      // (pale back-runs with dark rims where the water pushed the pigment). Every layer is the shape's own colour
+      // made denser (multiplied by itself) or paler, so it never greys the colour.
+      const seed = n(p.seed) || 1, wob = n(p.wobble), pool = n(p.pool), pw = Math.max(0.5, n(p.poolWidth)), gr = n(p.granulate), bl = n(p.blooms), be = n(p.bloomEdge);
+      let w = cur;
+      if (wob > 0) { s += `<feTurbulence type="fractalNoise" baseFrequency="${(0.6 / (wob * 6 + 6)).toFixed(4)}" numOctaves="3" seed="${seed}" result="${t('wt')}"/><feDisplacementMap in="${cur}" in2="${t('wt')}" scale="${wob * 2}" xChannelSelector="R" yChannelSelector="G" result="${t('w')}"/>`; w = t('w'); }
+      // denser pigment (the colour multiplied by itself) and paler wash (towards the paper)
+      s += `<feBlend in="${w}" in2="${w}" mode="multiply" result="${t('dk')}"/>`;
+      const aOnly = (src: string, res: string) => `<feColorMatrix in="${src}" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0" result="${res}"/>`;
+      s += aOnly(w, t('a'));
+      const layers: string[] = [w];
+      if (bl > 0) {
+        const f = (1 / Math.max(10, n(p.bloomSize))).toFixed(5), lift = (0.5 * bl).toFixed(3);
+        s += `<feTurbulence type="fractalNoise" baseFrequency="${f}" numOctaves="4" seed="${seed + 7}" result="${t('bt')}"/>`
+          + `<feColorMatrix in="${t('bt')}" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  14 0 0 0 -7.4" result="${t('bm')}"/>`
+          + `<feComponentTransfer in="${w}" result="${t('lt')}"><feFuncR type="linear" slope="${(1 - +lift).toFixed(3)}" intercept="${lift}"/><feFuncG type="linear" slope="${(1 - +lift).toFixed(3)}" intercept="${lift}"/><feFuncB type="linear" slope="${(1 - +lift).toFixed(3)}" intercept="${lift}"/></feComponentTransfer>`
+          + `<feComposite in="${t('lt')}" in2="${t('bm')}" operator="in" result="${t('bl')}"/>`;
+        layers.push(t('bl'));
+        if (be > 0) {
+          s += `<feGaussianBlur in="${t('bm')}" stdDeviation="3" result="${t('bb')}"/>`
+            + `<feComposite in="${t('bb')}" in2="${t('bm')}" operator="arithmetic" k1="0" k2="1" k3="-1" k4="0" result="${t('rd')}"/>`
+            + `<feComponentTransfer in="${t('rd')}" result="${t('rm')}"><feFuncA type="linear" slope="${(4 * be).toFixed(3)}"/></feComponentTransfer>`
+            + `<feComposite in="${t('dk')}" in2="${t('rm')}" operator="in" result="${t('br')}"/>`;
+          layers.push(t('br'));
+        }
+      }
+      if (pool > 0) {
+        s += `<feGaussianBlur in="${t('a')}" stdDeviation="${pw}" result="${t('ab')}"/>`
+          + `<feComposite in="${t('a')}" in2="${t('ab')}" operator="arithmetic" k1="0" k2="1" k3="-1" k4="0" result="${t('ed')}"/>`
+          + `<feComponentTransfer in="${t('ed')}" result="${t('em')}"><feFuncA type="linear" slope="${(3.2 * pool).toFixed(3)}"/></feComponentTransfer>`
+          + `<feComposite in="${t('dk')}" in2="${t('em')}" operator="in" result="${t('el')}"/>`;
+        layers.push(t('el'));
+      }
+      if (gr > 0) {
+        // pigment settling in the paper's hollows: clumps a few pixels across, not single-pixel noise
+        const f = (0.3 / Math.max(0.2, n(p.grain))).toFixed(4);
+        s += `<feTurbulence type="fractalNoise" baseFrequency="${f}" numOctaves="3" seed="${seed + 3}" result="${t('gt')}"/>`
+          + `<feColorMatrix in="${t('gt')}" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  ${(2.6 * gr).toFixed(3)} 0 0 0 ${(-1.15 * gr).toFixed(3)}" result="${t('gm0')}"/>`
+          + `<feGaussianBlur in="${t('gm0')}" stdDeviation="0.8" result="${t('gm')}"/>`
+          + `<feComposite in="${t('dk')}" in2="${t('gm')}" operator="in" result="${t('gl')}"/>`;
+        layers.push(t('gl'));
+      }
+      s += `<feMerge result="${t('m')}">${layers.map(l => `<feMergeNode in="${l}"/>`).join('')}</feMerge><feComposite in="${t('m')}" in2="${w}" operator="in" result="${r}"/>`;
+      break;
+    }
     case 'haze': {
       // atmospheric perspective: colours (not alpha) fade towards the haze colour with distance
       const o = Math.max(0, Math.min(1, n(p.amount)));
@@ -279,8 +337,15 @@ export function effectBody(e: Effect, cur: string, r: string, origin = { x: 0, y
         + `<feColorMatrix in="${t('n')}" type="matrix" values="1 0 0 0 0  1 0 0 0 0  1 0 0 0 0  0 0 0 0 1" result="${t('g')}"/>`;
       let g = t('g');
       if (sf.table) { s += `<feComponentTransfer in="${g}" result="${t('bd')}"><feFuncR type="table" tableValues="${sf.table}"/><feFuncG type="table" tableValues="${sf.table}"/><feFuncB type="table" tableValues="${sf.table}"/></feComponentTransfer>`; g = t('bd'); }
-      s += `<feComponentTransfer in="${g}" result="${t('c')}"><feFuncR type="linear" slope="${c}" intercept="${(0.5 - 0.5 * c).toFixed(3)}"/><feFuncG type="linear" slope="${c}" intercept="${(0.5 - 0.5 * c).toFixed(3)}"/><feFuncB type="linear" slope="${c}" intercept="${(0.5 - 0.5 * c).toFixed(3)}"/></feComponentTransfer>`
-        + `<feComposite in="${t('c')}" in2="${cur}" operator="in" result="${t('gi')}"/>`
+      s += `<feComponentTransfer in="${g}" result="${t('c')}"><feFuncR type="linear" slope="${c}" intercept="${(0.5 - 0.5 * c).toFixed(3)}"/><feFuncG type="linear" slope="${c}" intercept="${(0.5 - 0.5 * c).toFixed(3)}"/><feFuncB type="linear" slope="${c}" intercept="${(0.5 - 0.5 * c).toFixed(3)}"/></feComponentTransfer>`;
+      let tc = t('c');
+      if (p.colorize === 'tinted') {
+        // tinted: the texture runs from the tint colour (dark) to white, so multiplying or overlaying it adds pigment, not grey
+        const k = parseColor(String(p.tint || '#4b3566'));
+        s += `<feComponentTransfer in="${tc}" result="${t('tn')}"><feFuncR type="table" tableValues="${(k.r / 255).toFixed(3)} 1"/><feFuncG type="table" tableValues="${(k.g / 255).toFixed(3)} 1"/><feFuncB type="table" tableValues="${(k.b / 255).toFixed(3)} 1"/></feComponentTransfer>`;
+        tc = t('tn');
+      }
+      s += `<feComposite in="${tc}" in2="${cur}" operator="in" result="${t('gi')}"/>`
         + `<feBlend in="${t('gi')}" in2="${cur}" mode="${String(p.blend)}" result="${t('bl')}"/>`
         + `<feComposite in="${t('bl')}" in2="${cur}" operator="arithmetic" k1="0" k2="${st}" k3="${(1 - st).toFixed(3)}" k4="0" result="${t('mx')}"/>`
         + `<feComposite in="${t('mx')}" in2="${cur}" operator="in" result="${r}"/>`;
@@ -690,7 +755,8 @@ function lightBody(e: Effect, cur: string, r: string, box?: Box | null): string 
         + `<feGaussianBlur in="${t('a')}" stdDeviation="${f(bl)}" result="${t('ab')}"/>`
         + `<feOffset in="${t('ab')}" dx="${f(-Math.cos(a) * w)}" dy="${f(-Math.sin(a) * w)}" result="${t('o')}"/>`
         + `<feComposite in="${t('ab')}" in2="${t('o')}" operator="arithmetic" k1="0" k2="2" k3="-2" k4="0" result="${t('e')}"/>`
-        + `<feComposite in="${t('e')}" in2="${t('a')}" operator="in" result="${t('ei')}"/>`
+        + `<feComposite in="${t('e')}" in2="${t('a')}" operator="in" result="${t('ei0')}"/>`
+        + (n(p.adapt) > 0 ? darkMask(cur, n(p.adapt), t('dm')) + `<feComposite in="${t('ei0')}" in2="${t('dm')}" operator="in" result="${t('ei')}"/>` : `<feOffset in="${t('ei0')}" result="${t('ei')}"/>`)
         + `<feFlood flood-color="${rgb(p.color as string)}" result="${t('c')}"/><feComposite in="${t('c')}" in2="${t('ei')}" operator="in" result="${t('rc')}"/>`
         + `<feComposite in="${cur}" in2="${t('rc')}" operator="arithmetic" k1="0" k2="1" k3="${n(p.strength)}" k4="0" result="${t('ad')}"/>`
         + `<feComposite in="${t('ad')}" in2="${cur}" operator="in" result="${r}"/>`;

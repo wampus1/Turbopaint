@@ -10,7 +10,7 @@ import { sp } from './helpers';
 import { paper, fromPaper, toPaper, itemSub, inv, simplifyTo, ap } from '../geom';
 import type { Mat, Paint } from '../model';
 import { PathItem, newPath, NONE } from '../model';
-import { newModifier, parseProfile, profileStr, profileAt, drawSub } from '../modifiers';
+import { newModifier, parseProfile, profileStr, profileAt, drawSub, bodyParts } from '../modifiers';
 import { basePaintColor } from '../ops';
 
 export const SPINE_PROFILES: Record<string, string> = {
@@ -61,8 +61,13 @@ registerTool({
     if (join) {
       // the new spine becomes another centreline of that body (the modifier merges the outlines)
       path.transform(new paper.Matrix(inv(store.worldMatrix(join.id))));
-      join.sub = [...itemSub(join), ...fromPaper(path)]; delete join.shape;
-      store.select([join.id]); store.commit('Spine body'); return;
+      const before = itemSub(join), k = before.filter(q => !q.closed && q.pts.length > 1).length, m = bodyMod(join)!;
+      join.sub = [...before, ...fromPaper(path)]; delete join.shape;
+      // a branch keeps the tool's own width and shape (a thin horn on a thick head)
+      const parts = bodyParts(m.p); while (parts.length < k) parts.push({});
+      parts[k] = { w: width(), prof: profile(), ends: opt().spineEnds || 'round' };
+      m.p.subs = JSON.stringify(parts);
+      store.select([join.id]); store.commit('Spine branch'); return;
     }
     const P = store.scope ? store.worldMatrix(store.scope) : [1, 0, 0, 1, 0, 0] as Mat;
     path.transform(new paper.Matrix(inv(P)));
@@ -92,65 +97,96 @@ registerTool({
 void lastPointer;
 
 // ---------- width handles of a selected spine body ----------
-interface WH { it: PathItem; i: number; x: number; y: number; t: number }
+// Every centreline (trunk and branches) has diamond handles at its profile points; a body whose sides are shaped
+// separately has handles on both sides. Dragging a branch's handle gives that branch its own profile.
+interface WH { it: PathItem; k: number; side: 1 | -1; i: number; x: number; y: number; t: number }
 const handlesOn = () => store.selection.length === 1 && (store.tool === 'select' || store.tool === 'direct' || store.tool === 'spine');
-function spineOf(it: PathItem) {
-  const s = itemSub(it).find(q => !q.closed && q.pts.length > 1); if (!s) return null;
-  return toPaper([s]) as paper.Path;
+function spines(it: PathItem) { return itemSub(it).filter(q => !q.closed && q.pts.length > 1).map(q => toPaper([q]) as paper.Path); }
+type BP = { p: Record<string, number | string> };
+/** A centreline's profile string for one side ('' = the right side follows the left). */
+function profOf(m: BP, k: number, side: 1 | -1): string {
+  const o = bodyParts(m.p)[k];
+  if (o && o.prof !== undefined) return side > 0 ? o.prof : o.prof2 || '';
+  return side > 0 ? String(m.p.prof || '') : String(m.p.prof2 || '');
+}
+function widthOf(m: BP, k: number) { const o = bodyParts(m.p)[k]; return o && o.w !== undefined ? o.w : +m.p.width || 1; }
+function setProf(m: BP, k: number, side: 1 | -1, v: string) {
+  const parts = bodyParts(m.p), o = parts[k];
+  if (k === 0 && !(o && o.prof !== undefined)) { if (side > 0) m.p.prof = v; else m.p.prof2 = v; return; }
+  while (parts.length <= k) parts.push({});
+  const q = parts[k];
+  if (q.prof === undefined) { q.prof = String(m.p.prof || ''); if (m.p.prof2) q.prof2 = String(m.p.prof2); }
+  if (side > 0) q.prof = v; else q.prof2 = v;
+  m.p.subs = JSON.stringify(parts);
 }
 function widthHandles(): WH[] {
   if (!handlesOn()) return [];
   const f = store.find(store.selection[0]); if (!f || f.item.type !== 'path') return [];
   const it = f.item, m = bodyMod(it); if (!m) return [];
-  const path = spineOf(it); if (!path || !path.length) return [];
-  const W = store.worldMatrix(it.id), prof = parseProfile(String(m.p.prof || '')), w = +m.p.width || 1;
-  return prof.map((q, i) => {
-    const o = q.t * path.length, pt = path.getPointAt(o)!, n = path.getNormalAt(o)!, hw = (w * q.w) / 2;
-    const g = ap(W, pt.x + n.x * hw, pt.y + n.y * hw);
-    return { it, i, x: g.x, y: g.y, t: q.t };
+  const W = store.worldMatrix(it.id), out: WH[] = [];
+  spines(it).forEach((path, k) => {
+    if (!path.length) return;
+    const w = widthOf(m, k);
+    for (const side of [1, -1] as const) {
+      const ps = profOf(m, k, side); if (side < 0 && !ps) continue;
+      parseProfile(ps).forEach((q, i) => {
+        const o = q.t * path.length, pt = path.getPointAt(o)!, n = path.getNormalAt(o)!, hw = (w * q.w) / 2 * side;
+        const g = ap(W, pt.x + n.x * hw, pt.y + n.y * hw);
+        out.push({ it, k, side, i, x: g.x, y: g.y, t: q.t });
+      });
+    }
   });
+  return out;
 }
 let wdrag: WH | null = null;
 export function mountSpineHandles() {
   overlayExtras.push(() => {
     const hs = widthHandles(); if (!hs.length) return '';
     let s = '';
-    const f = store.find(store.selection[0])!, it = f.item as PathItem, path = spineOf(it)!, W = store.worldMatrix(it.id);
+    const f = store.find(store.selection[0])!, it = f.item as PathItem, ps = spines(it), W = store.worldMatrix(it.id);
     for (const h of hs) {
-      const c = path.getPointAt(h.t * path.length)!, cw = sp(ap(W, c.x, c.y)), p = sp(h);
-      s += `<line x1="${cw.x}" y1="${cw.y}" x2="${p.x}" y2="${p.y}" class="ov-light-aim"/><rect x="${p.x - 4.5}" y="${p.y - 4.5}" width="9" height="9" rx="2" transform="rotate(45 ${p.x} ${p.y})" class="ov-light-dot${wdrag && wdrag.i === h.i ? ' drag' : ''}"/>`;
+      const path = ps[h.k], c = path.getPointAt(h.t * path.length)!, cw = sp(ap(W, c.x, c.y)), p = sp(h);
+      const on = wdrag && wdrag.i === h.i && wdrag.k === h.k && wdrag.side === h.side;
+      s += `<line x1="${cw.x}" y1="${cw.y}" x2="${p.x}" y2="${p.y}" class="ov-light-aim"/><rect x="${p.x - 4.5}" y="${p.y - 4.5}" width="9" height="9" rx="2" transform="rotate(45 ${p.x} ${p.y})" class="ov-light-dot${on ? ' drag' : ''}${h.side < 0 ? ' side2' : ''}"/>`;
     }
     return s;
   });
   preDown.push(e => {
     const hs = widthHandles(); if (!hs.length) return false;
-    const it = hs[0].it, m = bodyMod(it)!, W = store.worldMatrix(it.id), Wi = inv(W), path = spineOf(it)!;
+    const it = hs[0].it, m = bodyMod(it)!, W = store.worldMatrix(it.id), Wi = inv(W), ps = spines(it);
     let best: WH | null = null, bd = 10;
     for (const h of hs) { const p = sp(h); const d = Math.hypot(p.x - e.sx, p.y - e.sy); if (d < bd) { bd = d; best = h; } }
-    const prof = parseProfile(String(m.p.prof || ''));
     if (best && e.alt) { // Alt+click a handle: remove that width point
-      if (prof.length > 2) { prof.splice(best.i, 1); m.p.prof = profileStr(prof); store.commit('Remove width point'); requestOverlay(); }
+      const prof = parseProfile(profOf(m, best.k, best.side));
+      if (prof.length > 2) { prof.splice(best.i, 1); setProf(m, best.k, best.side, profileStr(prof)); store.commit('Remove width point'); requestOverlay(); }
       return true;
     }
     if (!best) {
-      // Alt+click on the body adds a width point there
+      // Alt+click on the body adds a width point on the nearest centreline
       if (!e.alt) return false;
-      const l = ap(Wi, e.x, e.y), loc = path.getNearestLocation(new paper.Point(l.x, l.y)); if (!loc) return false;
-      const t = loc.offset / path.length; prof.push({ t, w: profileAt(prof, t) });
-      m.p.prof = profileStr(prof); store.commit('Add width point'); requestOverlay();
+      const l = ap(Wi, e.x, e.y); let bk = -1, bl: paper.CurveLocation | null = null, bdist = Infinity;
+      ps.forEach((path, k) => { const loc = path.getNearestLocation(new paper.Point(l.x, l.y)); if (loc && loc.point.getDistance(new paper.Point(l.x, l.y)) < bdist) { bdist = loc.point.getDistance(new paper.Point(l.x, l.y)); bk = k; bl = loc; } });
+      if (bk < 0 || !bl) return false;
+      const t = (bl as paper.CurveLocation).offset / ps[bk].length;
+      for (const side of [1, -1] as const) {
+        const str = profOf(m, bk, side); if (side < 0 && !str) continue;
+        const prof = parseProfile(str); prof.push({ t, w: profileAt(prof, t) }); setProf(m, bk, side, profileStr(prof));
+      }
+      store.commit('Add width point'); requestOverlay();
       return true;
     }
     wdrag = best;
-    const idx = best.i, ends = idx === 0 || idx === prof.length - 1;
+    const { k, side, i: idx } = best, path = ps[k];
+    const prof = parseProfile(profOf(m, k, side)), ends = idx === 0 || idx === prof.length - 1, w = widthOf(m, k);
     const mv = (ev: PointerEvent) => {
-      const w = store.screenToWorld(stageLocal(ev.clientX, ev.clientY)), l = ap(Wi, w.x, w.y);
+      const wp = store.screenToWorld(stageLocal(ev.clientX, ev.clientY)), l = ap(Wi, wp.x, wp.y);
       const loc = path.getNearestLocation(new paper.Point(l.x, l.y)); if (!loc) return;
       const q = prof[idx];
       // the first and last points stay at the ends; others slide along the spine (not past their neighbours)
       if (!ends) q.t = Math.max(prof[idx - 1].t + 0.01, Math.min(prof[idx + 1].t - 0.01, loc.offset / path.length));
       const c = path.getPointAt(q.t * path.length)!;
-      q.w = Math.max(0, (2 * Math.hypot(l.x - c.x, l.y - c.y)) / (+m.p.width || 1));
-      m.p.prof = profileStr(prof);
+      q.w = Math.max(0, (2 * Math.hypot(l.x - c.x, l.y - c.y)) / (w || 1));
+      setProf(m, k, side, profileStr(prof));
       store.live([it.id]); requestOverlay();
     };
     const up = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); wdrag = null; store.commit('Body width'); store.emit('selection'); requestOverlay(); };

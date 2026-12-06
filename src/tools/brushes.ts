@@ -12,8 +12,11 @@ import { autoShadeDefaults, basePaintColor, addShadePiece, styleEffects, unified
 import { newEffect } from '../effects';
 import { currentPattern } from '../ui/patterns';
 import { PaperOffset } from 'paperjs-offset';
+import { insideTargetAt, placeInside, InsideTarget } from './inside';
 
 type SP = [number, number, number];
+/** Paint inside: the object the current stroke started on (its strokes clip to it). */
+let insideT: InsideTarget | null = null;
 let pts: SP[] = [];
 let drawing = false;
 
@@ -335,6 +338,7 @@ export const brushTool: Tool = {
   down(e) {
     if (e.alt && pickColorAt(e, 'fill')) { drawing = false; pts = []; return; }
     drawing = true;
+    insideT = insideTargetAt(e.sx, e.sy);
     stabStart(e);
     if (e.shift && lastEnd) pts = [[lastEnd.x, lastEnd.y, 0.5], [e.x, e.y, pr(e.pressure)]];
     else pts = [[e.x, e.y, pr(e.pressure)]];
@@ -369,6 +373,12 @@ export const brushTool: Tool = {
     }
     const cont = container();
     const P = store.scope ? store.worldMatrix(store.scope) : [1, 0, 0, 1, 0, 0] as Mat;
+    // paint inside: a separate stroke clipped to the object it started on (no merging)
+    if (insideT) {
+      const it = newPath(fromPaper(intoParent(g, P)), fillPaint, NONE, 0, 'Brush stroke');
+      it.fx = softFx(); it.rule = 'nonzero';
+      if (placeInside(it, insideT)) { insideT = null; store.selection = []; store.commit('Brush (inside)'); return; }
+    }
     // "add to selected shape": the stroke joins the selected shape whatever its colour (it keeps its own look)
     if ((o as any).brushIntoSel && !o.brushInside) {
       const target = store.selectedPaths().find(t => !t.locked && t.visible && !t.clip);
@@ -509,7 +519,7 @@ function commitEditableStroke(strokes: SP[][]) {
     it.fx = softFx();
     it.cap = 'round'; it.join = 'round';
     if (wp.some(q => Math.abs(q.w - 1) > 0.03)) it.wp = wp;
-    if ((o as any).brushBehind) placeBehind(container(), it); else container().push(it);
+    if (!placeInside(it, insideT)) { if ((o as any).brushBehind) placeBehind(container(), it); else container().push(it); }
     made.push(it.id);
   }
   if (!made.length) return;
@@ -530,7 +540,7 @@ export const pencilTool: Tool = {
   hint: 'Draw editable outlined lines for line art and details · Shift+click continues straight from the last point · Ends close the path when they meet · Alt+click picks a colour',
   down(e) {
     if (e.alt && pickColorAt(e, 'stroke')) { drawing = false; pts = []; return; }
-    drawing = true; stabStart(e);
+    drawing = true; stabStart(e); insideT = insideTargetAt(e.sx, e.sy);
     pts = e.shift && pencilEnd ? [[pencilEnd.x, pencilEnd.y, 0.5], [e.x, e.y, pr(e.pressure)]] : [[e.x, e.y, pr(e.pressure)]];
   },
   move(e) { if (!drawing) return; const q = stab(e); if (q) pts.push([q.x, q.y, pr(e.pressure)]); },
@@ -568,7 +578,8 @@ export const pencilTool: Tool = {
     if (wp) it.wp = wp;
     // "fill closed shapes": a line whose ends meet is filled with the Fill colour
     if ((o as any).pencilFill && closedShape && store.fill.t !== 'none') it.fill = JSON.parse(JSON.stringify(store.fill));
-    if ((o as any).brushBehind) placeBehind(container(), it); else container().push(it);
+    if (!placeInside(it, insideT)) { if ((o as any).brushBehind) placeBehind(container(), it); else container().push(it); }
+    insideT = null;
     store.selection = [];
     store.commit('Pencil');
   },

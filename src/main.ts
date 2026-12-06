@@ -10,6 +10,8 @@ import './tools/advanced';
 import './tools/detail';
 import './tools/extra';
 import { mountSpineHandles } from './tools/spine';
+import './tools/blot';
+import './twins';
 import './commands';
 import { buildApp } from './ui/app';
 import { registerDocFonts } from './ui/fonts';

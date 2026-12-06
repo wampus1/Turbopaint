@@ -11,7 +11,7 @@ import { PaperOffset } from 'paperjs-offset';
 
 export type ModType = 'offset' | 'round' | 'roughen' | 'zigzag' | 'pucker' | 'twist' | 'mirror' | 'radial' | 'body' | 'ridge' | 'cloud';
 export interface Modifier { id: string; type: ModType; on: boolean; p: Record<string, number | string> }
-interface ModParam { key: string; label: string; kind: 'range' | 'select'; min?: number; max?: number; step?: number; options?: string[] }
+interface ModParam { key: string; label: string; kind: 'range' | 'select' | 'profile'; min?: number; max?: number; step?: number; options?: string[] }
 export interface ModDef { type: ModType; label: string; defaults: Record<string, number | string>; params: ModParam[] }
 const Rg = (key: string, label: string, min: number, max: number, step = 1): ModParam => ({ key, label, kind: 'range', min, max, step });
 const Sel = (key: string, label: string, options: string[]): ModParam => ({ key, label, kind: 'select', options });
@@ -25,7 +25,8 @@ export const MODIFIERS: ModDef[] = [
   { type: 'twist', label: 'Twist', defaults: { angle: 45 }, params: [Rg('angle', 'Angle', -720, 720)] },
   { type: 'mirror', label: 'Mirror', defaults: { axis: 'left ↔ right' }, params: [Sel('axis', 'Axis', ['left ↔ right', 'top ↕ bottom', 'both'])] },
   { type: 'radial', label: 'Radial Copies', defaults: { count: 6 }, params: [Rg('count', 'Copies', 2, 48)] },
-  { type: 'body', label: 'Spine Body (tapered limb, tail, horn…)', defaults: { width: 40, prof: '0:0.35,0.35:1,1:0.04', ends: 'round' }, params: [Rg('width', 'Width', 1, 600, 0.5), Sel('ends', 'Ends', ['round', 'pointed', 'flat'])] },
+  { type: 'body', label: 'Spine Body (tapered limb, tail, horn…)', defaults: { width: 40, prof: '0:0.35,0.35:1,1:0.04', ends: 'round', blend: 0 },
+    params: [Rg('width', 'Width', 1, 600, 0.5), { key: 'prof', label: 'Width along the spine', kind: 'profile' }, Sel('ends', 'Ends', ['round', 'pointed', 'flat']), Rg('blend', 'Blend where parts meet', 0, 120, 0.5)] },
   { type: 'ridge', label: 'Ridge (mountains, skyline)', defaults: { peaks: 4, height: 70, rough: 0.42, detail: 5, sharp: 0.75, seed: 3 }, params: [Rg('peaks', 'Peaks', 1, 30), Rg('height', 'Height %', 5, 100), Rg('rough', 'Roughness', 0, 1, 0.01), Rg('detail', 'Detail', 1, 8), Rg('sharp', 'Sharp peaks', 0, 1, 0.01), Rg('seed', 'Seed', 1, 100)] },
   { type: 'cloud', label: 'Cloud (billows)', defaults: { size: 30, vary: 0.5, lobes: 0.5, puff: 0.6, seed: 2 }, params: [Rg('size', 'Billow size', 3, 300, 0.5), Rg('vary', 'Vary sizes', 0, 1, 0.01), Rg('lobes', 'Big lobes', 0, 1, 0.01), Rg('puff', 'Puffiness', 0.1, 1.2, 0.01), Rg('seed', 'Seed', 1, 100)] },
 ];
@@ -172,7 +173,7 @@ function applyOne(sub: SubPath[], m: Modifier): SubPath[] {
       for (let k = 1; k < n; k++) { const t = (k * 2 * Math.PI) / n, c = Math.cos(t), sn = Math.sin(t); out.push(...mapPts(sub, (x, y) => ({ x: cx + (x - cx) * c - (y - cy) * sn, y: cy + (x - cx) * sn + (y - cy) * c }))); }
       return out;
     }
-    case 'body': return bodyOf(sub, Math.max(0.5, num(p.width)), parseProfile(String(p.prof || '')), String(p.ends || 'round'));
+    case 'body': return bodyOf(sub, p);
     case 'ridge': return ridgeOf(sub, p);
     case 'cloud': return cloudOf(sub, p);
   }
@@ -208,26 +209,55 @@ export function profileAt(pts: { t: number; w: number }[], t: number): number {
  * Spine body: each open sub-path is a centreline drawn as a filled body whose width follows the profile; all of
  * them are merged into one outline (so a neck drawn into a body joins it cleanly). Closed sub-paths stay as they are.
  */
-function bodyOf(sub: SubPath[], width: number, prof: { t: number; w: number }[], ends: string): SubPath[] {
+/** Per-centreline settings of a body (branches can be thinner, or shaped differently, than the trunk). */
+export interface BodyPart { w?: number; prof?: string; prof2?: string; ends?: string }
+export function bodyParts(p: Record<string, number | string>): BodyPart[] { try { const v = JSON.parse(String(p.subs || '[]')); return Array.isArray(v) ? v : []; } catch { return []; } }
+/** The settings of the k-th centreline (open sub-path) of a body. */
+export function bodyPart(p: Record<string, number | string>, k: number) {
+  const o = bodyParts(p)[k] || {};
+  const prof = o.prof ?? String(p.prof || '');
+  // the right side follows its own profile when one is set (asymmetric shapes: a skull with a jaw, a blade)
+  const prof2 = o.prof !== undefined ? (o.prof2 ?? '') : (o.prof2 ?? String(p.prof2 || ''));
+  return { w: Math.max(0.5, o.w ?? num(p.width)), prof: parseProfile(prof), prof2: prof2 ? parseProfile(prof2) : null, ends: o.ends || String(p.ends || 'round') };
+}
+/** Both sides of one centreline: points along the left (+normal) and right (−normal) edges. */
+function bodySides(path: paper.Path, w: number, prof: { t: number; w: number }[], prof2: { t: number; w: number }[] | null) {
+  const L = path.length, N = Math.max(12, Math.min(260, Math.round(L / 3)));
+  const left: paper.Point[] = [], right: paper.Point[] = [];
+  for (let i = 0; i <= N; i++) {
+    const o = (L * i) / N, pt = path.getPointAt(o), nm = path.getNormalAt(o); if (!pt || !nm) continue;
+    left.push(pt.add(nm.multiply((w * profileAt(prof, i / N)) / 2))); right.push(pt.subtract(nm.multiply((w * profileAt(prof2 || prof, i / N)) / 2)));
+  }
+  return { left, right };
+}
+/**
+ * One edge of a body (in the path's own coordinates): the left (+1) or right (−1) side of its k-th centreline,
+ * at `frac` of the half-width (1 = on the edge). Used to stand copies (spikes, scales) on a body's real edge.
+ */
+export function bodyEdge(sub: SubPath[], p: Record<string, number | string>, side: 1 | -1, k = 0, frac = 1): { x: number; y: number }[] {
+  const open = sub.filter(s => !s.closed && s.pts.length > 1); const s = open[k]; if (!s) return [];
+  const path = toPaper([s]) as paper.Path; if (!path.length) return [];
+  const bp = bodyPart(p, k);
+  const { left, right } = bodySides(path, bp.w * frac, bp.prof, bp.prof2);
+  return (side > 0 ? left : right).map(q => ({ x: q.x, y: q.y }));
+}
+function bodyOf(sub: SubPath[], p: Record<string, number | string>): SubPath[] {
   let acc: paper.PathItem | null = null;
   const keep: SubPath[] = [];
+  let k = -1;
   for (const s of sub) {
     if (s.closed || s.pts.length < 2) { keep.push(s); continue; }
+    k++;
     const path = toPaper([s]) as paper.Path, L = path.length; if (!L) continue;
-    const N = Math.max(12, Math.min(260, Math.round(L / 3)));
-    const left: paper.Point[] = [], right: paper.Point[] = [];
-    for (let i = 0; i <= N; i++) {
-      const o = (L * i) / N, pt = path.getPointAt(o), nm = path.getNormalAt(o); if (!pt || !nm) continue;
-      const hw = (width * profileAt(prof, i / N)) / 2;
-      left.push(pt.add(nm.multiply(hw))); right.push(pt.subtract(nm.multiply(hw)));
-    }
+    const bp = bodyPart(p, k), ends = bp.ends;
+    const { left, right } = bodySides(path, bp.w, bp.prof, bp.prof2);
     if (left.length < 2) continue;
     const ring = [...left];
     const cap = (a: paper.Point, b: paper.Point, dir: paper.Point) => {
       const c = a.add(b).divide(2), r = a.getDistance(b) / 2; if (r < 0.05 || ends === 'flat') return;
       const u = a.subtract(c), o = dir.normalize(ends === 'pointed' ? r * 2.2 : r);
       if (ends === 'pointed') { ring.push(c.add(o)); return; }
-      for (let k = 1; k < 8; k++) { const th = (Math.PI * k) / 8; ring.push(c.add(u.multiply(Math.cos(th))).add(o.multiply(Math.sin(th)))); }
+      for (let q = 1; q < 8; q++) { const th = (Math.PI * q) / 8; ring.push(c.add(u.multiply(Math.cos(th))).add(o.multiply(Math.sin(th)))); }
     };
     cap(left[left.length - 1], right[right.length - 1], path.getTangentAt(L) || new paper.Point(1, 0));
     ring.push(...[...right].reverse());
@@ -238,7 +268,18 @@ function bodyOf(sub: SubPath[], width: number, prof: { t: number; w: number }[],
     const clean = pp.unite(pp) as paper.PathItem;
     acc = acc ? acc.unite(clean) : clean;
   }
-  return acc ? [...fromPaper(acc), ...keep] : keep.length ? keep : sub;
+  if (!acc) return keep.length ? keep : sub;
+  // blend: the inside corners where parts meet are filled with a smooth curve (grow, then shrink back by the same
+  // amount: outside curves come back exactly, the creases between parts are rounded)
+  const r = num(p.blend);
+  if (r > 0.2) {
+    try {
+      const grown = PaperOffset.offset(acc as any, r, { join: 'round', insert: false } as any) as any as paper.PathItem;
+      const back = PaperOffset.offset(grown as any, -r, { join: 'round', insert: false } as any) as any as paper.PathItem;
+      if (back && Math.abs((back as any).area) > 1) acc = back;
+    } catch { /* keep the plain union */ }
+  }
+  return [...fromPaper(acc), ...keep];
 }
 /** Ridge: the shape below a fractal skyline across its box (big peaks with smaller crags on them). */
 function ridgeOf(sub: SubPath[], p: Record<string, number | string>): SubPath[] {

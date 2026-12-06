@@ -19,7 +19,8 @@ import { patternEditor, addPatternLayer, patternLayersOf } from './patterns';
 import { swapSymbol, editSymbol } from './symbols';
 import { isPressed } from '../canvas';
 import { WIDTH_PROFILES } from '../width';
-import { MODIFIERS, modDef, newModifier, Modifier } from '../modifiers';
+import { MODIFIERS, modDef, newModifier, Modifier, parseProfile, profileStr, profileAt, bodyParts } from '../modifiers';
+import { SPINE_PROFILES } from '../tools/spine';
 import { trimBox, fmtUnit } from '../print';
 import { LIGHT_PRESETS, presetEffects } from '../lightpresets';
 import { builderSection } from './fxbuilder';
@@ -297,6 +298,55 @@ function patternLayersSection(base: Item) {
 const fxOpen = new Set<string>();
 /** Live shape modifiers (modifiers.ts): non-destructive outline changes, applied in order. */
 const modOpen = new Set<string>();
+/**
+ * Width-profile editor for a Spine Body: the body's outline drawn flat (start on the left, end on the right).
+ * Drag the points; double-click to add one, Alt+click to remove. With "Shape each side separately" the lower
+ * half is its own profile (asymmetric shapes: a head with a jaw, a curved blade).
+ */
+function profileEditor(m: Modifier, each: (fn: (x: Modifier) => void) => void) {
+  const W = 232, H = 92, mid = H / 2, pad = 8;
+  let L = parseProfile(String(m.p.prof || '')), R = m.p.prof2 ? parseProfile(String(m.p.prof2)) : null;
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.setAttribute('class', 'prof-svg');
+  const scale = () => Math.max(1, ...L.map(q => q.w), ...(R || []).map(q => q.w)) * 1.08;
+  const X = (t: number) => pad + t * (W - 2 * pad), Y = (w: number, side: number) => mid - side * (w / scale()) * (mid - 6);
+  const draw = () => {
+    const curve = (pf: { t: number; w: number }[], side: number) => { let d = ''; for (let i = 0; i <= 60; i++) { const t = i / 60; d += `${i ? 'L' : 'M'}${X(t).toFixed(1)} ${Y(profileAt(pf, t), side).toFixed(1)}`; } return d; };
+    const top = curve(L, 1), bot = curve(R || L, -1);
+    const fillD = top + bot.replace(/^M/, 'L').split('L').filter(Boolean).reverse().map(q => 'L' + q).join('') + 'Z';
+    const dots = (pf: { t: number; w: number }[], side: number) => pf.map((q, i) => `<circle data-s="${side}" data-i="${i}" cx="${X(q.t)}" cy="${Y(q.w, side)}" r="4.2" class="prof-pt"/>`).join('');
+    svg.innerHTML = `<line x1="${pad}" y1="${mid}" x2="${W - pad}" y2="${mid}" class="prof-axis"/><path d="${fillD}" class="prof-fill"/>` + dots(L, 1) + (R ? dots(R, -1) : '');
+  };
+  const save = (fin: boolean) => { each(x => { x.p.prof = profileStr(L); if (R) x.p.prof2 = profileStr(R); else delete x.p.prof2; }); fin ? commit('Body shape') : live(); };
+  const local = (e: PointerEvent) => { const r = svg.getBoundingClientRect(); return { x: ((e.clientX - r.left) / r.width) * W, y: ((e.clientY - r.top) / r.height) * H }; };
+  const toTW = (q: { x: number; y: number }, side: number) => ({ t: Math.max(0, Math.min(1, (q.x - pad) / (W - 2 * pad))), w: Math.max(0, ((mid - q.y) * side / (mid - 6)) * scale()) });
+  svg.addEventListener('pointerdown', e => {
+    const tg = e.target as Element, q = local(e);
+    if (tg.classList.contains('prof-pt')) {
+      const side = +tg.getAttribute('data-s')!, i = +tg.getAttribute('data-i')!, pf = side > 0 ? L : R!;
+      if (e.altKey) { if (pf.length > 2) { pf.splice(i, 1); draw(); save(true); } return; }
+      e.preventDefault(); svg.setPointerCapture(e.pointerId);
+      const sc = scale(), endPt = i === 0 || i === pf.length - 1;
+      const mv = (ev: PointerEvent) => { const p = toTW(local(ev), side); const pt = pf[i]; pt.w = Math.max(0, ((mid - local(ev).y) * side / (mid - 6)) * sc);
+        if (!endPt) pt.t = Math.max(pf[i - 1].t + 0.01, Math.min(pf[i + 1].t - 0.01, p.t)); draw(); save(false); };
+      const up = () => { svg.removeEventListener('pointermove', mv); svg.removeEventListener('pointerup', up); save(true); };
+      svg.addEventListener('pointermove', mv); svg.addEventListener('pointerup', up);
+      return;
+    }
+    void q;
+  });
+  svg.addEventListener('dblclick', e => {
+    const q = local(e as unknown as PointerEvent), side = q.y <= mid || !R ? 1 : -1, pf = side > 0 ? L : R!, p = toTW(q, side);
+    pf.push({ t: p.t, w: profileAt(pf, p.t) }); pf.sort((a, b) => a.t - b.t); draw(); save(true);
+  });
+  draw();
+  const presets = select('', [{ v: '', l: 'Preset…' }, ...Object.keys(SPINE_PROFILES).map(k => ({ v: k, l: k }))], v => { if (!v) return; L = parseProfile(SPINE_PROFILES[v]); if (R) R = parseProfile(SPINE_PROFILES[v]); draw(); save(true); });
+  const sides = checkbox(!!R, 'Shape each side separately', v => { R = v ? L.map(q => ({ ...q })) : null; draw(); save(true); });
+  const nb = bodyParts(m.p).filter(o => o && o.prof !== undefined).length;
+  const kids: HTMLElement[] = [h('div', { class: 'field-label' }, 'Width along the spine (double-click: add point · Alt+click: remove)'), svg as unknown as HTMLElement, h('div', { class: 'row' }, presets, sides)];
+  if (nb) kids.push(h('div', { class: 'row' }, h('span', { class: 'fx-empty' }, `${nb} branch${nb > 1 ? 'es have' : ' has'} its own shape`), h('button', { class: 'mini-btn', onclick: () => { each(x => { const parts = bodyParts(x.p).map(o => { const { prof, prof2, ...rest } = o || {}; void prof; void prof2; return rest; }); x.p.subs = JSON.stringify(parts); }); commit('Branches follow the trunk'); renderProps(); } }, 'Use trunk shape')));
+  return h('div', { class: 'prof-ed' }, ...kids);
+}
 function modifiersSection(sel: PathItem[]) {
   const it = sel[0];
   const mods = (it.mods || []) as Modifier[];
@@ -312,6 +362,7 @@ function modifiersSection(sel: PathItem[]) {
     const each = (fn: (x: Modifier) => void) => sel.forEach(i => { const x = (i.mods || [])[idx] as Modifier | undefined; if (x && x.type === m.type) fn(x); });
     const body = h('div', { class: 'fx-body' });
     def.params.forEach(pd => {
+      if (pd.kind === 'profile') { body.append(profileEditor(m, each)); return; }
       if (pd.kind === 'select') body.append(h('div', { class: 'row fx-sel' }, h('span', { class: 'field-label' }, pd.label), select(String(m.p[pd.key]), (pd.options || []).map(o => ({ v: o, l: o[0].toUpperCase() + o.slice(1) })), v => { each(x => (x.p[pd.key] = v)); commit(def.label); })));
       else {
         const v = +m.p[pd.key];
@@ -390,11 +441,13 @@ function effectRow(sel: Item[], fx: Effect, idx: number) {
   const grp = sel.length === 1 && sel[0].type === 'group' ? sel[0] : null;
   if (grp) {
     const only = new Set(String(fx.p.only || '').split(',').filter(Boolean));
-    const btn = h('button', { class: 'mini-btn opt-btn', 'data-tip': 'Apply this effect to only some parts of the group (placed across the whole group, so textures and light run on across the parts)' }, only.size ? `Only on ${only.size} part${only.size > 1 ? 's' : ''}` : 'On the whole group', h('span', { class: 'paint-caret', html: I.chevronDown }));
+    const not = !!fx.p.onlyNot;
+    const btn = h('button', { class: 'mini-btn opt-btn', 'data-tip': 'Apply this effect to only some parts of the group, or to all but some (placed across the whole group, so textures and light run on across the parts)' }, only.size ? `${not ? 'All except' : 'Only on'} ${only.size} part${only.size > 1 ? 's' : ''}` : 'On the whole group', h('span', { class: 'paint-caret', html: I.chevronDown }));
     btn.addEventListener('click', () => {
-      const set = (ids: Set<string>) => { eachFx(e => { if (ids.size) e.p.only = [...ids].join(','); else delete e.p.only; }); commit('Effect parts'); };
+      const set = (ids: Set<string>) => { eachFx(e => { if (ids.size) e.p.only = [...ids].join(','); else { delete e.p.only; delete e.p.onlyNot; } }); commit('Effect parts'); };
       const list = h('div', { class: 'opt-pop' },
         h('button', { class: 'mini-btn', onclick: () => { only.clear(); set(only); closePopover(); renderProps(); } }, 'Whole group'),
+        checkbox(not, 'All except the ticked parts', v => { eachFx(e => { if (v) e.p.onlyNot = 1; else delete e.p.onlyNot; }); commit('Effect parts'); }),
         ...[...grp.children].reverse().filter(c => !c.clip).map(c => checkbox(only.has(c.id), c.name, v => { if (v) only.add(c.id); else only.delete(c.id); set(only); })));
       popover(btn, list, { cls: 'menu-pop', onClose: () => renderProps() });
     });

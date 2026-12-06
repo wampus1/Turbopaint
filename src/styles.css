@@ -833,3 +833,12 @@ body.recording .stage::after { content: '● REC'; position: absolute; top: 8px;
 .fx-name .ltag { margin-left: 3px; padding: 0 2px; }
 .fx-name .ltag .ic { width: 11px; height: 11px; vertical-align: -2px; }
 .view-grey { filter: grayscale(1); }
+
+/* spine body: width-profile editor */
+.prof-ed { display: flex; flex-direction: column; gap: 4px; margin: 2px 0 6px; }
+.prof-svg { width: 100%; height: auto; background: var(--panel-2, rgba(127,127,127,.08)); border-radius: 6px; touch-action: none; cursor: crosshair; }
+.prof-axis { stroke: currentColor; stroke-opacity: .25; stroke-dasharray: 3 3; }
+.prof-fill { fill: var(--accent, #855cd6); fill-opacity: .28; stroke: var(--accent, #855cd6); stroke-width: 1.2; }
+.prof-pt { fill: #fff; stroke: var(--accent, #855cd6); stroke-width: 1.6; cursor: grab; }
+.prof-pt:hover { fill: var(--accent, #855cd6); }
+.ov-light-dot.side2 { fill: #8ad2ff; }

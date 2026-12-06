@@ -39,7 +39,7 @@ import { setSegments, alignPoints, distributePoints, setNodeType, deleteSelected
 
 // Tool palette order mirrors the Scratch / TurboWarp paint editor, followed by the extra tools.
 // Even-sized groups so the two-column grid never leaves a lone tool in a row.
-const TOOL_ORDER = ['select', 'direct', 'brush', 'pencil', 'eraser', 'fill', 'text', 'line', 'pen', 'eyedropper', 'rect', 'ellipse', 'polygon', 'star', 'shapeBuilder', 'width', 'spine', 'shade', 'lassoFill', 'colorSpot', 'spray', 'patternBrush', 'gradient', 'blend', 'smooth', 'knife', 'perspective', 'zoom'];
+const TOOL_ORDER = ['select', 'direct', 'brush', 'pencil', 'eraser', 'fill', 'text', 'line', 'pen', 'eyedropper', 'rect', 'ellipse', 'polygon', 'star', 'shapeBuilder', 'width', 'spine', 'blot', 'shade', 'lassoFill', 'colorSpot', 'spray', 'patternBrush', 'gradient', 'blend', 'smooth', 'knife', 'perspective', 'zoom'];
 const TOOL_SEP_BEFORE = new Set(['rect', 'shade']);
 /** The toolbox as the user arranged it (Preferences → Customize toolbox), else the built-in order. */
 function toolboxOrder(): string[] {
@@ -72,8 +72,9 @@ function toolboxDialog(onChange: () => void) {
 }
 /** The settings a tool preset remembers, per tool (colours and outline width are always included). */
 const PRESET_KEYS: Record<string, string[]> = {
-  brush: ['brushSize', 'brushSmoothing', 'brushTaper', 'brushSoft', 'brushPressure', 'brushTip', 'brushNib', 'nibAngle', 'nibThin', 'brushMerge', 'brushInside', 'brushBehind', 'stabilizers', 'pressureCurve', 'pressureGamma', 'pressureMin', 'pressureMax', 'symmetry', 'symmetryN'],
-  pencil: ['pencilWidth', 'pencilSmoothing', 'brushBehind', 'stabilizers', 'symmetry', 'symmetryN'],
+  brush: ['brushSize', 'brushSmoothing', 'brushTaper', 'brushSoft', 'brushPressure', 'brushTip', 'brushNib', 'nibAngle', 'nibThin', 'brushMerge', 'brushInside', 'brushBehind', 'paintInside', 'stabilizers', 'pressureCurve', 'pressureGamma', 'pressureMin', 'pressureMax', 'symmetry', 'symmetryN'],
+  blot: ['blotSize', 'blotVary', 'blotShade', 'blotOpacity', 'blotSoft', 'blotEdge', 'blotBlend', 'paintInside'],
+  pencil: ['pencilWidth', 'pencilSmoothing', 'brushBehind', 'paintInside', 'stabilizers', 'symmetry', 'symmetryN'],
   eraser: ['eraserSize', 'eraserMode', 'eraserWhat', 'stabilizers'],
   shade: ['shadeSize', 'shadeMode', 'shadeAmount', 'shadeAcross', 'shadeUnified'],
   spray: ['spraySize'],
@@ -102,9 +103,9 @@ export function buildApp(root: HTMLElement) {
       sep(), c('obj.repeat'), c('obj.radial'), c('obj.alongPath'), c('obj.blendPath'), c('obj.stamp'), sep(), c('obj.spanGradient'), c('obj.membrane'), { label: 'Generate', sub: [c('gen.ridge'), c('gen.cloud')] }, sep(), c('obj.clip'), c('obj.clipGroup'), sep(), c('obj.lock'), c('obj.unlockAll'), c('obj.hide'), c('obj.showAll'), sep(), c('obj.rasterize'),
       { label: 'Layer', sub: [c('layer.new'), c('layer.newAdjust'), c('layer.duplicate'), c('layer.mergeDown'), c('layer.delete')] },
       sep(), { label: 'Symbols', sub: [c('symbol.make'), c('symbol.edit'), c('symbol.detach'), sep(), ...(symbolPages().length ? symbolPages().map(pg => ({ label: 'Insert “' + pg.name + '”', run: () => insertSymbol(pg.id) })) : [{ label: 'No symbols yet', disabled: true }])] },
-      c('obj.warp'), c('obj.trace')],
-    Path: () => [c('path.unite'), c('path.subtract'), c('path.intersect'), c('path.exclude'), c('path.divide'), sep(), c('path.compound'), c('path.break'), sep(), c('path.outline'), c('path.offset'), c('path.convert'), sep(), c('path.applyMods'), c('path.body'), sep(), c('path.simplify'), c('path.smooth'), c('path.flatten'), c('path.roughen'), c('path.zigzag'), sep(), c('path.reverse'), c('path.close'), c('path.corner'), c('path.smoothPts')],
-    Shading: () => [c('shade.auto'), c('shade.gradient'), c('shade.cast'), c('shade.blend'), sep(), { label: 'Spray / Stipple tool', key: 'J', run: () => store.setTool('spray') }, { label: 'Blend tool', key: 'W', run: () => store.setTool('blend') }, sep(), c('shade.darker'), c('shade.lighter'), sep(), { label: 'Shade Brush tool', key: 'U', run: () => store.setTool('shade') }, { label: 'Draw inside selection', checked: store.opts.brushInside, run: () => run('shade.inside') }, sep(),
+      c('obj.twin'), c('obj.unlinkTwin'), c('obj.warp'), c('obj.trace')],
+    Path: () => [c('path.unite'), c('path.subtract'), c('path.intersect'), c('path.exclude'), c('path.divide'), sep(), c('path.compound'), c('path.break'), sep(), c('path.outline'), c('path.offset'), c('path.convert'), sep(), c('path.applyMods'), c('path.body'), c('path.bodyMerge'), c('path.bodyScales'), sep(), c('path.simplify'), c('path.smooth'), c('path.flatten'), c('path.roughen'), c('path.zigzag'), sep(), c('path.reverse'), c('path.close'), c('path.corner'), c('path.smoothPts')],
+    Shading: () => [c('shade.auto'), c('shade.gradient'), c('shade.cast'), c('shade.blend'), sep(), { label: 'Spray / Stipple tool', key: 'J', run: () => store.setTool('spray') }, { label: 'Blend tool', key: 'W', run: () => store.setTool('blend') }, sep(), c('shade.darker'), c('shade.lighter'), sep(), { label: 'Shade Brush tool', key: 'U', run: () => store.setTool('shade') }, { label: 'Wet Brush tool (watercolour blots)', key: 'Shift+O', run: () => store.setTool('blot') }, { label: 'Paint inside (strokes clip to the object they start on)', checked: !!(store.opts as any).paintInside, run: () => run('paint.inside') }, { label: 'Draw inside selection', checked: store.opts.brushInside, run: () => run('shade.inside') }, sep(),
       ...(['innerShadow', 'bevel', 'dropShadow', 'longShadow', 'innerGlow'] as const).map(t => c('fx.' + t))],
     Library: () => [{ label: 'Patterns', disabled: true }, c('pattern.newPage'), c('pattern.new'), store.page.pattern ? c('pattern.stopPage') : c('pattern.fromPage'), c('pattern.fromSelection'), c('pattern.layer'), { label: 'Pattern Brush tool', key: 'B ×3', run: () => store.setTool('patternBrush') },
       { label: 'Brushes', sub: [c('brush.newPage'), store.page.brush ? c('brush.stopPage') : c('brush.fromPage'), sep(), ...BUILTIN_TIPS.map(t => ({ label: t[0].toUpperCase() + t.slice(1), checked: store.opts.brushTip === t, run: () => { store.opts.brushTip = t; store.opts.brushNib = t === 'calligraphy' ? 'flat' : 'round'; store.savePrefs(); store.setTool('brush'); store.emit('opts'); } })),
@@ -639,6 +640,7 @@ export function buildApp(root: HTMLElement) {
         checkbox(o.brushSimulate, 'Simulate pen pressure from mouse speed', v => set('brushSimulate', v)),
       ];
     });
+    const insideToggle = () => h('div', { class: 'mgroup', 'data-tip': 'Paint inside: strokes stay inside the object you start on (they are clipped to it, and stay separate and editable)', 'data-key': shortcutFor('paint.inside') }, checkbox(!!(o as any).paintInside, 'Inside', v => { (o as any).paintInside = v; store.savePrefs(); }));
     const symm = () => h('div', { class: 'mgroup' }, h('span', { class: 'micon', html: I.symmetry, 'data-tip': 'Symmetry', 'data-key': shortcutFor('brush.symmetry') }),
       select(o.symmetry, [{ v: 'off', l: 'No symmetry' }, { v: 'x', l: 'Mirror ↔' }, { v: 'y', l: 'Mirror ↕' }, { v: 'xy', l: 'Quad' }, { v: 'radial', l: 'Radial' }], v => { set('symmetry', v); renderModeBar(); }),
       o.symmetry === 'radial' ? numInput(o.symmetryN, v => set('symmetryN', Math.round(v)), { min: 2, max: 32, width: '2.6rem', precision: 0 }) : null);
@@ -671,6 +673,7 @@ export function buildApp(root: HTMLElement) {
         h('div', { class: 'mgroup', 'data-tip': 'Pen pressure; with a mouse, drawing faster makes thinner lines (see Options)' }, checkbox(o.brushPressure, 'Pressure', v => set('brushPressure', v))),
         precision(),
         tipPicker(),
+        insideToggle(),
         optPop('Options', [o.brushInside && 'Inside', !o.brushMerge && 'No merge', (o as any).brushBehind && 'Behind', (o as any).brushIntoSel && 'Into selection', (o as any).brushEditable && 'Editable'], () => [
           checkbox(o.brushMerge, 'Merge with touching shapes of the same colour', v => set('brushMerge', v)),
           checkbox(o.brushInside, 'Draw inside the selected shape only', v => set('brushInside', v)),
@@ -689,6 +692,17 @@ export function buildApp(root: HTMLElement) {
           h('span', { 'data-tip': 'The pattern turns to run along each stroke' }, checkbox(!!(o as any).patFollow, 'Follow stroke', v => { (o as any).patFollow = v; store.savePrefs(); }))),
         precision(), hintEl('Stays inside the shape you start on')]; break;
       case 'smooth': kids = [sizeCtl('smoothSize' as any, I.smoothTool), h('div', { class: 'mgroup' }, lbl('Strength'), slider(o.smoothStrength, 0.05, 1, 0.05, v => set('smoothStrength', v), 'short')), h('div', { class: 'mgroup', 'data-tip': 'Simplify removes points that barely change the shape, instead of smoothing them' }, segmented((o as any).smoothMode || 'smooth', [{ v: 'smooth', l: 'Smooth' }, { v: 'simplify', l: 'Simplify' }], v => { (o as any).smoothMode = v; store.savePrefs(); })), h('div', { class: 'mgroup', 'data-tip': 'Leave sharp corners alone' }, checkbox(!!(o as any).smoothKeepCorners, 'Keep corners', v => { (o as any).smoothKeepCorners = v; store.savePrefs(); })), hintEl('Drag along a jagged path')]; break;
+      case 'blot': {
+        const bo = o as any, sv = (k: string, v: unknown) => { bo[k] = v; store.savePrefs(); };
+        kids = [h('div', { class: 'mgroup', 'data-tip': 'Blot size' }, h('span', { class: 'micon', html: I.blot }), numInput(+bo.blotSize || 40, v => sv('blotSize', v), { min: 2, max: 800, width: '3.2rem', unit: 'px' })),
+          h('div', { class: 'mgroup', 'data-tip': 'How much the blots vary in size' }, lbl('Vary'), slider(bo.blotVary ?? 0.5, 0, 1, 0.05, v => sv('blotVary', v), 'short')),
+          h('div', { class: 'mgroup', 'data-tip': 'How much each blot\'s shade varies from the Fill colour (darker and lighter)' }, lbl('Shades'), slider(bo.blotShade ?? 0.25, 0, 0.8, 0.02, v => sv('blotShade', v), 'short')),
+          h('div', { class: 'mgroup' }, lbl('Opacity'), slider(bo.blotOpacity ?? 0.45, 0.02, 1, 0.01, v => sv('blotOpacity', v), 'short')),
+          h('div', { class: 'mgroup', 'data-tip': 'Soft (blurred) edges' }, lbl('Soft'), slider(bo.blotSoft ?? 0.15, 0, 1, 0.02, v => sv('blotSoft', v), 'short')),
+          h('div', { class: 'mgroup' }, segmented(bo.blotEdge || 'cloud', [{ v: 'cloud', l: 'Cloudy' }, { v: 'round', l: 'Round' }], v => sv('blotEdge', v))),
+          h('div', { class: 'mgroup', 'data-tip': 'Multiply: overlapping blots build up darker, like glazes · Screen: pale back-runs' }, select(bo.blotBlend || 'multiply', [{ v: 'multiply', l: 'Glaze (multiply)' }, { v: 'normal', l: 'Normal' }, { v: 'screen', l: 'Lift (screen)' }], v => sv('blotBlend', v))),
+          insideToggle(), hintEl('Uses the Fill colour')]; break;
+      }
       case 'spine': {
         const so = o as any;
         kids = [h('div', { class: 'mgroup', 'data-tip': 'Body width (the widest part of the profile)' }, h('span', { class: 'micon', html: I.spine }), numInput(+so.spineWidth || 40, v => { so.spineWidth = v; store.savePrefs(); }, { min: 1, max: 600, width: '3.2rem', unit: 'px' })),
@@ -700,7 +714,7 @@ export function buildApp(root: HTMLElement) {
       }
       case 'pencil': kids = [sizeCtl('pencilWidth', I.pencil),
         h('div', { class: 'mgroup' }, lbl('Smoothing'), slider(o.pencilSmoothing, 0, 1, 0.05, v => set('pencilSmoothing', v), 'short')),
-        precision(), optPop('Options', [(o as any).brushBehind && 'Behind', (o as any).pencilFill && 'Fills'], () => [checkbox(!!(o as any).brushBehind, 'Draw behind (new lines go under the shapes they overlap)', v => { (o as any).brushBehind = v; store.savePrefs(); }),
+        precision(), insideToggle(), optPop('Options', [(o as any).brushBehind && 'Behind', (o as any).pencilFill && 'Fills'], () => [checkbox(!!(o as any).brushBehind, 'Draw behind (new lines go under the shapes they overlap)', v => { (o as any).brushBehind = v; store.savePrefs(); }),
           checkbox(!!(o as any).pencilFill, 'Fill closed shapes (when the ends meet) with the Fill colour', v => { (o as any).pencilFill = v; store.savePrefs(); renderModeBar(); }),
           checkbox(o.brushPressure, 'Pen pressure sets the line\'s width', v => set('brushPressure', v))]), symm(), hintEl('Uses the Outline colour')]; break;
       case 'eraser': kids = [sizeCtl('eraserSize', I.eraser), h('div', { class: 'mgroup' }, segmented(o.eraserMode, [{ v: 'shapes', l: 'Active layer' }, { v: 'all', l: 'All layers' }], v => set('eraserMode', v))),

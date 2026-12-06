@@ -74,8 +74,14 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 - **Spine Body tool** (Shift+B): draw a centreline and get a filled, tapered body around it, for limbs, necks, tails, horns, tentacles and branches. Choose the width, a shape (Limb, Tail, Horn, Neck, Tentacle, Even, Bulge) and the ends in the mode bar.
   - The body stays live: reshape, puppet-warp or smooth the line and the body follows.
   - Selected bodies show diamond width handles along the spine: drag one to change the width there, Alt+click the body to add one, Alt+click a handle to remove it.
-  - A spine started on a body of the same colour joins it, and the outlines merge into one shape (a neck drawn out of a torso, legs out of a body).
+  - A spine started on a body of the same colour joins it as a **branch**, keeping the tool's own width and shape (a thin horn growing out of a thick head). Every branch has its own width handles; dragging one gives that branch its own shape.
+  - **Width profile editor** (Appearance → Shape modifiers → Spine Body): drag the points on a graph of the body's width, double-click to add one, Alt+click to remove one, or pick a preset. *Shape each side separately* gives the right side its own profile, for asymmetric shapes like a skull with a jaw or a curved blade. Those bodies get a second (blue) set of handles on the canvas.
+  - **Blend where parts meet** rounds the creases where a body's parts join, so they flow into each other instead of overlapping.
+  - **Path → Merge Bodies** makes separate bodies into one blended body. Each part keeps its own width and shape.
+  - **Path → Scales Along Body…** lays scales, belly plates or spots along each centreline. They follow its curve, shrink as it narrows and are clipped to the body. Run it again to replace them.
   - Path → Make spine body turns existing lines into bodies.
+- **Wet Brush** (Shift+O, watercolour blots): drag to lay soft, cloud-edged blots of pigment that vary in size, shade and shape. Each stroke is one group of blots, so you can enter it to move or recolour single blots. *Glaze* builds overlapping blots up darker; *Lift* paints pale back-runs.
+- **Paint inside** (Alt+Shift+I, also in the Brush, Pencil and Wet Brush mode bars): a stroke stays inside the object it starts on. It is clipped to that object's drawn outline, including live modifiers, and stays its own editable object.
 - **Width tool** (Shift+W): drag on any outlined path to make it thicker or thinner at that spot. The Appearance panel also has width profiles: taper, bulge, pinch, ink and wave.
 - **Round corners** (Alt+Shift+O): rounds the sharp corners of any path.
 - **Image Trace** (Ctrl+Alt+T): turns a bitmap into vector shapes, either in colour (with a palette size) or as line art.
@@ -145,7 +151,7 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
   - **Roughen** has *Scales*: big bumps with smaller ones on them (rocks, torn paper, coastlines), not just one size of wobble.
   - **Ridge** turns a shape into the ground below a fractal skyline: mountains, hills, a city edge. Settings are peaks, height, roughness, detail, sharp peaks and seed. Object → Generate → New ridge makes one across the page.
   - **Cloud** turns the outline into round billows of varied size riding on bigger lobes. Object → Generate → New cloud bank makes one.
-  - **Spine Body** turns a line into a filled, tapered body around it (see the Spine tool).
+  - **Spine Body** turns a line into a filled, tapered body around it (see the Spine tool). It has a width-profile graph, separate side profiles and blending between parts.
   - **Non-destructive:** they stack in Properties and the path keeps its own points (Reshape edits those, and the modifiers apply on top).
   - **Apply:** Path → Apply shape modifiers bakes them in.
   - **Cost:** the modified outline is cached, so moving or restyling never recomputes it.
@@ -222,12 +228,16 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
   - **Object → Repeat along path…**: copies spaced along a path, optionally turned to follow it.
     - *Stand on the edge, pointing out*: each copy's base sits on the path and it points away from it, for spikes, teeth, claws, frills and fences. *Other side* points them inward.
     - Distance from the edge; first and last size, plus *Bigger in the middle*; random size and angle; leaving the ends of an open path free.
-  - **Object → Membrane between bones…**: select two or more lines that meet at a joint (wing or fin bones, cape folds, umbrella ribs). It fills between them, from the joint out along the first bone, sagging in scallops between the tips and back along the last. It goes behind the bones, with sag and curve settings.
+    - *Along*: the guide line, the **left or right edge of a Spine Body** (or of a line), or the guide's **whole outline**, so spikes stand on a body's real edge without a separate guide. *Body part* picks a branch, *From* / *To* limit the run to part of the way, and *Behind the guide object* puts the copies under it. The preview updates as you change the settings.
+  - **Object → Membrane between bones…**: select two or more lines that meet at a joint (wing or fin bones, cape folds, umbrella ribs). It fills between them, from the joint out along the first bone, sagging in scallops between the tips and back along the last. It goes behind the bones. Settings: sag of the first and last edge (the edges between change evenly), curve, several *scallops* on each edge, and a *torn edge* with small, uneven bites.
+  - **Object → Mirrored Twin (linked)…**: a mirrored copy across the page's centre, or beside or below the selection, that stays linked. Edit either one (points, width, colours, effects, moving it) and the other follows. Both are real objects, so Membrane, gradients and clipping work on each. Groups are linked part by part. *Unlink Mirrored Twin* ends the link.
   - **Object → Stamp selection**: click or drag to stamp copies.
   - **Object → Transform → Puppet warp**: pin a shape, then drag the pins to bend it.
   - **View → Measure**: shows distance, angle and offset.
 
-**Textures**: Pattern / Hatching offers dots, lines, diagonal, crosshatch, grid, checker, waves, scales, bricks, triangles and your own patterns. It can be an overlay, multiply, screen, cut-out, knock-out or use the tile's own colours. **Surface Texture** offers paper, canvas, wood, marble, stone, brushed metal, clouds, leather and sand. There are also Edge Wear / Chalk, Stipple / Dissolve and Grain.
+**Textures**: Pattern / Hatching offers dots, lines, diagonal, crosshatch, grid, checker, waves, scales, bricks, triangles and your own patterns. It can be an overlay, multiply, screen, cut-out, knock-out or use the tile's own colours. **Surface Texture** offers paper, canvas, wood, marble, stone, brushed metal, clouds, leather and sand. There are also Edge Wear / Chalk, Stipple / Dissolve and Grain. Surface Texture can be *tinted*, running from a colour you pick to white, so a multiply or overlay texture adds pigment instead of greying the colour.
+
+**Watercolour** (Texture group): wobbly edges, pigment pooled darker along the edges, soft granulation, and blooms (pale back-runs with dark rims where the water pushed the pigment). Every layer is the shape's own colour made denser or paler, so it never turns grey.
 
 **Effects** are non-destructive, stackable and can be reordered, on any object or layer: Drop Shadow, Inner Shadow, Bevel & Emboss, Long Shadow, Outer and Inner Glow, Outline, Grain, Posterize, Colour Overlay, Adjust Colour, Gaussian and Motion Blur, Roughen/Wave. Every object has 16 blend modes and an opacity setting.
 
@@ -237,7 +247,7 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
   - *Mode*: **light & shade** lights the art like an exposure: lit parts can get brighter than the art itself, and unlit parts fall to the *shadow level*, tinted by a *shadow colour* (cool shadows under a warm light look natural). **add light** only brightens. **coloured glow** adds the light's colour even onto dark areas.
   - *Glow in the air*: a soft halo of the light's colour around the light, as if it lit the air.
   - *Surface*: flat, *shape* (each shape bulges) or *painted* (the art's own brightness becomes relief, so brush strokes catch the light). *Shine* adds a specular glint.
-- **Rim Light**: a lit band along the edges that face the light. It is brightest at the edge and fades smoothly inward, and edges parallel to the light stay dark (light direction, width, softness, colour).
+- **Rim Light**: a lit band along the edges that face the light. It is brightest at the edge and fades smoothly inward, and edges parallel to the light stay dark (light direction, width, softness, colour). *Less on light colours* fades it on pale parts, so a light rim never becomes a white halo on a pale tail. Inner Glow has the same option.
 - **Light Rays**: rays from any source point (direction, spread, count, length, width, softness, seed). *Natural* style draws many thin shafts of uneven width, brightness and length, like sunlight through cloud. *Beams* is a cleaner fan of tapered rays over a faint cone of scattered light. Both fade in smoothly at the source and out along their length. They screen over the art, sit inside it, or screen inside it.
 - **Light Shafts (god rays)**: volumetric light. The bright parts of the art near the source (or the whole shape) stream outward, and dark shapes between the source and a pixel block the light, so rays pour past silhouettes, leaves and window frames. Settings: source point, brightness threshold, source size, length, colour, intensity, smoothness and softness. Put a Glow Orb before it in the stack to give it a sun to stream from.
 - **Glow Orb**: a light seen directly (sun, moon, lamp, candle, magic): a white-hot core, a glow of its colour and a wide faint haze.
@@ -262,7 +272,7 @@ Drag the sun on the canvas (Select or Reshape tool) and every effect that follow
 
 **Depth haze**: each layer has a *Depth haze* slider (layer settings, with nothing selected). It fades the layer towards the page's *Haze colour*, so you can stack mountain ranges or forests by distance and change the haze colour once for all of them. It is also an effect (Light → Depth Haze).
 
-**Effects on some parts of a group**: a group's effect can apply to only some of its parts (the effect's *Parts* button). It is still placed across the whole group, so a texture or light runs on continuously across those parts.
+**Effects on some parts of a group**: a group's effect can apply to only some of its parts (the effect's *Parts* button). It is still placed across the whole group, so a texture or light runs on continuously across those parts. *All except the ticked parts* turns this around, for example to wobble a wing's membrane with Roughen / Wave while keeping the bones crisp.
 
 **Spread one gradient across selection** (Object menu): fills every selected shape with one gradient, as if they were one shape, so there are no seams where they meet. It uses the first gradient found, or makes one from the first colour.
 

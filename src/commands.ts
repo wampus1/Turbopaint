@@ -189,6 +189,7 @@ add('shade.cast', 'Cast shadow…', 'Shading', ['alt+shift+c'], () => dlg.castSh
 add('shade.darker', 'Darken colours (shadow tint)', 'Shading', ['alt+shift+['], () => ops.recolorSelection(c => shade(c, -0.15), 'Darken'), has);
 add('shade.lighter', 'Lighten colours (light tint)', 'Shading', ['alt+shift+]'], () => ops.recolorSelection(c => shade(c, 0.15), 'Lighten'), has);
 add('shade.blend', 'Blend shapes…', 'Shading', ['mod+alt+b'], () => dlg.paramDialog('Blend Shapes', [{ key: 's', label: 'Steps', v: store.opts.blendSteps, min: 1, max: 100 }], v => { store.opts.blendSteps = Math.max(1, Math.round(v.s)); ops.blendShapes(store.opts.blendSteps); }), () => store.selectedPaths().length > 1);
+add('paint.inside', 'Toggle "paint inside" (strokes clip to the object they start on)', 'Shading', ['alt+shift+i'], () => { const q = store.opts as any; q.paintInside = !q.paintInside; store.savePrefs(); store.emit('opts'); ops.toast(q.paintInside ? 'Paint inside: on' : 'Paint inside: off'); });
 add('shade.inside', 'Toggle "draw inside selection"', 'Shading', ['alt+i'], () => { store.opts.brushInside = !store.opts.brushInside; store.savePrefs(); store.emit('opts'); });
 
 // ---------- effects ----------
@@ -276,9 +277,13 @@ add('view.silhouette', 'Silhouette view (check shapes read)', 'View', ['alt+k'],
 add('view.soloOff', 'Stop soloing effect', 'View', [], () => { viewState.solo = ''; store.live(); store.emit('prefs'); }, () => !!viewState.solo);
 add('light.add', 'Add light source', 'Effects', [], () => { const l = newLight(store.page); store.commit('Add light source'); store.emit('pages'); ops.toast(`Added “${l.name}”. Set an effect's “Follow light” to it; drag the sun to move every effect that follows it.`); });
 add('path.body', 'Make spine body (line → tapered body)', 'Path', [], () => ops.makeSpineBody(), hasPaths);
+add('path.bodyScales', 'Scales Along Body…', 'Path', [], () => dlg.bodyScalesDialog(), () => store.selection.length > 0);
+add('path.bodyMerge', 'Merge Bodies (one body, blended joins)', 'Path', [], () => ops.mergeBodies());
 add('obj.spanGradient', 'Spread one gradient across selection', 'Object', [], () => ops.spanGradient(), () => store.selection.length > 1);
 add('gen.ridge', 'New ridge (mountains, skyline)', 'Object', [], () => ops.generateShape('ridge'));
 add('gen.cloud', 'New cloud bank', 'Object', [], () => ops.generateShape('cloud'));
+add('obj.twin', 'Mirrored Twin (linked)…', 'Object', [], () => dlg.twinDialog(), () => store.selection.length > 0);
+add('obj.unlinkTwin', 'Unlink Mirrored Twin', 'Object', [], () => import('./twins').then(t => t.unlinkTwins()), () => store.selection.length > 0);
 add('obj.membrane', 'Membrane between bones…', 'Object', [], () => dlg.membraneDialog(), () => store.selection.length > 1);
 add('view.rulers', 'Show rulers & guides', 'View', ['mod+r'], () => { store.prefs.rulers = !store.prefs.rulers; store.savePrefs(); store.emit('prefs'); requestOverlay(); });
 add('view.printGuides', 'Show print guides (bleed, trim, safe)', 'View', [], () => { togglePref('printGuides'); });
