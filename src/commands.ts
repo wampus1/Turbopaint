@@ -1,3 +1,4 @@
+import { LIGHT_PRESETS, applyLightPreset } from './lightpresets';
 import { store } from './store';
 import * as ops from './ops';
 import * as io from './io';
@@ -84,7 +85,6 @@ add('file.exportSvg', 'Export SVG', 'File', [], () => io.doExport({ format: 'svg
 add('file.copyPng', 'Copy as PNG', 'File', ['mod+shift+c'], () => io.copyAsPNG());
 add('page.size', 'Page size…', 'File', [], () => dlg.sizeDialog('page'));
 add('page.print', 'Print setup…', 'File', [], () => import('./ui/printui').then(m => m.printDialog()));
-add('page.slots', 'Add slot grid…', 'File', [], () => import('./ui/printui').then(m => m.slotsDialog()));
 add('file.exportPrint', 'Export for print', 'File', [], () => dlg.printExport(), () => !!store.page.print);
 add('doc.resolution', 'Project resolution…', 'File', [], () => dlg.resolutionDialog());
 
@@ -188,6 +188,8 @@ add('shade.blend', 'Blend shapes…', 'Shading', ['mod+alt+b'], () => dlg.paramD
 add('shade.inside', 'Toggle "draw inside selection"', 'Shading', ['alt+i'], () => { store.opts.brushInside = !store.opts.brushInside; store.savePrefs(); store.emit('opts'); });
 
 // ---------- effects ----------
+for (const pr of LIGHT_PRESETS) add('fx.preset.' + pr.id, 'Light preset: ' + pr.name, 'Effects', [], () => applyLightPreset(pr.id));
+add('view.lightHandles', 'Show light handles', 'View', [], () => { (store.prefs as any).lightHandles = (store.prefs as any).lightHandles === false; store.savePrefs(); store.emit('prefs'); requestOverlay(); });
 for (const e of EFFECTS) add('fx.' + e.type, 'Add effect: ' + e.label, 'Effects', [], () => { store.selected().forEach(i => i.fx.push(newEffect(e.type))); store.commit('Add ' + e.label); store.emit('selection'); }, has);
 add('pattern.new', 'Quick tile painter…', 'Patterns', [], () => pat.patternEditor(undefined, p => { if (store.selection.length) pat.applyPattern(p); }));
 add('pattern.fromSelection', 'Make pattern from selection', 'Patterns', ['mod+alt+p'], () => pat.patternFromSelectionPage(), has);

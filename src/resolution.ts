@@ -9,7 +9,7 @@ const DIST: Record<string, string[]> = {
   dropShadow: ['x', 'y', 'blur'], innerShadow: ['x', 'y', 'blur'], bevel: ['depth', 'blur'], longShadow: ['length'],
   outerGlow: ['blur', 'spread'], innerGlow: ['blur'], outline: ['width'], pattern: ['size'], texture: ['scale'],
   edgeWear: ['edge'], stipple: ['scale'], blur: ['r'], motionBlur: ['amount'], distort: ['scale'],
-  bloom: ['radius'], lightRays: ['soft'], fog: ['size'], light: ['depth'],
+  bloom: ['radius'], lightRays: ['soft'], fog: ['size'], light: ['depth'], rimLight: ['width', 'soft'], lightSpots: ['size', 'soft'], particles: ['size'],
 };
 const FREQ: Record<string, string[]> = { noise: ['scale'], edgeWear: ['scale'], distort: ['freq'] };
 

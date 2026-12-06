@@ -1,9 +1,9 @@
 // Print production: real-world page sizes (inches / mm at a chosen detail level), bleed / trim / safe-area
-// guides with rounded corners, print-resolution export (rendered in tiles, with DPI written into the file)
-// and slot grids (placeholder boxes laid out on the page).
+// guides with rounded corners, print-resolution export (rendered in tiles, with DPI written into the file).
+
 import { store } from './store';
 import { overlayExtras, requestOverlay } from './canvas';
-import { Page, PrintSpec, newPath, newText, newLayer, solid, NONE, Item } from './model';
+import { Page, PrintSpec, Item } from './model';
 
 export const UNIT_IN: Record<PrintSpec['unit'], number> = { in: 1, mm: 1 / 25.4, cm: 1 / 2.54 };
 /** Converts a length in page units to the page's print unit. */
@@ -71,39 +71,6 @@ export function applyPrintSetup(p: Page, sp: PrintSpec, trimW: number, trimH: nu
     p.layers.forEach(l => l.items.forEach(i => applyTransform(i, [s, 0, 0, s, (W - p.w * s) / 2, (H - p.h * s) / 2], true)));
   }
   p.w = W; p.h = H; p.print = sp;
-}
-
-// ---------- slot grid ----------
-/**
- * A grid of placeholder boxes: card, photo or panel slots, product spots, comic panels… `w`/`h`/`gap`/`radius`
- * are in page units; the grid sits inside the safe area (or the page), aligned as asked.
- */
-export interface SlotOpts { rows: number; cols: number; w: number; h: number; gap: number; radius: number; ax: 'start' | 'middle' | 'end'; ay: 'start' | 'middle' | 'end'; style: 'outline' | 'tint' | 'both'; color: string; labels: string; font: string }
-export function addSlotGrid(p: Page, o: SlotOpts) {
-  const t = trimBox(p), m = p.print?.safe || 0;
-  const area = { x: t.x + m, y: t.y + m, w: Math.max(1, t.w - 2 * m), h: Math.max(1, t.h - 2 * m) };
-  const gw = o.cols * o.w + (o.cols - 1) * o.gap, gh = o.rows * o.h + (o.rows - 1) * o.gap;
-  const at = (a: SlotOpts['ax'], start: number, space: number, size: number) => a === 'start' ? start : a === 'end' ? start + space - size : start + (space - size) / 2;
-  const x0 = at(o.ax, area.x, area.w, gw), y0 = at(o.ay, area.y, area.h, gh);
-  const names = o.labels.split(',').map(x => x.trim());
-  const layer = newLayer('Slots');
-  const col = o.color, lineW = Math.max(0.5, Math.min(o.w, o.h) * 0.012), r = Math.min(o.radius, o.w / 2, o.h / 2);
-  let k = 0;
-  for (let ry = 0; ry < o.rows; ry++) for (let cx = 0; cx < o.cols; cx++, k++) {
-    const x = x0 + cx * (o.w + o.gap), y = y0 + ry * (o.h + o.gap), name = names[k] || '';
-    const box = newPath([], o.style === 'outline' ? NONE : solid(col.slice(0, 7) + '33'), o.style === 'tint' ? NONE : solid(col), lineW, name ? name + ' slot' : `Slot ${k + 1}`);
-    box.shape = { k: 'rect', w: o.w, h: o.h, r: [r, r, r, r] }; box.m = [1, 0, 0, 1, x, y];
-    layer.items.push(box);
-    if (name) {
-      const fs = Math.min(o.w, o.h) * 0.1;
-      const tx = newText(name, solid(col), fs);
-      tx.font = o.font; tx.weight = 700; tx.align = 'middle'; tx.name = name + ' label';
-      tx.m = [1, 0, 0, 1, x + o.w / 2, y + o.h / 2 + fs * 0.35];
-      layer.items.push(tx);
-    }
-  }
-  p.layers.push(layer);
-  return layer;
 }
 
 // ---------- export helpers ----------

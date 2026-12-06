@@ -498,7 +498,7 @@ function fxBox(it: Item): { x: number; y: number; w: number; h: number } | null 
 /** A visible adjustment layer with at least one active effect. */
 export const isAdjust = (l: Layer, hidden?: Set<string> | null) => !!l.adjust && l.visible && !hidden?.has(l.id) && l.fx.some(e => e.on);
 /** Effects placed relative to the object's box (they need one even on groups and images). */
-const PLACED = new Set(['light', 'lightRays', 'fog', 'vignette', 'custom']);
+const PLACED = new Set(['light', 'lightRays', 'fog', 'vignette', 'particles', 'lensFlare', 'custom']);
 /** An item's own-space bounds for placing box-relative effects (paths have their box already). */
 function placeBox(it: Item): { x: number; y: number; w: number; h: number } | null {
   if (it.type === 'image') return { x: 0, y: 0, w: it.w, h: it.h };
@@ -513,6 +513,8 @@ function placeBox(it: Item): { x: number; y: number; w: number; h: number } | nu
   }
   return null;
 }
+/** The box (own space) that box-relative effects on this item are placed in: what the renderer uses. */
+export function effectPlaceBox(it: Item) { return (it.type === 'path' ? fxBox(it) : null) || placeBox(it); }
 /** Top-left of an item's own geometry (local space), used to anchor tiled textures. */
 function localOrigin(it: Item): { x: number; y: number } {
   if (it.type === 'path') { const b = subBounds(drawSub(it)); return b ? { x: b.x, y: b.y } : { x: 0, y: 0 }; }

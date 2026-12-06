@@ -19,6 +19,7 @@ import { isPressed } from '../canvas';
 import { WIDTH_PROFILES } from '../width';
 import { MODIFIERS, modDef, newModifier, Modifier } from '../modifiers';
 import { trimBox, fmtUnit } from '../print';
+import { LIGHT_PRESETS, presetEffects } from '../lightpresets';
 import { builderSection } from './fxbuilder';
 const profileName = (wp?: { t: number; w: number }[]) => { if (!wp || !wp.length) return 'Uniform'; const j = JSON.stringify(wp); return Object.keys(WIDTH_PROFILES).find(k => JSON.stringify(WIDTH_PROFILES[k]) === j) || 'Custom'; };
 import { selectedPoint, setSelectedPoint, setNodeType } from '../tools/direct';
@@ -340,6 +341,7 @@ function effectsSection(sel: Item[]) {
     const add = (ne: Effect, label: string) => { fxOpen.add(ne.id); sel.forEach(i => i.fx.push({ ...ne, p: { ...ne.p }, id: i === it ? ne.id : ne.id + i.id.slice(-3) })); commit('Add ' + label); renderProps(); };
     const custom = customFx.list();
     menu(addBtn, [...groups.map(g => ({ label: g, sub: EFFECTS.filter(x => x.group === g).map(x => ({ label: x.label, run: () => add(newEffect(x.type), x.label) })) })),
+      { label: 'Light presets', sub: LIGHT_PRESETS.map(pr => ({ label: pr.name, run: () => { presetEffects(pr.id).forEach(ne => sel.forEach(i => i.fx.push({ ...ne, p: { ...ne.p }, id: i === it ? ne.id : ne.id + i.id.slice(-3) }))); commit(pr.name); renderProps(); } })) },
       { label: 'Custom (effect costumes)', sub: [...custom.map(c => ({ label: c.name, run: () => add(customFx.make(c.id), c.name) })), ...(custom.length ? [{ label: '', sep: true } as any] : []), { label: 'New effect costume…', run: () => run('fx.newCostume') }] }]);
   });
   // saved effect styles: the whole stack under a name, for reuse on other objects (kept in the drawing)
@@ -368,7 +370,9 @@ function effectRow(sel: Item[], fx: Effect, idx: number) {
   const eachFx = (fn: (e: Effect) => void) => sel.forEach(i => { const e = i.fx[idx]; if (e && e.type === fx.type) fn(e); });
   const open = fxOpen.has(fx.id);
   const body = h('div', { class: 'fx-body' });
+  const conditional = def.params.some(q => q.show);
   def.params.forEach(p => {
+    if (p.show && !p.show(fx.p)) return; // only the controls that matter for the current settings
     if (p.kind === 'select' && fx.type === 'pattern' && p.key === 'pattern') {
       const cur = String(fx.p.pattern);
       const custom = (store.doc.patterns || []).map(cp => ({ v: 'custom:' + cp.id, l: '★ ' + cp.name }));
@@ -382,7 +386,7 @@ function effectRow(sel: Item[], fx: Effect, idx: number) {
           h('button', { class: 'mini-btn', 'data-tip': 'Paint your own repeating tile', onclick: () => patternEditor(undefined, cp => { eachFx(e => (e.p.pattern = 'custom:' + cp.id)); commit('Pattern'); renderProps(); }) }, '+ New pattern'),
           editBtn));
     } else if (p.kind === 'select') {
-      body.append(h('div', { class: 'row fx-sel' }, h('span', { class: 'field-label' }, p.label), select(String(fx.p[p.key]), (p.options || []).map(o => ({ v: o, l: o[0].toUpperCase() + o.slice(1) })), v => { eachFx(e => (e.p[p.key] = v)); commit(def.label); })));
+      body.append(h('div', { class: 'row fx-sel' }, h('span', { class: 'field-label' }, p.label), select(String(fx.p[p.key]), (p.options || []).map(o => ({ v: o, l: o[0].toUpperCase() + o.slice(1) })), v => { eachFx(e => (e.p[p.key] = v)); commit(def.label); if (conditional) renderProps(); })));
     } else if (p.kind === 'color') {
       body.append(h('div', { class: 'row' }, h('span', { class: 'field-label' }, p.label), paintButton(() => ({ t: 'solid', c: String(fx.p[p.key]) }), (pp, fin) => { if (pp.t === 'solid') { eachFx(e => (e.p[p.key] = pp.c)); fin ? commit('Effect colour') : live(); } }, p.label, { allowNone: false })));
     } else {

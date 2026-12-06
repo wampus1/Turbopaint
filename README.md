@@ -219,12 +219,22 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 
 **Effects** are non-destructive, stackable and can be reordered, on any object or layer: Drop Shadow, Inner Shadow, Bevel & Emboss, Long Shadow, Outer and Inner Glow, Outline, Grain, Posterize, Colour Overlay, Adjust Colour, Gaussian and Motion Blur, Roughen/Wave. Every object has 16 blend modes and an opacity setting.
 
-**Light & atmosphere effects** (Effects → Light), placed on the object's box, or on the whole page when used on a layer:
-- **Lighting**: a coloured point light (position, height, brightness, shadow level). The *Surface* can be flat (a pool of light), *shape* (each shape bulges), or *painted* (the art's own brightness becomes relief, so brush strokes catch the light like impasto). *Shine* adds a specular glint.
-- **Light Rays**: a fan of soft god-rays from any source point (direction, spread, count, length, width, softness, seed). They can draw over the art, inside it, or screened inside it.
+**Light & atmosphere effects** (Effects → Light). On an object they sit on its box; on a layer, on the whole page. Settings that don't apply to the current choice are hidden (for example, spot settings appear only for spot lights).
+- **Lighting**: a *point*, *spot* (aim point, cone angle, focus) or *sun* (direction, height) light with any colour.
+  - *Reach* fades the light out with distance, for pools of light.
+  - *Mode*: **light & shade** multiplies the art by the light (with a shadow level), **add light** only brightens, **coloured glow** adds the light's colour even onto dark areas.
+  - *Surface*: flat, *shape* (each shape bulges) or *painted* (the art's own brightness becomes relief, so brush strokes catch the light). *Shine* adds a specular glint.
+- **Rim Light**: a lit band along the edges that face the light (light direction, width, softness, colour).
+- **Light Rays**: a fan of soft god-rays from any source point (direction, spread, count, length, width, softness, seed). They draw over the art, inside it, or screened inside it.
+- **Light Spots**: *dappled* light through leaves, rippling water *caustics*, or *sparkles*, with size, coverage, softness and colour.
+- **Particles**: dust, embers, snow, fireflies, bokeh or star glints, with count, size and variety, glow, and where they gather (everywhere, an edge, or the centre). Seeded, so they stay put.
+- **Lens Flare**: a bright core with streaks, a halo, and ghosts reflected through the centre (optionally rainbow-tinted).
 - **Bloom**: the bright parts glow (threshold, size, strength).
-- **Fog / Mist**: drifting fractal cloud that rises from an edge (or covers evenly), with size, fade, wispiness and colour.
+- **Fog / Mist / Haze**: drifting fractal cloud, or a smooth haze with *Clouds* at 0. It rises from an edge (or covers evenly), with fade, wispiness and colour.
+- **Colour Grade**: split toning. Shadows lean to one colour and highlights to another, with balance and strength, blended as soft light, overlay, colour or multiply & screen.
 - **Vignette**: darkens (or tints) towards the edges, oval or round.
+- **Light handles**: with the Select or Reshape tool, the light of a Lighting, Light Rays or Lens Flare effect shows as a small sun on the canvas. A spot light also gets an aim dot. Drag them to move the light (this works on rotated objects too). With nothing selected, the active layer's lights are shown. View → Show light handles turns them off.
+- **Light presets** (Effects → Light presets, or the + menu in Effects): Golden hour, Moonlit night, Misty morning, Underwater, Torchlight, Magic glow, Snowfall, Dusty sunbeams and Stormy. With objects selected, the stack is added to their effects. With nothing selected, it becomes a new adjustment layer that grades everything below. Every step stays editable.
 
 **Adjustment layers** (Layer → New adjustment layer): a layer whose effects apply to **every layer below it**. Use it to grade a whole painting at the end: Adjust Colour, Gradient Map, Lighting, Fog, Vignette, Bloom and the rest. Objects on the adjustment layer itself are drawn on top, unaffected. With no object selected, the Properties panel shows the active layer's effects and the *Adjust all layers below* switch. Each effect's Mix sets its strength. Hide the layer (eye icon) while painting if a heavy grade slows a big drawing down.
 
@@ -235,7 +245,6 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
   - Vector art stays sharp at any DPI, so a page at 100 units per inch edits quickly and still exports at 300 DPI. For example, a 24 × 14 in page with bleed is 2450 × 1450 units and prints at 7350 × 4350 px.
 - **Print guides** on the canvas: the area that gets cut off (bleed and rounded corners) is shaded, the trim line is red and the safe line is blue. View → Show print guides toggles them.
 - **Export for print** (also the *Print* size in Export): 150, 300 or 600 DPI, with the bleed included (for the printer) or the final size only. The DPI is written into the PNG (pHYs) and JPG (JFIF) so print shops read the right physical size. Large exports are rendered in overlapping tiles, so effects match exactly across tile edges.
-- **Add slot grid…** adds rows × columns of placeholder boxes at any size (in real units after Print setup), with a gap, corner radius and alignment inside the safe area. Use them for card or photo slots, panels or layout zones. Style them as outlines and/or tinted, and add optional labels typed as a comma-separated list. They go on their own layer.
 
 **Layers & pages**: Layers have their own opacity, blend mode and clipping, and can be merged down. You can drag items to reorder or regroup them. The layer tree shows thumbnails. A document can have several pages, like Scratch costumes, and each page has its own size and background.
 

@@ -20,6 +20,8 @@ import { isPressed, overlayExtras } from './canvas';
 import { selectionOverlay } from './tools/select';
 import { mountPrintGuides } from './print';
 mountPrintGuides();
+import { mountLightHandles } from './ui/lighthandles';
+mountLightHandles();
 
 // show the selection outline while drawing with other tools
 overlayExtras.push(() => (store.tool === 'select' || store.tool === 'direct' || store.tool === 'gradient' ? '' : selectionOverlay(null, false)));
