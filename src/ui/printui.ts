@@ -1,9 +1,9 @@
-// File → Print setup… and Add playmat zones…: real-world sizes, bleed, safe area, corner radius, DPI.
+// File → Print setup… (real-world sizes, bleed, safe area, corner radius, DPI) and Add slot grid….
 import { store } from '../store';
 import { h, numInput, segmented, checkbox, select } from './dom';
 import { modal } from './dialogs';
 import { PrintSpec } from '../model';
-import { PRINT_PRESETS, UNIT_IN, trimBox, applyPrintSetup, addPlaymatZones, ZoneOpts } from '../print';
+import { PRINT_PRESETS, UNIT_IN, trimBox, applyPrintSetup, addSlotGrid, SlotOpts } from '../print';
 import { applyTransform, toast } from '../ops';
 
 const row = (label: string, ...kids: (Node | string)[]) => h('div', { class: 'form-row' }, h('span', { class: 'form-label' }, label), h('div', { class: 'form-ctl' }, ...kids));
@@ -57,23 +57,33 @@ export function printDialog() {
   modal('Print setup', body, btns, { wide: true });
 }
 
-let lastZones: ZoneOpts = { layout: 'commander', side: 'right', style: 'both', color: '#ffffffcc', labels: true, font: 'Sans Serif' };
-export function zonesDialog() {
-  const o = { ...lastZones };
-  const p = store.page;
+let lastSlots: Omit<SlotOpts, 'w' | 'h' | 'gap' | 'radius'> & { w: number; h: number; gap: number; radius: number; unit?: string } | null = null;
+/** Placeholder boxes in rows and columns: card or photo slots, panels, product spots… sized in the page's print unit. */
+export function slotsDialog() {
+  const p = store.page, sp = p.print;
+  const k = sp ? UNIT_IN[sp.unit] * sp.ppi : 1, unit = sp ? sp.unit : 'px';
+  const t = trimBox(p);
+  const def = sp ? { w: 2.5 / UNIT_IN[sp.unit], h: 3.5 / UNIT_IN[sp.unit], gap: 0.25 / UNIT_IN[sp.unit], radius: 0.125 / UNIT_IN[sp.unit] } : { w: Math.round(t.w / 6), h: Math.round(t.w / 6 * 1.4), gap: Math.round(t.w / 60), radius: Math.round(t.w / 120) };
+  const o = lastSlots && lastSlots.unit === unit ? { ...lastSlots } : { rows: 1, cols: 3, ...def, ax: 'middle' as const, ay: 'middle' as const, style: 'both' as const, color: '#ffffffcc', labels: '', font: 'Sans Serif', unit };
+  const prec = unit === 'in' ? 3 : 1, step = unit === 'in' ? 0.125 : unit === 'px' ? 1 : 0.5;
+  const num = (v: number, set: (v: number) => void, label?: string) => numInput(v, x => set(Math.max(0, x)), { unit, min: 0, step, precision: prec, label });
   const body = h('div', null,
-    p.print ? '' : h('p', { class: 'para dim' }, 'Tip: set the page up first with File → Print setup → Playmat so the zones come out at real card size. Without it they are sized as if the page were 24 inches wide.'),
-    row('Layout', select(o.layout, [{ v: 'standard', l: 'Library, graveyard, exile' }, { v: 'commander', l: 'Commander (adds command zone)' }, { v: 'full', l: 'Full (adds tokens & lands)' }], v => (o.layout = v))),
-    row('Side', segmented(o.side, [{ v: 'right', l: 'Right-handed' }, { v: 'left', l: 'Left-handed' }], v => (o.side = v))),
-    row('Style', segmented(o.style, [{ v: 'outline', l: 'Outline' }, { v: 'glass', l: 'Tinted' }, { v: 'both', l: 'Both' }], v => (o.style = v))),
+    row('Grid', h('div', { class: 'form-inline' }, numInput(o.rows, v => (o.rows = Math.max(1, Math.round(v))), { label: 'Rows', min: 1, max: 50 }), numInput(o.cols, v => (o.cols = Math.max(1, Math.round(v))), { label: 'Columns', min: 1, max: 50 }))),
+    row('Slot size', h('div', { class: 'form-inline' }, num(o.w, v => (o.w = v), 'W'), num(o.h, v => (o.h = v), 'H'))),
+    row('Gap', num(o.gap, v => (o.gap = v))),
+    row('Corner radius', num(o.radius, v => (o.radius = v))),
+    row('Across', segmented(o.ax, [{ v: 'start', l: 'Left' }, { v: 'middle', l: 'Centre' }, { v: 'end', l: 'Right' }], v => (o.ax = v))),
+    row('Down', segmented(o.ay, [{ v: 'start', l: 'Top' }, { v: 'middle', l: 'Middle' }, { v: 'end', l: 'Bottom' }], v => (o.ay = v))),
+    row('Style', segmented(o.style, [{ v: 'outline', l: 'Outline' }, { v: 'tint', l: 'Tinted' }, { v: 'both', l: 'Both' }], v => (o.style = v))),
     row('Colour', segmented(o.color, [{ v: '#ffffffcc', l: 'White' }, { v: '#000000aa', l: 'Black' }, { v: '#ffd76acc', l: 'Gold' }], v => (o.color = v))),
-    row('Labels', checkbox(o.labels, 'Name each zone', v => (o.labels = v))),
-    h('p', { class: 'para dim' }, 'The zones go on their own layer at the top, so you can restyle them (effects, opacity, blend mode), hide them, or move them as a group.'));
-  modal('Add playmat zones', body, [{ label: 'Cancel' }, { label: 'Add', primary: true, run: () => {
-    lastZones = o;
-    const L = addPlaymatZones(p, o);
+    row('Labels', h('input', { class: 'text-in', value: o.labels, placeholder: 'optional, comma-separated, in reading order', onkeydown: (e: KeyboardEvent) => e.stopPropagation(), oninput: (e: Event) => (o.labels = (e.target as HTMLInputElement).value) })),
+    h('p', { class: 'para dim' }, sp ? 'The grid sits inside the safe area. ' : 'Tip: with File → Print setup the sizes are in real units and the grid stays inside the safe area. ',
+      'Slots go on their own layer at the top: restyle them (effects, opacity, blend), move them as a group, or hide them before export.'));
+  modal('Add slot grid', body, [{ label: 'Cancel' }, { label: 'Add', primary: true, run: () => {
+    lastSlots = { ...o };
+    const L = addSlotGrid(p, { ...o, w: o.w * k, h: o.h * k, gap: o.gap * k, radius: o.radius * k });
     store.activeLayer = L.id;
-    store.commit('Add playmat zones');
-    toast('Added a Zones layer');
+    store.commit('Add slot grid');
+    toast('Added a Slots layer');
   } }]);
 }

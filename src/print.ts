@@ -1,6 +1,6 @@
 // Print production: real-world page sizes (inches / mm at a chosen detail level), bleed / trim / safe-area
 // guides with rounded corners, print-resolution export (rendered in tiles, with DPI written into the file)
-// and a playmat zones template.
+// and slot grids (placeholder boxes laid out on the page).
 import { store } from './store';
 import { overlayExtras, requestOverlay } from './canvas';
 import { Page, PrintSpec, newPath, newText, newLayer, solid, NONE, Item } from './model';
@@ -46,13 +46,14 @@ store.on(w => { if (w === 'prefs') requestOverlay(); });
 export interface PrintPreset { l: string; unit: PrintSpec['unit']; w: number; h: number; bleed: number; safe: number; radius: number; ppi: number; group: string }
 /** Trim sizes; bleed / safe / corner radius in the same unit. */
 export const PRINT_PRESETS: PrintPreset[] = [
-  { group: 'Playmats', l: 'Playmat 24 × 14 in', unit: 'in', w: 24, h: 14, bleed: 0.25, safe: 0.5, radius: 0.25, ppi: 100 },
-  { group: 'Playmats', l: 'Playmat, square corners', unit: 'in', w: 24, h: 14, bleed: 0.25, safe: 0.5, radius: 0, ppi: 100 },
-  { group: 'Playmats', l: 'Two-player mat 24 × 28 in', unit: 'in', w: 24, h: 28, bleed: 0.25, safe: 0.5, radius: 0.25, ppi: 100 },
-  { group: 'Playmats', l: 'Desk mat 36 × 14 in', unit: 'in', w: 36, h: 14, bleed: 0.25, safe: 0.5, radius: 0.25, ppi: 100 },
+  { group: 'Large format', l: 'Mat / banner 24 × 14 in', unit: 'in', w: 24, h: 14, bleed: 0.25, safe: 0.5, radius: 0.25, ppi: 100 },
+  { group: 'Large format', l: 'Desk mat 36 × 14 in', unit: 'in', w: 36, h: 14, bleed: 0.25, safe: 0.5, radius: 0.25, ppi: 100 },
+  { group: 'Large format', l: 'Mouse pad 9 × 7.5 in', unit: 'in', w: 9, h: 7.5, bleed: 0.125, safe: 0.25, radius: 0.25, ppi: 200 },
+  { group: 'Large format', l: 'Poster 24 × 36 in', unit: 'in', w: 24, h: 36, bleed: 0.125, safe: 0.5, radius: 0, ppi: 72 },
   { group: 'Cards', l: 'Poker-size card 2.5 × 3.5 in', unit: 'in', w: 2.5, h: 3.5, bleed: 0.125, safe: 0.125, radius: 0.125, ppi: 300 },
   { group: 'Cards', l: 'Tarot card 2.75 × 4.75 in', unit: 'in', w: 2.75, h: 4.75, bleed: 0.125, safe: 0.125, radius: 0.125, ppi: 300 },
-  { group: 'Cards', l: 'Token / sleeve art 63 × 88 mm', unit: 'mm', w: 63, h: 88, bleed: 3, safe: 3, radius: 3, ppi: 300 },
+  { group: 'Cards', l: 'Business card 3.5 × 2 in', unit: 'in', w: 3.5, h: 2, bleed: 0.125, safe: 0.125, radius: 0, ppi: 300 },
+  { group: 'Cards', l: 'Postcard 6 × 4 in', unit: 'in', w: 6, h: 4, bleed: 0.125, safe: 0.25, radius: 0, ppi: 300 },
   { group: 'Paper', l: 'A4 210 × 297 mm', unit: 'mm', w: 210, h: 297, bleed: 3, safe: 5, radius: 0, ppi: 150 },
   { group: 'Paper', l: 'A3 297 × 420 mm', unit: 'mm', w: 297, h: 420, bleed: 3, safe: 5, radius: 0, ppi: 100 },
   { group: 'Paper', l: 'Letter 8.5 × 11 in', unit: 'in', w: 8.5, h: 11, bleed: 0.125, safe: 0.25, radius: 0, ppi: 150 },
@@ -72,37 +73,35 @@ export function applyPrintSetup(p: Page, sp: PrintSpec, trimW: number, trimH: nu
   p.w = W; p.h = H; p.print = sp;
 }
 
-// ---------- playmat zones ----------
-export interface ZoneOpts { layout: 'standard' | 'commander' | 'full'; side: 'right' | 'left'; style: 'outline' | 'glass' | 'both'; color: string; labels: boolean; font: string }
-/** Adds a "Zones" layer of card-sized slots (2.5 × 3.5 in cards, with room around them) inside the safe area. */
-export function addPlaymatZones(p: Page, o: ZoneOpts) {
-  const sp = p.print || { ppi: Math.max(p.w / 24, 1), bleed: 0, safe: 0 } as PrintSpec;
-  const I = sp.ppi, t = trimBox(p), m = sp.safe || 0.5 * I;
-  const cw = 2.5 * I + 0.3 * I, ch = 3.5 * I + 0.3 * I, gap = 0.3 * I, rad = 0.18 * I;
-  const names: string[][] = o.layout === 'standard' ? [['Library', 'Graveyard'], ['', 'Exile']]
-    : o.layout === 'commander' ? [['Library', 'Graveyard'], ['Command', 'Exile']]
-    : [['Library', 'Graveyard', 'Exile'], ['Command', 'Tokens', 'Lands']];
-  const layer = newLayer('Zones');
-  const col = o.color, lineW = Math.max(1, 0.03 * I);
-  // vertically centred stack in each column, columns from the chosen edge inwards
-  names.forEach((colNames, ci) => {
-    const n = colNames.length, totalH = n * ch + (n - 1) * gap;
-    const y0 = t.y + Math.max(m, (t.h - totalH) / 2);
-    const x = o.side === 'right' ? t.x + t.w - m - cw - ci * (cw + gap) : t.x + m + ci * (cw + gap);
-    colNames.forEach((name, ri) => {
-      if (!name) return;
-      const y = y0 + ri * (ch + gap);
-      const box = newPath([], o.style === 'outline' ? NONE : solid(col.slice(0, 7) + '33'), o.style === 'glass' ? NONE : solid(col), lineW, name + ' zone');
-      box.shape = { k: 'rect', w: cw, h: ch, r: [rad, rad, rad, rad] }; box.m = [1, 0, 0, 1, x, y];
-      layer.items.push(box);
-      if (o.labels) {
-        const tx = newText(name.toUpperCase(), solid(col), 0.26 * I);
-        tx.font = o.font; tx.weight = 700; tx.align = 'middle'; tx.ls = 0.12 * 0.26 * I; tx.name = name + ' label';
-        tx.m = [1, 0, 0, 1, x + cw / 2, y + ch / 2 + 0.09 * I];
-        layer.items.push(tx);
-      }
-    });
-  });
+// ---------- slot grid ----------
+/**
+ * A grid of placeholder boxes: card, photo or panel slots, product spots, comic panels… `w`/`h`/`gap`/`radius`
+ * are in page units; the grid sits inside the safe area (or the page), aligned as asked.
+ */
+export interface SlotOpts { rows: number; cols: number; w: number; h: number; gap: number; radius: number; ax: 'start' | 'middle' | 'end'; ay: 'start' | 'middle' | 'end'; style: 'outline' | 'tint' | 'both'; color: string; labels: string; font: string }
+export function addSlotGrid(p: Page, o: SlotOpts) {
+  const t = trimBox(p), m = p.print?.safe || 0;
+  const area = { x: t.x + m, y: t.y + m, w: Math.max(1, t.w - 2 * m), h: Math.max(1, t.h - 2 * m) };
+  const gw = o.cols * o.w + (o.cols - 1) * o.gap, gh = o.rows * o.h + (o.rows - 1) * o.gap;
+  const at = (a: SlotOpts['ax'], start: number, space: number, size: number) => a === 'start' ? start : a === 'end' ? start + space - size : start + (space - size) / 2;
+  const x0 = at(o.ax, area.x, area.w, gw), y0 = at(o.ay, area.y, area.h, gh);
+  const names = o.labels.split(',').map(x => x.trim());
+  const layer = newLayer('Slots');
+  const col = o.color, lineW = Math.max(0.5, Math.min(o.w, o.h) * 0.012), r = Math.min(o.radius, o.w / 2, o.h / 2);
+  let k = 0;
+  for (let ry = 0; ry < o.rows; ry++) for (let cx = 0; cx < o.cols; cx++, k++) {
+    const x = x0 + cx * (o.w + o.gap), y = y0 + ry * (o.h + o.gap), name = names[k] || '';
+    const box = newPath([], o.style === 'outline' ? NONE : solid(col.slice(0, 7) + '33'), o.style === 'tint' ? NONE : solid(col), lineW, name ? name + ' slot' : `Slot ${k + 1}`);
+    box.shape = { k: 'rect', w: o.w, h: o.h, r: [r, r, r, r] }; box.m = [1, 0, 0, 1, x, y];
+    layer.items.push(box);
+    if (name) {
+      const fs = Math.min(o.w, o.h) * 0.1;
+      const tx = newText(name, solid(col), fs);
+      tx.font = o.font; tx.weight = 700; tx.align = 'middle'; tx.name = name + ' label';
+      tx.m = [1, 0, 0, 1, x + o.w / 2, y + o.h / 2 + fs * 0.35];
+      layer.items.push(tx);
+    }
+  }
   p.layers.push(layer);
   return layer;
 }

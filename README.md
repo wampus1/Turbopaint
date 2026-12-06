@@ -230,12 +230,12 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 
 **Soft brush**: the Brush's **Soft** slider feathers every stroke (the preview shows the feather too). Use it for painterly blending, glazes, glows and atmosphere. Soft strokes merge only with strokes of the same colour and softness, so hard edges stay hard.
 
-**Print (playmats, cards, posters)**: File → Print:
-- **Print setup…** sizes the page in inches, mm or cm. Presets include a 24 × 14 in playmat, a two-player mat, a desk mat, poker and tarot cards, A4/A3, Letter and a poster. You set the bleed, a safe margin, the corner radius, a working detail (page units per inch) and the print DPI. Existing art can be scaled to fit.
-  - Vector art stays sharp at any DPI, so a 100-units-per-inch page (2450 × 1450 for a mat with bleed) edits quickly and still prints at 7350 × 4350 px at 300 DPI.
+**Print** (File → Print): for anything with a physical size, such as cards, posters, flyers, mats and banners.
+- **Print setup…** sizes the page in inches, mm or cm. You set the bleed, a safe margin, the corner radius, a working detail (page units per inch) and the print DPI. Presets cover large formats (24 × 14 in mat or banner, desk mat, mouse pad, 24 × 36 in poster), cards (poker, tarot, business card, postcard) and paper (A4, A3, Letter, 18 × 24 in poster). Existing art can be scaled to fit.
+  - Vector art stays sharp at any DPI, so a page at 100 units per inch edits quickly and still exports at 300 DPI. For example, a 24 × 14 in page with bleed is 2450 × 1450 units and prints at 7350 × 4350 px.
 - **Print guides** on the canvas: the area that gets cut off (bleed and rounded corners) is shaded, the trim line is red and the safe line is blue. View → Show print guides toggles them.
 - **Export for print** (also the *Print* size in Export): 150, 300 or 600 DPI, with the bleed included (for the printer) or the final size only. The DPI is written into the PNG (pHYs) and JPG (JFIF) so print shops read the right physical size. Large exports are rendered in overlapping tiles, so effects match exactly across tile edges.
-- **Add playmat zones…**: card-sized zones (Library, Graveyard, Exile, plus Command, Tokens and Lands) on their own layer inside the safe area. They can be right- or left-handed, outlined and/or tinted, labelled, and restyled with effects.
+- **Add slot grid…** adds rows × columns of placeholder boxes at any size (in real units after Print setup), with a gap, corner radius and alignment inside the safe area. Use them for card or photo slots, panels or layout zones. Style them as outlines and/or tinted, and add optional labels typed as a comma-separated list. They go on their own layer.
 
 **Layers & pages**: Layers have their own opacity, blend mode and clipping, and can be merged down. You can drag items to reorder or regroup them. The layer tree shows thumbnails. A document can have several pages, like Scratch costumes, and each page has its own size and background.
 

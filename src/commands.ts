@@ -84,7 +84,7 @@ add('file.exportSvg', 'Export SVG', 'File', [], () => io.doExport({ format: 'svg
 add('file.copyPng', 'Copy as PNG', 'File', ['mod+shift+c'], () => io.copyAsPNG());
 add('page.size', 'Page size…', 'File', [], () => dlg.sizeDialog('page'));
 add('page.print', 'Print setup…', 'File', [], () => import('./ui/printui').then(m => m.printDialog()));
-add('page.zones', 'Add playmat zones…', 'File', [], () => import('./ui/printui').then(m => m.zonesDialog()));
+add('page.slots', 'Add slot grid…', 'File', [], () => import('./ui/printui').then(m => m.slotsDialog()));
 add('file.exportPrint', 'Export for print', 'File', [], () => dlg.printExport(), () => !!store.page.print);
 add('doc.resolution', 'Project resolution…', 'File', [], () => dlg.resolutionDialog());
 

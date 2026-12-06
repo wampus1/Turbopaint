@@ -435,7 +435,7 @@ function pageProps(): HTMLElement[] {
         numInput(p.h, v => { p.h = v; commit('Page size'); }, { label: 'H', min: 1, max: 20000, unit: 'px' })),
       h('div', { class: 'row' }, h('span', { class: 'field-label' }, 'Background'), bgBtn, h('button', { class: 'btn small', onclick: () => run('page.size') }, 'Presets…')),
       p.print ? h('div', { class: 'row' }, h('span', { class: 'hint grow' }, printSummary(p)), h('button', { class: 'btn small', onclick: () => run('page.print') }, 'Print setup…'))
-        : h('div', { class: 'row' }, h('button', { class: 'btn small', 'data-tip': 'Size the page in inches or mm, with bleed, safe area, rounded corners and a print DPI (playmats, cards, posters)', onclick: () => run('page.print') }, 'Print setup…')),
+        : h('div', { class: 'row' }, h('button', { class: 'btn small', 'data-tip': 'Size the page in inches or mm, with bleed, safe area, rounded corners and a print DPI (cards, posters, mats, banners)', onclick: () => run('page.print') }, 'Print setup…')),
     ]),
     layerFxSection(),
     section('Snapping & guides', [
