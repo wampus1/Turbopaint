@@ -799,3 +799,16 @@ kbd { font-family: inherit; font-size: 0.625rem; font-weight: bold; padding: 1px
 .fxb .fxb-ctls .row { display: flex; gap: 4px; margin-bottom: 3px; }
 .fxb .fxb-ctls .text-in { flex: 1; }
 .tpl-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: .4rem; }
+.tb-list { display: flex; flex-direction: column; gap: 2px; max-height: 55vh; overflow: auto; margin: .5rem 0; }
+.tb-row { display: flex; align-items: center; gap: .5rem; padding: 2px 4px; border-radius: 4px; }
+.tb-row:hover { background: var(--ui-hover); }
+.tb-row.off { opacity: .6; }
+.tb-row .tb-ic svg { width: 18px; height: 18px; display: block; }
+.tb-row .grow { flex: 1; }
+.act-dlg .act-card { border: 1px solid var(--ui-border); border-radius: .4rem; padding: .5rem; margin-top: .5rem; display: flex; flex-direction: column; gap: .35rem; }
+.act-dlg .act-card .row { display: flex; gap: .4rem; align-items: center; }
+.act-dlg .act-card .text-in { flex: 1; }
+.act-dlg .act-steps { margin: 0; padding-left: 1.4rem; display: flex; flex-direction: column; gap: 2px; }
+.act-dlg .act-steps li { display: flex; align-items: center; gap: 4px; }
+.act-dlg .act-steps .grow { flex: 1; }
+body.recording .stage::after { content: '● REC'; position: absolute; top: 8px; left: 50%; transform: translateX(-50%); background: #d9302c; color: #fff; font: 700 11px var(--font); padding: 3px 8px; border-radius: 10px; pointer-events: none; z-index: 6; }

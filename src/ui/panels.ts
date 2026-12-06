@@ -224,7 +224,21 @@ function layerLikeSection(sel: Item[]) {
 }
 function textSection(t: TextItem) {
   const set = (fn: (t: TextItem) => void, final: boolean, label: string) => { fn(t); final ? commit(label) : live(); };
+  // text styles: a text's look saved under a name (kept in the drawing), applied to any selected text
+  const doc = store.doc as any; doc.textStyles ??= [];
+  const styles = doc.textStyles as { id: string; name: string; s: Record<string, unknown> }[];
+  const KEYS = ['font', 'size', 'weight', 'italic', 'ls', 'lh', 'align', 'fill', 'stroke', 'sw', 'fx', 'opacity', 'blend'] as const;
+  const texts = () => store.selected().filter(i => i.type === 'text') as TextItem[];
+  const styleRow = h('div', { class: 'row' },
+    select('', [{ v: '', l: styles.length ? 'Apply a text style…' : 'No text styles yet' }, ...styles.map(st => ({ v: st.id, l: st.name }))], v => {
+      const st = styles.find(x => x.id === v); if (!st) return;
+      texts().forEach(x => { for (const k of KEYS) if (st.s[k] !== undefined) (x as any)[k] = JSON.parse(JSON.stringify(st.s[k])); });
+      commit('Text style'); renderProps();
+    }),
+    h('button', { class: 'mini-btn', 'data-tip': 'Save this text\'s look (font, size, colours, outline, effects…) as a style', onclick: () => promptDialog('Text style name', `Style ${styles.length + 1}`, name => { const st: Record<string, unknown> = {}; for (const k of KEYS) st[k] = JSON.parse(JSON.stringify((t as any)[k] ?? null)); styles.push({ id: 'ts' + Date.now().toString(36), name: name || 'Style', s: st }); commit('Save text style'); renderProps(); }) }, '+ Style'),
+    styles.length ? h('button', { class: 'mini-btn', 'data-tip': 'Delete a text style', html: I.trash, onclick: (e: MouseEvent) => menu(e.currentTarget as HTMLElement, styles.map(st => ({ label: st.name, run: () => { doc.textStyles = styles.filter(x => x !== st); commit('Delete text style'); renderProps(); } }))) }) : null);
   return section('Text', [
+    styleRow,
     h('textarea', { class: 'text-area', rows: 2, onkeydown: (e: KeyboardEvent) => e.stopPropagation(), oninput: (e: Event) => set(x => (x.text = (e.target as HTMLTextAreaElement).value), false, 'Text'), onchange: () => commit('Edit text') }, t.text),
     h('div', { class: 'row' }, fontSelect(t.font, v => { set(x => (x.font = v), true, 'Font'); store.opts.textFont = v; }),
       numInput(t.size, (v, f) => set(x => (x.size = v), f, 'Font size'), { min: 1, max: 1000, unit: 'px', width: '3.5rem' })),

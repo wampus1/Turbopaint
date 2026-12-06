@@ -9,7 +9,7 @@ import type { Doc, Page, Effect, FxStep, EffectRecipe, EffectType } from './mode
 import { uid } from './model';
 import { customFx, docSyncHooks, effectBody, effectDef, EFFECTS, fxMargin, fxReadReach, svgUrl, ParamDef, EffectDef } from './effects';
 import { parseColor } from './color';
-import { itemSig } from './fastjson';
+import { itemSig, jsonEpoch as epochOf } from './fastjson';
 import { pageToSVG } from './render';
 
 type Box = { x: number; y: number; w: number; h: number };
@@ -122,18 +122,22 @@ docSyncHooks.push((doc: Doc) => { currentDoc = doc; });
 const pageOf = (id: string): Page | undefined => currentDoc?.pages.find(p => p.id === id && p.effect);
 
 /** The costume's drawing as an image (cached until the drawing changes). */
-const artCache = new Map<string, { sig: string; url: string }>();
+const artCache = new Map<string, { sig: string; url: string; epoch: number }>();
 const artBuilding = new Set<string>();
 function artUrl(page: Page): string {
   if (!currentDoc || artBuilding.has(page.id)) return '';
+  // within one version of the drawing the costume can't have changed: no need to re-check its drawing (this
+  // runs for every object using the effect, on every redraw of it)
+  const ep = epochOf(), c0 = artCache.get(page.id);
+  if (c0 && ep >= 0 && c0.epoch === ep) return c0.url;
   const sig = page.w + 'x' + page.h + '|' + page.layers.map(l => (l.visible === false ? '-' : l.items.map(itemSig).join(','))).join('|');
   const hit = artCache.get(page.id);
-  if (hit && hit.sig === sig) return hit.url;
+  if (hit && hit.sig === sig) { hit.epoch = ep; return hit.url; }
   artBuilding.add(page.id); // an effect costume using its own effect would otherwise draw itself forever
   try {
     const empty = !page.layers.some(l => l.items.length);
     const url = empty ? '' : svgUrl(pageToSVG(currentDoc, page, { bg: false }));
-    artCache.set(page.id, { sig, url });
+    artCache.set(page.id, { sig, url, epoch: ep });
     return url;
   } finally { artBuilding.delete(page.id); }
 }
@@ -144,7 +148,19 @@ function uses(steps: FxStep[], what: string) { return steps.some(s => s.on && (s
  * The filter primitives for a custom effect: reads `cur` (the object, or the effects before this one in its
  * stack), writes `r`. Step results are named after `r`, so several custom effects can share one filter.
  */
+const compiled = new Map<string, string>();
 export function compile(page: Page, inst: Record<string, number | string>, cur: string, r: string, origin: { x: number; y: number }, box?: Box | null): string {
+  // the same recipe, settings and placement compile to the same primitives (moving an object only changes its
+  // transform, not its filter's own coordinates)
+  const art = page.effect!.steps.some(st => st.on && (st.op === 'artwork' || st.in === 'art' || st.in2 === 'art')) ? artUrl(page) : '';
+  const key = JSON.stringify([page.id, page.w, page.h, page.effect, inst, cur, r, origin, box, art.length, art.slice(-64)]);
+  const hit = compiled.get(key); if (hit !== undefined) return hit;
+  const out = compile0(page, inst, cur, r, origin, box);
+  if (compiled.size > 500) compiled.clear();
+  compiled.set(key, out);
+  return out;
+}
+function compile0(page: Page, inst: Record<string, number | string>, cur: string, r: string, origin: { x: number; y: number }, box?: Box | null): string {
   const rec = page.effect!; const steps = rec.steps.filter(s => s.on);
   let s = '';
   const names = new Map<string, string>();

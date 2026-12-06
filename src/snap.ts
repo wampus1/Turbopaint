@@ -6,16 +6,18 @@ interface Cands { xs: number[]; ys: number[] }
 let cache: { key: string; c: Cands } | null = null;
 
 function candidates(exclude: Set<string>): Cands {
-  const key = store.page.id + '|' + [...exclude].join() + '|' + store.view.zoom;
+  const T = snapTargets();
+  const key = store.page.id + '|' + [...exclude].join() + '|' + store.view.zoom + '|' + JSON.stringify(T);
   if (cache && cache.key === key) return cache.c;
   const p = store.page;
-  const xs = [0, p.w / 2, p.w], ys = [0, p.h / 2, p.h];
-  (p.guides || []).forEach(g => (g.o === 'v' ? xs : ys).push(g.v));
-  if (store.prefs.snapObjects) {
+  const xs: number[] = T.page ? [0, p.w / 2, p.w] : [], ys: number[] = T.page ? [0, p.h / 2, p.h] : [];
+  if (T.guides) (p.guides || []).forEach(g => (g.o === 'v' ? xs : ys).push(g.v));
+  if (store.prefs.snapObjects && (T.edges || T.centres)) {
     for (const { item } of store.allItemsFlat()) {
       if (exclude.has(item.id) || !item.visible) continue;
       const b = store.bounds(item.id); if (!b) continue;
-      xs.push(b.x, b.x + b.w / 2, b.x + b.w); ys.push(b.y, b.y + b.h / 2, b.y + b.h);
+      if (T.edges) { xs.push(b.x, b.x + b.w); ys.push(b.y, b.y + b.h); }
+      if (T.centres) { xs.push(b.x + b.w / 2); ys.push(b.y + b.h / 2); }
     }
   }
   const c = { xs, ys };
@@ -28,7 +30,12 @@ store.on(w => { if (w === 'doc') cache = null; });
 export let guides: Guide[] = [];
 export function clearGuides() { guides = []; }
 
-const thr = () => 6 / store.view.zoom;
+/** What smart guides snap to (View → Snapping), and how close (screen pixels) counts. */
+export function snapTargets(): { page: boolean; guides: boolean; edges: boolean; centres: boolean } {
+  const t = (store.prefs as any).snapTo || {};
+  return { page: t.page !== false, guides: t.guides !== false, edges: t.edges !== false, centres: t.centres !== false };
+}
+const thr = () => ((store.prefs as any).snapDist ?? 6) / store.view.zoom;
 function nearest(v: number, list: number[]): number | null {
   let best: number | null = null, bd = thr();
   for (const c of list) { const d = Math.abs(c - v); if (d < bd) { bd = d; best = c; } }
@@ -85,3 +92,5 @@ export function guidesSvg(): string {
     return `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" class="ov-guide"/>`;
   }).join('');
 }
+(window as any).tpSnapTargets = snapTargets;
+(window as any).tpInvalidateSnap = invalidateSnap; (window as any).tpSnapPoint = snapPoint;

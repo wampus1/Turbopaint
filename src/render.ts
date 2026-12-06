@@ -649,3 +649,5 @@ export function wrapText(it: TextItem): string[] {
   wrapCache.set(key, out);
   return out;
 }
+
+(window as any).tpPageToSVG = () => { const st = (window as any).tpStore; return pageToSVG(st.doc, st.page, { bg: true }).length; };

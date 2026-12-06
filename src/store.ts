@@ -1,5 +1,5 @@
 import { Doc, Item, Layer, Page, Paint, newDoc, solid, NONE, GroupItem, Mat, IDENTITY, PathItem } from './model';
-import { fastJSON, setJsonEpoch , itemJSON , forgetItemSums } from './fastjson';
+import { fastJSON, setJsonEpoch , itemJSON , forgetItemSums, forgetSig } from './fastjson';
 import { Rect, mul, unionRect, rectCorners, ptsBounds, Pt } from './geom';
 
 type Listener = (what: string) => void;
@@ -102,7 +102,10 @@ class Store {
       // a hinted live update (a slider, the colour picker, a nudge…) changed only those objects: forget what was
       // memoised about them instead of starting a new drawing version (which makes everything be checksummed,
       // keyed and measured again, the whole costume, on every frame of the edit)
-      if (!(this.liveHint && this.liveHint.length && this.forgetObjects(this.liveHint))) this.dataEpoch++;
+      // (a commit's snapshot has just started a new version, and nothing can have changed since: keep it, so
+      // everything worked out for the snapshot is reused by the renderer)
+      if (this.commitEmit && this.snapEpoch === this.dataEpoch) { /* keep the snapshot's version */ }
+      else if (!(this.liveHint && this.liveHint.length && this.forgetObjects(this.liveHint))) this.dataEpoch++;
     }
     this.ls.forEach(f => f(what));
   }
@@ -118,7 +121,7 @@ class Store {
       if (!pg.layers.includes(f.layer)) return false;
       forget(f.item);
       // groups holding it changed too (their keys include it, their bounds may move)
-      for (const g of f.path) { this.forgetRender(g); this.boundsMemo.delete(g.id); }
+      for (const g of f.path) { this.forgetRender(g); forgetSig(g); this.boundsMemo.delete(g.id); }
     }
     return true;
   }
@@ -248,9 +251,14 @@ class Store {
    * History snapshots are split per object. Pieces equal to the previous snapshot reuse the very same
    * string, so each undo step only costs memory for what changed (instead of a full copy of the document).
    */
+  /** The version a commit's snapshot started (its change event then needn't start another). */
+  private snapEpoch = -1;
+  /** Set while a commit fires its own change event (right after its snapshot). */
+  private commitEmit = false;
   private snap(): Snap {
     // a snapshot must see in-place edits made since the last change event: start a new data version first
     this.dataEpoch++;
+    this.snapEpoch = this.dataEpoch;
     const prev = this.current;
     const pool = new Map<string, string>();
     for (const pg of prev.pages) for (const l of pg.layers) for (const it of l.items) pool.set(it, it);
@@ -284,13 +292,14 @@ class Store {
     this.beforeCommit?.();
     for (const f of this.commitHooks) f();
     const s = this.snap();
-    if (snapEq(s, this.current)) { this.emit('doc'); return; }
+    const emitDoc = () => { this.commitEmit = true; try { this.emit('doc'); } finally { this.commitEmit = false; } };
+    if (snapEq(s, this.current)) { emitDoc(); return; }
     this.undoStack.push({ label, snap: this.current, sel: [...this.selection], page: this.pageIdx });
     if (this.undoStack.length > 200) this.undoStack.shift();
     this.redoStack = [];
     this.current = s;
     this.dirty = true;
-    this.emit('doc');
+    emitDoc();
     this.emit('history');
   }
   /** Emits a re-render without recording history (used while dragging). */
@@ -335,6 +344,15 @@ class Store {
     this.pageIdx = h.page; this.restore(h.snap); this.selection = h.sel.filter(id => this.get(id));
     this.emit('doc'); this.emit('history'); this.emit('selection');
   }
+  /** Undo steps recorded since `fromLen` become one (an action run is undone in one go). */
+  collapseHistory(fromLen: number, label: string) {
+    if (this.undoStack.length <= fromLen) return;
+    const first = this.undoStack[fromLen];
+    this.undoStack.splice(fromLen);
+    this.undoStack.push({ ...first, label });
+    this.emit('history');
+  }
+  get undoCount() { return this.undoStack.length; }
   jumpHistory(undoCount: number) { for (let i = 0; i < undoCount; i++) this.undo(); }
   jumpRedo(n: number) { for (let i = 0; i < n; i++) this.redo(); }
   /** Discards uncommitted live edits (e.g. on Escape mid-drag). */

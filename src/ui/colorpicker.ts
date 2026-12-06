@@ -218,7 +218,8 @@ export function paintPicker(initial: Paint, onChange: (p: Paint, final: boolean)
   solidBody.append(sq, ...sliders.map(s => s.row), hexRow,
     h('div', { class: 'picker-sub' }, 'Shading ramp', h('span', { class: 'hint' }, 'cool shadows → warm lights')), rampRow,
     h('div', { class: 'picker-sub' }, 'Harmony'), harmRow,
-    h('div', { class: 'picker-sub' }, 'Swatches', h('button', { class: 'mini-btn', 'data-tip': 'Add current colour to swatches', onclick: () => { const c = normHex(curColor()); if (!store.doc.swatches.includes(c)) { store.doc.swatches.push(c); store.commit('Add swatch'); refresh(); } } }, '+')), swRow,
+    h('div', { class: 'picker-sub' }, 'Swatches', h('button', { class: 'mini-btn', 'data-tip': 'Add current colour to swatches', onclick: () => { const c = normHex(curColor()); if (!store.doc.swatches.includes(c)) { store.doc.swatches.push(c); store.commit('Add swatch'); refresh(); } } }, '+'),
+      h('button', { class: 'mini-btn', 'data-tip': 'Palettes: import, export, take colours from the artwork', onclick: (e: MouseEvent) => { const R = (window as any).tpRun as (id: string) => void; menu(e.currentTarget as HTMLElement, [{ label: 'Import palette (.gpl, .hex, .txt)…', run: () => { R('color.importPalette'); setTimeout(refresh, 400); } }, { label: 'Export swatches (.gpl)', run: () => R('color.exportPalette') }, { label: 'Add colours used in the artwork', run: () => { R('color.paletteFromArt'); refresh(); } }, { label: 'Clear swatches', run: () => { R('color.clearSwatches'); refresh(); } }]); } }, '⋯')), swRow,
     h('div', { class: 'picker-sub' }, 'Recent'), recentRow);
 
   /** `light` only updates the parts that change while dragging (sliders, square, hex, preview). */

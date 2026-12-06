@@ -241,12 +241,32 @@ export function duplicate() {
 export function selectAll() {
   store.select(store.scopeContainer().filter(i => i.visible && !i.locked).map(i => i.id));
 }
-export function selectSame(prop: 'fill' | 'stroke') {
-  const s = store.selected()[0] as PathItem | undefined; if (!s || !('fill' in s)) return;
-  const key = JSON.stringify(s[prop]);
+/** What "Select same" compares: an object's value for that property (null: it doesn't have one). */
+const SAME: Record<string, (i: Item) => string | null> = {
+  fill: i => ('fill' in i ? JSON.stringify((i as PathItem).fill) : null),
+  stroke: i => ('stroke' in i ? JSON.stringify((i as PathItem).stroke) + '|' + (i as PathItem).sw : null),
+  colour: i => ('fill' in i ? JSON.stringify((i as PathItem).fill) : null), // either fill or outline (see below)
+  kind: i => i.type === 'path' ? 'path:' + ((i as PathItem).shape?.k || 'free') : i.type,
+  effects: i => i.fx.length ? i.fx.filter(f => f.on).map(f => f.type + (f.type === 'custom' ? ':' + f.p.ref : '')).sort().join(',') : null,
+  look: i => JSON.stringify([(i as any).fill, (i as any).stroke, (i as any).sw, i.opacity, i.blend, i.fx.map(f => [f.type, f.p])]),
+  opacity: i => i.opacity.toFixed(2) + '|' + (i.blend || 'normal'),
+  name: i => i.name.replace(/\s*\d+$/, ''),
+  size: i => { const b = store.bounds(i.id); return b ? Math.round(b.w) + 'x' + Math.round(b.h) : null; },
+};
+/** Selects everything (in scope, on every layer) that matches the selected object in one property. */
+export function selectSame(prop: keyof typeof SAME | 'fill' | 'stroke') {
+  const s = store.selected()[0]; if (!s) return;
+  const f = SAME[prop]; const key = f(s); if (key === null) return;
+  const anyColour = prop === 'colour' ? new Set([JSON.stringify((s as any).fill), JSON.stringify((s as any).stroke)].filter(x => x && x !== '{"t":"none"}')) : null;
   const ids: string[] = [];
-  store.page.layers.forEach(l => l.items.forEach(i => { if ('fill' in i && JSON.stringify((i as PathItem)[prop]) === key) ids.push(i.id); }));
+  const visit = (list: Item[]) => list.forEach(i => {
+    if (!i.visible || i.locked) return;
+    const hit = anyColour ? anyColour.has(JSON.stringify((i as any).fill)) || anyColour.has(JSON.stringify((i as any).stroke)) : f(i) === key;
+    if (hit) ids.push(i.id);
+  });
+  if (store.scope) visit(store.scopeContainer()); else store.page.layers.forEach(l => { if (l.visible !== false && !l.locked) visit(l.items); });
   store.select(ids);
+  toast(`${ids.length} selected`);
 }
 export function invertSelection() {
   const sel = new Set(store.selection);
@@ -256,8 +276,12 @@ export function invertSelection() {
 // ---------- align ----------
 export function align(how: 'left' | 'hcenter' | 'right' | 'top' | 'vcenter' | 'bottom', toArtboard = false) {
   const ids = store.selection; if (!ids.length) return;
-  const ref: Rect = toArtboard || ids.length === 1 ? { x: 0, y: 0, w: store.page.w, h: store.page.h } : store.selectionBounds()!;
+  // Align to (Object → Align): the selection's box, the page, or the key object (the first one selected, which stays put)
+  const to = (store.opts as any).alignTo || 'selection';
+  const key = to === 'key' && ids.length > 1 ? ids[0] : null;
+  const ref: Rect = toArtboard || ids.length === 1 || to === 'page' ? { x: 0, y: 0, w: store.page.w, h: store.page.h } : key ? store.bounds(key)! : store.selectionBounds()!;
   for (const id of ids) {
+    if (id === key) continue;
     const b = store.bounds(id); if (!b) continue;
     let dx = 0, dy = 0;
     if (how === 'left') dx = ref.x - b.x; if (how === 'right') dx = ref.x + ref.w - b.x - b.w; if (how === 'hcenter') dx = ref.x + ref.w / 2 - b.x - b.w / 2;
@@ -1447,3 +1471,55 @@ export function onPerspectivePlane() {
   if (!quadDistort(store.selection, b, q)) { toast('Perspective bends shapes: convert text to shapes first'); return; }
   store.commit('Onto perspective plane');
 }
+
+/**
+ * Transform each: every selected object is scaled, turned and moved around its own centre (Illustrator's
+ * Transform Each), with optional random variation per object (the same each time for the same settings).
+ */
+export function transformEach(o: { sx: number; sy: number; rot: number; dx: number; dy: number; rs: number; rr: number; rm: number; seed: number }) {
+  const ids = store.selection.slice(); if (!ids.length) return;
+  let a = (o.seed * 2654435761) >>> 0;
+  const rnd = () => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return (((t ^ (t >>> 14)) >>> 0) / 4294967296) * 2 - 1; };
+  for (const id of ids) {
+    const it = store.get(id); if (!it) continue;
+    // (from the geometry when the object isn't drawn yet: big drawings appear progressively)
+    const b = store.bounds(id) || (it.type === 'path' ? subBounds(itemSub(it), store.worldMatrix(id)) : null); if (!b) continue;
+    const k = 1 + rnd() * o.rs, kx = (o.sx / 100) * k, ky = (o.sy / 100) * k;
+    const r = ((o.rot + rnd() * o.rr) * Math.PI) / 180;
+    const mx = o.dx + rnd() * o.rm, my = o.dy + rnd() * o.rm;
+    const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+    // page-space transform around the object's centre, then into its parent's space
+    const W = mul(translate(cx + mx, cy + my), mul(rotateM(r, 0, 0), mul(scaleM(kx, ky, 0, 0), translate(-cx, -cy))));
+    const P = store.parentMatrix(id);
+    applyTransform(it, mul(inv(P), mul(W, P)));
+  }
+  store.commit('Transform each');
+}
+
+// ---------- palettes ----------
+/** Reads a palette file: GIMP .gpl, a list of hex codes (.hex / .txt), or Paint.NET style AARRGGBB lines. */
+export function parsePalette(text: string): string[] {
+  const out: string[] = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#') && !/^#[0-9a-f]{3,8}\b/i.test(line) || /^(GIMP|Name:|Columns:|;)/i.test(line)) continue;
+    const gpl = line.match(/^(\d{1,3})\s+(\d{1,3})\s+(\d{1,3})/);
+    if (gpl) { out.push(normHex(`rgb(${gpl[1]},${gpl[2]},${gpl[3]})`)); continue; }
+    const hex = line.match(/#?([0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3})\b/i);
+    if (hex) { let h = hex[1]; if (h.length === 8 && /^ff/i.test(h) && !line.startsWith('#')) h = h.slice(2); out.push(normHex('#' + h)); }
+  }
+  return [...new Set(out)];
+}
+/** A palette as a GIMP .gpl file (also opens in Krita, Inkscape, Aseprite…). */
+export function paletteGpl(name: string, colours: string[]): string {
+  return `GIMP Palette\nName: ${name}\nColumns: 8\n#\n` + colours.map(c => { const q = parseColor(c); return `${String(q.r | 0).padStart(3)} ${String(q.g | 0).padStart(3)} ${String(q.b | 0).padStart(3)}\t${normHex(c).slice(0, 7)}`; }).join('\n') + '\n';
+}
+/** Every solid colour used by the selection (or the whole costume), most used first. */
+export function coloursInUse(): string[] {
+  const n = new Map<string, number>();
+  const add = (p: Paint | undefined) => { if (!p) return; if (p.t === 'solid') n.set(normHex(p.c), (n.get(normHex(p.c)) || 0) + 1); else if (p.t === 'linear' || p.t === 'radial') p.stops.forEach(s => n.set(normHex(s.c), (n.get(normHex(s.c)) || 0) + 1)); };
+  const visit = (list: Item[]) => list.forEach(i => { if (i.type === 'group') visit(i.children); else { add((i as any).fill); add((i as any).stroke); } });
+  if (store.selection.length) visit(store.selected()); else store.page.layers.forEach(l => visit(l.items));
+  return [...n.entries()].sort((a, b) => b[1] - a[1]).map(e => e[0]);
+}
+(window as any).tpParsePalette = parsePalette;

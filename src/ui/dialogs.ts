@@ -1,7 +1,7 @@
 import { h, numInput, select, checkbox, segmented, slider } from './dom';
 import { store } from '../store';
 import { doExport, exportBox, exportSize, ExportOpts, ExportFormat, newDocument, renderExport } from '../io';
-import { autoShade, autoShadeDefaults, AutoShadeOpts, stepRepeat, RepeatOpts, offsetPath, roughen, wiggle, castShadow, simplify, repeatAlongPath, tweenToNextCostume, importSpriteSheet } from '../ops';
+import { autoShade, autoShadeDefaults, AutoShadeOpts, stepRepeat, RepeatOpts, offsetPath, roughen, wiggle, castShadow, simplify, transformEach, distribute, repeatAlongPath, tweenToNextCostume, importSpriteSheet } from '../ops';
 import { I } from './icons';
 import { projectRes, setProjectResolution } from '../resolution';
 
@@ -192,7 +192,9 @@ export function repeatDialog(radial = false) {
 export function paramDialog(title: string, fields: { key: string; label: string; v: number; min?: number; max?: number; step?: number; unit?: string; bool?: boolean }[], run: (vals: Record<string, number>) => void) {
   const vals: Record<string, number> = {}; fields.forEach(f => (vals[f.key] = f.v));
   let previewing = false;
-  const apply = () => { if (previewing) store.undo(); run(vals); previewing = true; };
+  // the preview is one undo step, put back before the next try; a try that changed nothing recorded no step,
+  // so there is nothing to put back (undoing then would undo an unrelated earlier edit)
+  const apply = () => { if (previewing) store.undo(); const before = store.undoCount; run(vals); previewing = store.undoCount > before; };
   const body = h('div', { class: 'grid1' }, fields.map(f => f.bool ? checkbox(!!f.v, f.label, v => { vals[f.key] = v ? 1 : 0; apply(); }) : numInput(f.v, v => { vals[f.key] = v; apply(); }, { min: f.min, max: f.max, step: f.step, label: f.label, unit: f.unit })));
   apply();
   modal(title, body, [{ label: 'Cancel', run: () => { if (previewing) store.undo(); } }, { label: 'Apply', primary: true }]);
@@ -204,6 +206,13 @@ export const zigzagDialog = () => paramDialog('Zig-zag', [{ key: 'a', label: 'Si
 export const simplifyDialog = () => paramDialog('Simplify', [{ key: 't', label: 'Tolerance', v: 2.5, min: 0.1, max: 50, step: 0.1 }], v => simplify(v.t));
 export const castShadowDialog = () => paramDialog('Cast Shadow', [{ key: 'a', label: 'Lean', v: 35, min: -80, max: 80, unit: '°' }, { key: 'l', label: 'Length', v: 50, min: 5, max: 200, unit: '%' }, { key: 'o', label: 'Opacity', v: 30, min: 0, max: 100, unit: '%' }, { key: 'b', label: 'Blur', v: 3, min: 0, max: 40, unit: 'px' }], v => castShadow(v.a, v.l / 100, v.o / 100, v.b));
 
+export const transformEachDialog = () => paramDialog('Transform each', [
+  { key: 'sx', label: 'Width', v: 100, min: -1000, max: 1000, unit: '%' }, { key: 'sy', label: 'Height', v: 100, min: -1000, max: 1000, unit: '%' },
+  { key: 'rot', label: 'Rotate', v: 0, min: -360, max: 360, unit: '°' }, { key: 'dx', label: 'Move across', v: 0, min: -5000, max: 5000, unit: 'px' }, { key: 'dy', label: 'Move down', v: 0, min: -5000, max: 5000, unit: 'px' },
+  { key: 'rs', label: 'Random size ±', v: 0, min: 0, max: 100, unit: '%' }, { key: 'rr', label: 'Random rotation ±', v: 0, min: 0, max: 180, unit: '°' }, { key: 'rm', label: 'Random move ±', v: 0, min: 0, max: 1000, unit: 'px' },
+  { key: 'seed', label: 'Random seed', v: 1, min: 1, max: 999 }],
+  v => transformEach({ sx: v.sx, sy: v.sy, rot: v.rot, dx: v.dx, dy: v.dy, rs: v.rs / 100, rr: v.rr, rm: v.rm, seed: v.seed }));
+export const distributeGapDialog = () => paramDialog('Distribute with spacing', [{ key: 'g', label: 'Gap', v: 10, min: -1000, max: 5000, unit: 'px' }, { key: 'v', label: 'Down instead of across', v: 0, bool: true }], v => { distribute(v.v ? 'v' : 'h', v.g); });
 export const alongPathDialog = () => paramDialog('Repeat along path', [{ key: 'n', label: 'Copies', v: 8, min: 1, max: 500 }, { key: 'g', label: 'Or spacing (0 = use copies)', v: 0, min: 0, max: 2000, unit: 'px' }, { key: 's', label: 'Last copy size', v: 100, min: 1, max: 1000, unit: '%' }, { key: 'o', label: 'Last copy opacity', v: 100, min: 0, max: 100, unit: '%' }, { key: 'r', label: 'Turn to follow the path', v: 1, bool: true }], v => repeatAlongPath(v.n, !!v.r, v.g, v.s / 100, v.o / 100));
 export const tweenDialog = () => paramDialog('Tween to next costume', [{ key: 'n', label: 'In-between costumes', v: 3, min: 1, max: 60 }], v => tweenToNextCostume(Math.round(v.n)));
 export function spriteSheetDialog(file: File) {
@@ -239,7 +248,7 @@ export function prefsDialog() {
     checkbox(p.springTools, 'Spring-loaded tools: holding a tool key switches back on release', v => { p.springTools = v; save(); }),
     checkbox(p.radialHold !== false, 'Hold the left button still on the canvas for the tool\'s quick wheel', v => { p.radialHold = v; save(); }),
     checkbox(p.radialRight !== false, 'Right button opens the project quick wheel (its “Menu…” slice has the full right-click menu)', v => { p.radialRight = v; save(); }),
-    h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => { void import('./wheelprefs').then(m => m.wheelPrefsDialog()); } }, 'Customize quick wheels…')),
+    h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => { void import('./wheelprefs').then(m => m.wheelPrefsDialog()); } }, 'Customize quick wheels…'), h('button', { class: 'btn small', 'data-tip': 'Also: right-click the toolbox', onclick: () => (window as any).tpToolboxDialog?.() }, 'Customize toolbox…')),
     row('Wheel hold time', numInput(p.radialDelay || 380, v => { p.radialDelay = Math.max(200, Math.min(1500, Math.round(v))); save(); }, { min: 200, max: 1500, unit: 'ms', width: '5rem', precision: 0 })),
     h('div', { class: 'hint pref-hint' }, 'Flick towards a slice and let go to pick it, or let go in the middle and click one. Drawing tools open the wheel wherever you hold still; Select, Reshape, Pen and Gradient only on empty canvas, so pressing on an object and pausing before you drag still works.'),
     h('div', { class: 'pref-sec' }, 'Detail work'),

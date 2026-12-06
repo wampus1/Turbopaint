@@ -102,6 +102,21 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
   - **Symmetry** (mirror, quad or radial) works for shapes, lines and pen paths as well as brushes.
   - **Text**: put text on a path, Title style (thick outline and shadow), and convert text to shapes.
   - **Tool presets**: save and recall a tool's settings from its mode bar.
+- **Actions (macros):** Edit → Actions → Record action, then use any commands (menus, shortcuts, the command palette, the quick wheels) and stop.
+  - An action replays them in order as one undo step, optionally once for each selected object.
+  - Each action is a command, so it can have a shortcut, a quick-wheel slice and a command-palette entry.
+  - Manage actions to rename them, reorder or remove steps, and run them.
+- **Customizable toolbox:** right-click the toolbox (or Preferences → Customize toolbox) to reorder and hide tools, and to add menu tools such as Measure, Stamp, Puppet warp, Rotation centre or Hand.
+- **Transform each** (Object → Transform → Transform each…, Ctrl+Alt+Shift+D): scale, rotate and move every selected object around its own centre, with random size, rotation and position variation. It previews live.
+- **Align and distribute:** align to the selection, the page, or a key object (the first selected one, which stays put). Distribute with spacing gives an exact gap.
+- **Select same:** fill, outline, either colour, whole appearance, effects, kind of object, opacity and blend, size, or name.
+- **Text styles:** save a text's look (font, size, colours, outline, effects…) under a name in Properties, and apply it to other text.
+- **Palettes:** from the ⋯ beside Swatches in the colour picker:
+  - import GIMP .gpl, .hex or .txt palettes;
+  - export the swatches as .gpl (Krita, Inkscape, Aseprite and GIMP read it);
+  - add every colour the artwork uses.
+- **Custom pen pressure:** in the Precision popover, set the response curve, the lightest touch's size, and how hard you press for full size.
+- **Snapping settings:** View → Snap to: object edges, centres, page, guides; and the snap distance.
 - **Effect costumes (custom effects):** Effects → Custom → New effect costume…
   - **What it is:** a costume whose recipe of steps is a custom effect. Use it on any object like a built-in effect; edit the costume and every object using it updates.
   - **Steps:**

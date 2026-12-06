@@ -2,12 +2,13 @@ import { h, iconBtn, menu, MenuItem, numInput, slider, select, segmented, checkb
 import { fastJSON } from '../fastjson';
 import { store } from '../store';
 import { I } from './icons';
-import { tools } from '../tools/tool';
+import { tools, toolOrder } from '../tools/tool';
 import { stage, fit, zoomAt, zoomTo, posListeners, overlayExtras, hitTest, isPressed, cursorUpdate, requestOverlay, renderDoc, stageRect, stageLocal, viewRotation, wheelHooks } from '../canvas';
-import { commands, run, shortcutFor, keysFor, keyLabel, eventKey, cmdMap, rebuildKeyIndex, applyPaintsToSelection, registerToolCommands, KEYMAP_PRESETS, applyKeymapPreset } from '../commands';
+import { isRecording, actionsList, commands, run, shortcutFor, keysFor, keyLabel, eventKey, cmdMap, rebuildKeyIndex, applyPaintsToSelection, registerToolCommands, KEYMAP_PRESETS, applyKeymapPreset } from '../commands';
 import { paintCss, paintPicker } from './colorpicker';
 import { toast } from '../ops';
 import { normHex } from '../color';
+import { snapTargets } from '../snap';
 import { customFx } from '../effects';
 import { openToolWheel, openProjectWheel } from './wheel';
 import { paintButton, propsEl, layersEl, historyEl, renderProps, renderLayers, renderHistory } from './panels';
@@ -36,9 +37,38 @@ import { setSegments, alignPoints, distributePoints, setNodeType, deleteSelected
 // Even-sized groups so the two-column grid never leaves a lone tool in a row.
 const TOOL_ORDER = ['select', 'direct', 'brush', 'pencil', 'eraser', 'fill', 'text', 'line', 'pen', 'eyedropper', 'rect', 'ellipse', 'polygon', 'star', 'shapeBuilder', 'width', 'shade', 'lassoFill', 'colorSpot', 'spray', 'patternBrush', 'gradient', 'blend', 'smooth', 'knife', 'perspective', 'zoom'];
 const TOOL_SEP_BEFORE = new Set(['rect', 'shade']);
+/** The toolbox as the user arranged it (Preferences → Customize toolbox), else the built-in order. */
+function toolboxOrder(): string[] {
+  const tb = (store.prefs as any).toolbox as { order: string[]; hidden: string[] } | undefined;
+  if (!tb) return TOOL_ORDER;
+  const known = tb.order.filter(id => tools[id]);
+  // tools added in a later version show up at their usual place
+  for (const id of TOOL_ORDER) if (!known.includes(id) && !tb.hidden.includes(id)) known.splice(Math.min(known.length, TOOL_ORDER.indexOf(id)), 0, id);
+  return known.filter(id => !tb.hidden.includes(id));
+}
+/** Every tool, in toolbox order, then the ones not shown (menu tools like Measure can be added). */
+function toolboxDialog(onChange: () => void) {
+  const P = store.prefs as any;
+  const all = [...new Set([...toolboxOrder(), ...TOOL_ORDER, ...toolOrder])].filter(id => tools[id] && tools[id].label);
+  const shown = new Set(toolboxOrder());
+  let order = all;
+  const save = () => { P.toolbox = { order: order.filter(id => shown.has(id)), hidden: order.filter(id => !shown.has(id)) }; store.savePrefs(); onChange(); render(); };
+  const list = h('div', { class: 'tb-list' });
+  const render = () => {
+    list.replaceChildren(...order.map((id, i) => h('div', { class: 'tb-row' + (shown.has(id) ? '' : ' off') },
+      h('span', { class: 'tb-ic', html: tools[id].icon }),
+      checkbox(shown.has(id), tools[id].label + (TOOL_ORDER.includes(id) ? '' : ' (menu tool)'), v => { if (v) shown.add(id); else shown.delete(id); save(); }),
+      h('span', { class: 'grow' }),
+      h('button', { class: 'mini-btn', disabled: i === 0 ? true : undefined, onclick: () => { [order[i - 1], order[i]] = [order[i], order[i - 1]]; order = [...order]; save(); } }, '↑'),
+      h('button', { class: 'mini-btn', disabled: i === order.length - 1 ? true : undefined, onclick: () => { [order[i + 1], order[i]] = [order[i], order[i + 1]]; order = [...order]; save(); } }, '↓'))));
+  };
+  render();
+  modal('Customize toolbox', h('div', null, h('p', { class: 'para dim' }, 'Tick the tools you want in the toolbox and order them. Menu tools (Measure, Stamp, Puppet warp, Rotation centre, Hand…) can be added too. Hidden tools still work from their shortcuts, menus and the quick wheels.'), list,
+    h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => { delete P.toolbox; store.savePrefs(); onChange(); order = [...new Set([...TOOL_ORDER, ...toolOrder])].filter(id => tools[id] && tools[id].label); shown.clear(); TOOL_ORDER.forEach(x => shown.add(x)); render(); } }, 'Reset'))), [{ label: 'Done', primary: true }]);
+}
 /** The settings a tool preset remembers, per tool (colours and outline width are always included). */
 const PRESET_KEYS: Record<string, string[]> = {
-  brush: ['brushSize', 'brushSmoothing', 'brushTaper', 'brushPressure', 'brushTip', 'brushNib', 'nibAngle', 'nibThin', 'brushMerge', 'brushInside', 'brushBehind', 'stabilizers', 'pressureCurve', 'symmetry', 'symmetryN'],
+  brush: ['brushSize', 'brushSmoothing', 'brushTaper', 'brushPressure', 'brushTip', 'brushNib', 'nibAngle', 'nibThin', 'brushMerge', 'brushInside', 'brushBehind', 'stabilizers', 'pressureCurve', 'pressureGamma', 'pressureMin', 'pressureMax', 'symmetry', 'symmetryN'],
   pencil: ['pencilWidth', 'pencilSmoothing', 'brushBehind', 'stabilizers', 'symmetry', 'symmetryN'],
   eraser: ['eraserSize', 'eraserMode', 'eraserWhat', 'stabilizers'],
   shade: ['shadeSize', 'shadeMode', 'shadeAmount', 'shadeAcross', 'shadeUnified'],
@@ -59,10 +89,12 @@ export function buildApp(root: HTMLElement) {
   const menus: Record<string, () => MenuItem[]> = {
     File: () => [c('file.new'), c('file.open'), c('file.save'), c('file.saveAs'), sep(), c('file.import'), c('file.addFont'), sep(), c('file.export'),
       { label: 'Quick export PNG', sub: [c('file.export1k'), c('file.export2k'), c('file.export3k'), c('file.export4k')] }, c('file.exportSvg'), c('file.copyPng'), sep(), { label: 'Scratch / TurboWarp', sub: [c('file.exportSprite3'), c('file.exportSprite3Png'), c('file.importSprite3'), sep(), c('file.spriteSheet'), c('page.importSheet'), sep(), c('page.tween'), c('page.fromSelection'), c('page.rotationCentre')] }, sep(), c('page.size'), c('doc.resolution'), c('page.new'), c('page.duplicate'), c('page.delete')],
-    Edit: () => [c('edit.undo'), c('edit.redo'), sep(), c('edit.cut'), c('edit.copy'), c('edit.paste'), c('edit.pasteInPlace'), c('edit.duplicate'), c('edit.delete'), sep(), c('edit.selectAll'), c('edit.deselect'), c('edit.invert'), c('edit.sameFill'), c('edit.sameStroke'), sep(), c('fx.copy'), c('fx.paste'), sep(), c('app.prefs'), c('app.wheels')],
+    Edit: () => [c('edit.undo'), c('edit.redo'), sep(), c('edit.cut'), c('edit.copy'), c('edit.paste'), c('edit.pasteInPlace'), c('edit.duplicate'), c('edit.delete'), sep(), c('edit.selectAll'), c('edit.deselect'), c('edit.invert'), { label: 'Select same', sub: [c('edit.sameFill', 'Fill'), c('edit.sameStroke', 'Outline'), c('edit.sameColour', 'Colour (fill or outline)'), c('edit.sameLook', 'Whole appearance'), c('edit.sameEffects', 'Effects'), c('edit.sameKind', 'Kind of object'), c('edit.sameOpacity', 'Opacity & blend'), c('edit.sameSize', 'Size'), c('edit.sameName', 'Name')] }, sep(),
+      { label: 'Actions', sub: [{ label: isRecording() ? '■ Stop recording' : '● Record action', run: () => run('action.record') }, c('action.manage'), ...(actionsList().length ? [sep()] : []), ...actionsList().map(a => c('action.' + a.id, a.name))] }, sep(), c('fx.copy'), c('fx.paste'), sep(), c('app.prefs'), c('app.wheels')],
     Object: () => [c('obj.group'), c('obj.ungroup'), sep(), { label: 'Arrange', sub: [c('obj.front'), c('obj.forward'), c('obj.backward'), c('obj.back')] },
-      { label: 'Align', sub: ['left', 'hcenter', 'right', 'top', 'vcenter', 'bottom'].map(k => c('align.' + k)).concat([sep(), c('align.distH'), c('align.distV'), c('align.center')]) },
-      { label: 'Transform', sub: [c('obj.flipH'), c('obj.flipV'), c('obj.rotCW'), c('obj.rotCCW'), c('obj.bake'), sep(), c('obj.puppet'), c('obj.perspPlane')] },
+      { label: 'Align', sub: ['left', 'hcenter', 'right', 'top', 'vcenter', 'bottom'].map(k => c('align.' + k)).concat([sep(), c('align.distH'), c('align.distV'), c('align.spacing'), c('align.center'), sep(),
+        ...([['selection', 'Align to selection'], ['page', 'Align to page'], ['key', 'Align to key object (first selected)']] as const).map(([v, l]) => ({ label: l, checked: ((store.opts as any).alignTo || 'selection') === v, run: () => { (store.opts as any).alignTo = v; store.savePrefs(); } }))]) },
+      { label: 'Transform', sub: [c('obj.transformEach'), sep(), c('obj.flipH'), c('obj.flipV'), c('obj.rotCW'), c('obj.rotCCW'), c('obj.bake'), sep(), c('obj.puppet'), c('obj.perspPlane')] },
       sep(), c('obj.repeat'), c('obj.radial'), c('obj.alongPath'), c('obj.blendPath'), c('obj.stamp'), sep(), c('obj.clip'), c('obj.clipGroup'), sep(), c('obj.lock'), c('obj.unlockAll'), c('obj.hide'), c('obj.showAll'), sep(), c('obj.rasterize'),
       { label: 'Layer', sub: [c('layer.new'), c('layer.duplicate'), c('layer.mergeDown'), c('layer.delete')] },
       sep(), { label: 'Symbols', sub: [c('symbol.make'), c('symbol.edit'), c('symbol.detach'), sep(), ...(symbolPages().length ? symbolPages().map(pg => ({ label: 'Insert “' + pg.name + '”', run: () => insertSymbol(pg.id) })) : [{ label: 'No symbols yet', disabled: true }])] },
@@ -80,7 +112,9 @@ export function buildApp(root: HTMLElement) {
       { label: 'Custom (effect costumes)', sub: [...customFx.list().map(x => ({ label: x.name, disabled: !store.selection.length, run: () => { store.selected().forEach(i => i.fx.push(customFx.make(x.id))); store.commit('Add ' + x.name); } })), ...(customFx.list().length ? [sep()] : []), c('fx.newCostume')] },
       sep(), c('fx.clear'), c('fx.copy'), c('fx.paste'), c('fx.stackToCostume')],
     View: () => [c('view.zoomIn'), c('view.zoomOut'), c('view.fit'), c('view.actual'), c('view.selection'), sep(),
-      { ...c('view.grid'), checked: store.prefs.showGrid }, { ...c('view.snapGrid'), checked: store.prefs.snapGrid }, { ...c('view.snapObj'), checked: store.prefs.snapObjects }, { ...c('view.snapPixel'), checked: store.prefs.snapPixel }, sep(),
+      { ...c('view.grid'), checked: store.prefs.showGrid }, { ...c('view.snapGrid'), checked: store.prefs.snapGrid }, { ...c('view.snapObj'), checked: store.prefs.snapObjects }, { ...c('view.snapPixel'), checked: store.prefs.snapPixel },
+      { label: 'Snap to', sub: [...([['edges', 'Object edges'], ['centres', 'Object centres'], ['page', 'Page edges & centre'], ['guides', 'Guides']] as const).map(([k, l]) => ({ label: l, checked: (snapTargets() as any)[k], run: () => { const P = store.prefs as any; P.snapTo = { ...snapTargets(), [k]: !(snapTargets() as any)[k] }; store.savePrefs(); } })),
+        sep(), ...[3, 6, 10, 16].map(d => ({ label: `Snap within ${d} px`, checked: ((store.prefs as any).snapDist ?? 6) === d, run: () => { (store.prefs as any).snapDist = d; store.savePrefs(); } }))] }, sep(),
       { ...c('view.outline'), checked: store.prefs.outlineView }, { ...c('view.dim'), checked: store.prefs.dimOutside }, { ...c('view.panels'), checked: !store.prefs.dockCollapsed }, { ...c('pref.returnToSelect'), checked: store.prefs.returnToSelect }, { ...c('view.rulers'), checked: store.prefs.rulers }, { ...c('anim.onion'), checked: store.prefs.onion }, c('anim.play'), { label: 'Lock guides', checked: store.prefs.guidesLocked, run: () => { store.prefs.guidesLocked = !store.prefs.guidesLocked; store.savePrefs(); } }, c('view.clearGuides'), c('view.measure'), sep(), { label: 'Turn view', sub: [c('view.rotLeft'), c('view.rotRight'), c('view.rotReset'), { label: 'Shift+Space+drag turns freely', disabled: true }] }, { ...c('view.flip'), checked: viewRotation().flip }, { label: 'Navigator when zoomed in', checked: store.prefs.navigator, run: () => { store.prefs.navigator = !store.prefs.navigator; store.savePrefs(); store.emit('prefs'); } }, { label: 'Pixel grid at high zoom', checked: store.prefs.pixelGrid, run: () => { store.prefs.pixelGrid = !store.prefs.pixelGrid; store.savePrefs(); requestOverlay(); } }, sep(),
       { label: 'Theme', sub: [{ label: 'Dark', checked: store.prefs.theme === 'dark', run: () => setTheme('dark') }, { label: 'Light', checked: store.prefs.theme === 'light', run: () => setTheme('light') }] },
       { label: 'Accent', sub: (['red', 'purple', 'blue', 'green'] as const).map(a => ({ label: a[0].toUpperCase() + a.slice(1), checked: store.prefs.accent === a, run: () => { store.prefs.accent = a; store.savePrefs(); applyTheme(); } })) }],
@@ -168,12 +202,21 @@ export function buildApp(root: HTMLElement) {
   // ---------------- toolbox ----------------
   const toolbox = h('div', { class: 'toolbox', role: 'toolbar', 'aria-label': 'Tools' });
   const toolBtns = new Map<string, HTMLElement>();
-  for (const id of TOOL_ORDER) {
-    const t = tools[id]; if (!t) continue;
-    const b = h('button', { class: 'tool', 'data-tip': t.label, 'data-key': shortcutFor('tool.' + id), 'data-tip-side': 'right', html: t.icon, 'aria-label': t.label, onclick: () => store.setTool(id) });
-    if (TOOL_SEP_BEFORE.has(id)) toolbox.append(h('div', { class: 'tool-sep' }));
-    toolBtns.set(id, b); toolbox.append(b);
-  }
+  // the toolbox can be rearranged, trimmed and extended (Preferences → Customize toolbox, or right-click it)
+  const renderToolbox = () => {
+    toolbox.innerHTML = ''; toolBtns.clear();
+    for (const id of toolboxOrder()) {
+      const t = tools[id]; if (!t) continue;
+      const b = h('button', { class: 'tool', 'data-tip': t.label, 'data-key': shortcutFor('tool.' + id), 'data-tip-side': 'right', html: t.icon, 'aria-label': t.label, onclick: () => store.setTool(id) });
+      if (TOOL_SEP_BEFORE.has(id) && !(store.prefs as any).toolbox) toolbox.append(h('div', { class: 'tool-sep' }));
+      b.classList.toggle('on', id === store.tool);
+      toolBtns.set(id, b); toolbox.append(b);
+    }
+  };
+  renderToolbox();
+  (window as any).tpToolboxDialog = () => toolboxDialog(renderToolbox);
+  toolbox.addEventListener('contextmenu', e => { e.preventDefault(); menu({ x: e.clientX, y: e.clientY }, [{ label: 'Customize toolbox…', run: () => toolboxDialog(renderToolbox) }, { label: 'Reset toolbox', run: () => { delete (store.prefs as any).toolbox; store.savePrefs(); renderToolbox(); } }]); });
+  store.on(w => { if (w === 'prefs') { renderToolbox(); document.body.classList.toggle('recording', isRecording()); } });
 
   // ---------------- canvas area ----------------
   const zoomCtl = h('div', { class: 'zoom-ctl' },
@@ -575,14 +618,19 @@ export function buildApp(root: HTMLElement) {
       });
       return h('div', { class: 'mgroup' }, btn);
     };
-    const precision = () => optPop('Precision', [stabOf(t) > 0 && `Steady ${stabOf(t)}`, o.sizeOnScreen && 'Screen size', (o as any).pressureCurve && (o as any).pressureCurve !== 'normal' && ((o as any).pressureCurve === 'soft' ? 'Soft' : 'Firm')], () => {
+    const precision = () => optPop('Precision', [stabOf(t) > 0 && `Steady ${stabOf(t)}`, o.sizeOnScreen && 'Screen size', (o as any).pressureCurve && (o as any).pressureCurve !== 'normal' && ({ soft: 'Soft', firm: 'Firm', custom: 'Custom' } as any)[(o as any).pressureCurve]], () => {
       const val = h('span', { class: 'mlabel' }, String(stabOf(t)));
       // the stabilizer is remembered for each tool
       const setStab = (v: number) => { const m = ((o as any).stabilizers ||= {}) as Record<string, number>; m[t] = v; store.savePrefs(); val.textContent = String(v); };
       return [
         h('div', { class: 'row' }, lbl('Stabilizer'), slider(stabOf(t), 0, 60, 1, setStab), val),
         h('div', { class: 'hint' }, 'The line trails your cursor on a string, smoothing out shaky hands. Great for clean details. Set for this tool only.'),
-        h('div', { class: 'row' }, lbl('Pen pressure'), segmented((o as any).pressureCurve || 'normal', [{ v: 'soft', l: 'Soft' }, { v: 'normal', l: 'Normal' }, { v: 'firm', l: 'Firm' }], v => { (o as any).pressureCurve = v; store.savePrefs(); })),
+        h('div', { class: 'row' }, lbl('Pen pressure'), segmented((o as any).pressureCurve || 'normal', [{ v: 'soft', l: 'Soft' }, { v: 'normal', l: 'Normal' }, { v: 'firm', l: 'Firm' }, { v: 'custom', l: 'Custom' }], v => { (o as any).pressureCurve = v; store.savePrefs(); renderModeBar(); })),
+        // a custom response: how hard you need to press (curve), and the thinnest a light touch makes the line
+        ...((o as any).pressureCurve === 'custom' ? [
+          h('div', { class: 'row' }, lbl('Response'), slider((o as any).pressureGamma ?? 1, 0.25, 3, 0.05, v => { (o as any).pressureGamma = v; store.savePrefs(); }), h('span', { class: 'mlabel' }, 'light ↔ firm')),
+          h('div', { class: 'row' }, lbl('Lightest touch'), slider(((o as any).pressureMin ?? 0) * 100, 0, 90, 1, v => { (o as any).pressureMin = v / 100; store.savePrefs(); }), h('span', { class: 'mlabel' }, '% size')),
+          h('div', { class: 'row' }, lbl('Full size at'), slider(((o as any).pressureMax ?? 1) * 100, 30, 100, 1, v => { (o as any).pressureMax = v / 100; store.savePrefs(); }), h('span', { class: 'mlabel' }, '% pressure'))] : []),
         checkbox(o.sizeOnScreen, 'Keep brush size constant on screen (zoom in for finer strokes)', v => set('sizeOnScreen', v)),
         checkbox(o.brushSimulate, 'Simulate pen pressure from mouse speed', v => set('brushSimulate', v)),
       ];

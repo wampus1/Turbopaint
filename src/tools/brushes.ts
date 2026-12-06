@@ -26,7 +26,15 @@ function stabStart(e: PEvt) { lazy = { x: e.x, y: e.y }; penInput = e.pointerTyp
 /** The stabilizer is set per tool (a steady pencil for line art, a loose brush for colouring). */
 export function stabOf(tool = store.tool): number { const m = (store.opts as any).stabilizers as Record<string, number> | undefined; return m && m[tool] !== undefined ? m[tool] : store.opts.stabilizer; }
 /** Pen pressure through the chosen response (soft: light touches count more; firm: you need to press harder). */
-export function pr(p: number): number { const c = (store.opts as any).pressureCurve as string | undefined; return c === 'soft' ? Math.pow(p, 0.55) : c === 'firm' ? Math.pow(p, 1.8) : p; }
+export function pr(p: number): number {
+  const o = store.opts as any, c = o.pressureCurve as string | undefined;
+  if (c === 'custom') {
+    // custom: full size from "Full size at", the curve's bend from Response, never thinner than "Lightest touch"
+    const t = Math.min(1, p / Math.max(0.05, o.pressureMax ?? 1)), v = Math.pow(t, o.pressureGamma ?? 1), m = o.pressureMin ?? 0;
+    return m + (1 - m) * v;
+  }
+  return c === 'soft' ? Math.pow(p, 0.55) : c === 'firm' ? Math.pow(p, 1.8) : p;
+}
 /** Alt+click with a drawing tool picks the colour under the pointer (fill for brushes, outline for the pencil). */
 function pickColorAt(e: PEvt, which: 'fill' | 'stroke'): boolean {
   const id = hitTest(e.sx, e.sy, { deep: true });
@@ -1193,3 +1201,4 @@ registerTool(sprayTool);
 registerTool(eraserTool);
 registerTool(knifeTool);
 registerTool(smoothTool);
+(window as any).tpPr = pr;

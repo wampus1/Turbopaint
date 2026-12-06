@@ -22,7 +22,40 @@ export const cmdMap = new Map<string, Command>();
 function add(id: string, label: string, cat: string, keys: string[], run: () => void, when?: () => boolean) {
   const c = { id, label, cat, keys, run, when }; commands.push(c); cmdMap.set(id, c);
 }
-export function run(id: string) { const c = cmdMap.get(id); if (c && (!c.when || c.when())) c.run(); }
+export function run(id: string) {
+  const c = cmdMap.get(id);
+  if (c && (!c.when || c.when())) { if (recording && recordable(id)) recording.push(id); c.run(); }
+}
+// ---------- actions (recorded command sequences) ----------
+export interface Action { id: string; name: string; steps: string[]; each?: boolean }
+let recording: string[] | null = null;
+export const isRecording = () => !!recording;
+const recordable = (id: string) => !/^(action\.|app\.|help\.)/.test(id) && id !== 'edit.undo' && id !== 'edit.redo';
+export const actionsList = (): Action[] => ((store.prefs as any).actions ||= []);
+/** Runs an action: once, or once per selected object; it's undone as one step. */
+export function runAction(a: Action) {
+  const from = store.undoCount;
+  const once = () => { for (const s of a.steps) run(s); };
+  if (a.each && store.selection.length > 1) { const ids = store.selection.slice(); for (const id of ids) { if (!store.get(id)) continue; store.select([id]); once(); } }
+  else once();
+  store.collapseHistory(from, 'Action: ' + a.name);
+}
+/** Each action is a command too: shortcuts, the command palette, menus and the quick wheels can use it. */
+export function registerActions() {
+  for (let i = commands.length - 1; i >= 0; i--) if (commands[i].id.startsWith('action.') && commands[i].id !== 'action.record' && commands[i].id !== 'action.manage') { cmdMap.delete(commands[i].id); commands.splice(i, 1); }
+  for (const a of actionsList()) add('action.' + a.id, 'Action: ' + a.name, 'Actions', [], () => runAction(a));
+  keyIndex = null;
+}
+function toggleRecording() {
+  if (!recording) { recording = []; store.emit('prefs'); (window as any).tpToast?.('Recording an action: use menu commands, shortcuts or the quick wheels, then Stop recording'); return; }
+  const steps = recording; recording = null; store.emit('prefs');
+  if (!steps.length) { (window as any).tpToast?.('Nothing was recorded'); return; }
+  void import('./ui/dialogs').then(m => m.promptDialog('Name this action', `Action ${actionsList().length + 1}`, name => {
+    actionsList().push({ id: Math.random().toString(36).slice(2, 8), name: name || 'Action', steps });
+    store.savePrefs(); registerActions(); store.emit('prefs');
+    (window as any).tpToast?.(`Saved: ${steps.length} step${steps.length > 1 ? 's' : ''}. Find it in Edit → Actions, the command palette and the wheel settings`);
+  }));
+}
 (window as any).tpRun = run;
 export const keysFor = (id: string) => (store.prefs.keys[id] ?? cmdMap.get(id)?.keys ?? []);
 export function keyLabel(k: string) {
@@ -66,6 +99,13 @@ add('edit.deselect', 'Deselect', 'Edit', ['mod+shift+a'], () => store.deselect()
 add('edit.invert', 'Invert selection', 'Edit', ['mod+shift+i'], () => ops.invertSelection());
 add('edit.sameFill', 'Select same fill', 'Edit', [], () => ops.selectSame('fill'), has);
 add('edit.sameStroke', 'Select same outline', 'Edit', [], () => ops.selectSame('stroke'), has);
+add('edit.sameColour', 'Select same colour (fill or outline)', 'Edit', [], () => ops.selectSame('colour'), has);
+add('edit.sameKind', 'Select same kind of object', 'Edit', [], () => ops.selectSame('kind'), has);
+add('edit.sameEffects', 'Select same effects', 'Edit', [], () => ops.selectSame('effects'), has);
+add('edit.sameLook', 'Select same appearance (colours, outline, effects…)', 'Edit', [], () => ops.selectSame('look'), has);
+add('edit.sameOpacity', 'Select same opacity & blend', 'Edit', [], () => ops.selectSame('opacity'), has);
+add('edit.sameName', 'Select same name', 'Edit', [], () => ops.selectSame('name'), has);
+add('edit.sameSize', 'Select same size', 'Edit', [], () => ops.selectSame('size'), has);
 
 // ---------- object ----------
 add('obj.group', 'Group', 'Object', ['mod+g'], () => ops.group(), has);
@@ -92,6 +132,8 @@ for (const [k, l, key] of [['left', 'Align left', 'alt+a'], ['hcenter', 'Align h
   add('align.' + k, l, 'Align', [key], () => ops.align(k), has);
 add('align.distH', 'Distribute horizontally', 'Align', ['alt+shift+h'], () => ops.distribute('h'), () => store.selection.length > 2);
 add('align.distV', 'Distribute vertically', 'Align', ['alt+shift+v'], () => ops.distribute('v'), () => store.selection.length > 2);
+add('align.spacing', 'Distribute with spacing…', 'Align', [], () => dlg.distributeGapDialog(), () => store.selection.length > 1);
+add('obj.transformEach', 'Transform each…', 'Object', ['mod+alt+shift+d'], () => dlg.transformEachDialog(), has);
 add('align.center', 'Centre on page', 'Align', ['alt+c'], () => { ops.align('hcenter', true); ops.align('vcenter', true); }, has);
 
 // ---------- path ----------
@@ -170,6 +212,8 @@ add('view.rotLeft', 'Turn view left', 'View', ['alt+,'], () => { setViewRotation
 add('view.rotRight', 'Turn view right', 'View', ['alt+.'], () => { setViewRotation(Math.round(viewRotation().deg / 15) * 15 + 15); ops.toast(`View ${Math.round(viewRotation().deg)}°`); });
 add('view.rotReset', 'Reset view rotation and flip', 'View', ['alt+0'], () => setViewRotation(0, false));
 add('view.flip', 'Flip view horizontally', 'View', ['alt+f'], () => { setViewRotation(viewRotation().deg, !viewRotation().flip); ops.toast(viewRotation().flip ? 'View flipped (the drawing is unchanged)' : 'View flip off'); });
+add('action.record', 'Record action / stop recording', 'Actions', [], () => toggleRecording());
+add('action.manage', 'Manage actions…', 'Actions', [], () => { void import('./ui/actionsui').then(m => m.actionsDialog()); });
 add('app.wheels', 'Customize quick wheels…', 'Edit', [], () => { void import('./ui/wheelprefs').then(m => m.wheelPrefsDialog()); });
 add('view.measure', 'Measure', 'View', [], () => store.setTool('measure'));
 add('page.toggleLast', 'Switch to previous page', 'Page', ['`'], () => pat.togglePreviousPage());
@@ -226,6 +270,15 @@ add('view.uiReset', 'Reset interface size & panels', 'View', [], () => { store.p
 add('view.theme', 'Toggle light / dark theme', 'View', [], () => { store.prefs.theme = store.prefs.theme === 'dark' ? 'light' : 'dark'; store.savePrefs(); store.emit('theme'); });
 
 // ---------- colour ----------
+add('color.importPalette', 'Import palette (.gpl, .hex, .txt)…', 'Colour', [], async () => {
+  const [f] = await io.pickFile('.gpl,.hex,.txt,.pal,text/plain'); if (!f) return;
+  const cols = ops.parsePalette(await f.text());
+  if (!cols.length) { ops.toast('No colours found in that file'); return; }
+  store.doc.swatches = [...new Set([...store.doc.swatches, ...cols])]; store.commit('Import palette'); ops.toast(`${cols.length} colours added to the swatches`);
+});
+add('color.exportPalette', 'Export swatches as palette (.gpl)', 'Colour', [], () => { if (!store.doc.swatches.length) { ops.toast('No swatches yet'); return; } io.download(`${store.doc.name || 'TurboPaint'} palette.gpl`, ops.paletteGpl(store.doc.name || 'TurboPaint', store.doc.swatches)); });
+add('color.paletteFromArt', 'Swatches from colours in use', 'Colour', [], () => { const cols = ops.coloursInUse(); store.doc.swatches = [...new Set([...store.doc.swatches, ...cols])]; store.commit('Swatches from artwork'); ops.toast(`${cols.length} colours from the ${store.selection.length ? 'selection' : 'costume'}`); });
+add('color.clearSwatches', 'Clear swatches', 'Colour', [], () => { store.doc.swatches = []; store.commit('Clear swatches'); });
 add('color.swap', 'Swap fill and outline', 'Colour', ['x'], () => { [store.fill, store.stroke] = [store.stroke, store.fill]; if (store.fill.t === 'none' && store.stroke.t === 'none') store.stroke = { t: 'solid', c: '#000000ff' }; applyPaintsToSelection(); store.emit('paint'); });
 add('color.default', 'Default colours', 'Colour', ['d'], () => { store.fill = { t: 'solid', c: '#9966ffff' }; store.stroke = { t: 'solid', c: '#000000ff' }; store.strokeWidth = 4; store.emit('paint'); });
 add('color.noFill', 'No fill', 'Colour', ['/'], () => { store.fill = { t: 'none' }; applyPaintsToSelection(); store.emit('paint'); });
@@ -389,3 +442,4 @@ export function applyKeymapPreset(name: string) {
   for (const c of commands) if (!p.keys[c.id]) { const ks = c.keys.filter(k => used.has(k)); if (ks.length) store.prefs.keys[c.id] = c.keys.filter(k => !used.has(k)); }
   store.savePrefs(); rebuildKeyIndex(); store.emit('keys');
 }
+registerActions();
