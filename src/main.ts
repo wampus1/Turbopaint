@@ -9,6 +9,7 @@ import './tools/text';
 import './tools/advanced';
 import './tools/detail';
 import './tools/extra';
+import { mountSpineHandles } from './tools/spine';
 import './commands';
 import { buildApp } from './ui/app';
 import { registerDocFonts } from './ui/fonts';
@@ -22,6 +23,7 @@ import { mountPrintGuides } from './print';
 mountPrintGuides();
 import { mountLightHandles } from './ui/lighthandles';
 mountLightHandles();
+mountSpineHandles();
 
 // show the selection outline while drawing with other tools
 overlayExtras.push(() => (store.tool === 'select' || store.tool === 'direct' || store.tool === 'gradient' ? '' : selectionOverlay(null, false)));
@@ -74,3 +76,11 @@ import { newEffect as newFx } from './effects';
 
 // drawing without graphics acceleration is much slower: say so once per launch, and where to look
 if (gpu.software) setTimeout(() => (window as any).tpToast?.('Graphics acceleration is off, so TurboPaint is drawing on the CPU, which is much slower. Updating or enabling your graphics driver helps most.'), 1500);
+// a soloed effect that was deleted (or undone away) would leave every effect hidden: stop soloing then
+import { viewState } from './render';
+store.on(w => {
+  if (w !== 'history' || !viewState.solo) return;
+  const id = viewState.solo;
+  const has = (items: modelApi.Item[]): boolean => items.some(it => it.fx.some(e => e.id === id) || (it.type === 'group' && has(it.children)));
+  if (!store.doc.pages.some(p => p.layers.some(l => l.fx.some(e => e.id === id) || has(l.items)))) { viewState.solo = ''; store.live(); store.emit('prefs'); }
+});

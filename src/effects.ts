@@ -61,6 +61,8 @@ export const EFFECTS: EffectDef[] = [
       R('reach', 'Source size %', 2, 150), R('length', 'Length %', 5, 98), C('color', 'Colour'), R('intensity', 'Intensity', 0, 5, 0.05), R('quality', 'Smoothness', 3, 7), R('soft', 'Softness', 0, 20, 0.25), SEL('mode', 'Mode', ['over', 'inside'])] },
   { type: 'glowOrb', label: 'Glow Orb (lamp, sun, magic)', group: 'Light', defaults: { x: 50, y: 40, size: 4, core: 0.6, haze: 0.6, color: '#ffc870', intensity: 1, mode: 'over' },
     params: [R('x', 'X %', -50, 150), R('y', 'Y %', -50, 150), R('size', 'Size %', 0.2, 40, 0.1), R('core', 'Hot core', 0, 1, 0.01), R('haze', 'Haze', 0, 2, 0.01), C('color', 'Colour'), R('intensity', 'Intensity', 0, 3, 0.05), SEL('mode', 'Mode', ['over', 'inside'])] },
+  { type: 'haze', label: 'Depth Haze (distance)', group: 'Light', defaults: { amount: 0.35, color: '#c9d6e6' },
+    params: [R('amount', 'Distance', 0, 1, 0.01), C('color', 'Haze colour')] },
   { type: 'colorGrade', label: 'Colour Grade (split tone)', group: 'Light', defaults: { shadows: '#24325a', highlights: '#ffd39a', balance: 0, strength: 0.5, mode: 'soft light' },
     params: [C('shadows', 'Shadows'), C('highlights', 'Highlights'), R('balance', 'Balance', -1, 1, 0.01), R('strength', 'Strength', 0, 1, 0.01), SEL('mode', 'Mode', ['soft light', 'overlay', 'colour', 'multiply & screen'])] },
   { type: 'outline', label: 'Outline', group: 'Stylize', defaults: { width: 3, color: '#000000', opacity: 1 },
@@ -238,6 +240,12 @@ export function effectBody(e: Effect, cur: string, r: string, origin = { x: 0, y
       const sl = (c * b).toFixed(3), ic = (0.5 - 0.5 * c).toFixed(3);
       s += `<feColorMatrix in="${cur}" type="hueRotate" values="${n(p.hue)}" result="${t('h')}"/><feColorMatrix in="${t('h')}" type="saturate" values="${n(p.sat)}" result="${t('s')}"/>`
         + `<feComponentTransfer in="${t('s')}" result="${r}"><feFuncR type="linear" slope="${sl}" intercept="${ic}"/><feFuncG type="linear" slope="${sl}" intercept="${ic}"/><feFuncB type="linear" slope="${sl}" intercept="${ic}"/></feComponentTransfer>`; break;
+    }
+    case 'haze': {
+      // atmospheric perspective: colours (not alpha) fade towards the haze colour with distance
+      const o = Math.max(0, Math.min(1, n(p.amount)));
+      s += flood(p.color as string, 1, t('f')) + `<feComposite in="${t('f')}" in2="${cur}" operator="in" result="${t('c')}"/>`
+        + `<feComposite in="${t('c')}" in2="${cur}" operator="arithmetic" k1="0" k2="${o}" k3="${1 - o}" k4="0" result="${r}"/>`; break;
     }
     case 'colorOverlay': {
       const o = n(p.opacity);

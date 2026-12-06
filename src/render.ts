@@ -8,6 +8,14 @@ import { bakedLight, Baked } from './lightraster';
 import { widthOutlineD } from './width';
 import { parseColor } from './color';
 import { HEAVY, patternBitmap } from './patternraster';
+import { resolveLinks, pageLights, lightsSig, treeLinked } from './lightsrc';
+
+/**
+ * Editor view checks (never in exports or thumbnails): 'sil' draws every object flat dark (silhouette view);
+ * `solo` shows only one effect (all others are off everywhere) so its result can be judged on its own.
+ */
+export const viewState = { sil: false, solo: '' };
+const viewSig = () => (viewState.sil ? 'S' : '') + (viewState.solo ? 'X' + viewState.solo : '');
 
 export interface RenderOpts { /** ids that may have changed in a hinted live update; other cached objects are reused without checking */ check?: Set<string> | null; /** canvas only: reuse each object's markup while its data and this context key are unchanged */ cache?: string; /** previews (thumbnails, navigator): skip filter effects, which are invisible at that size and costly */ lite?: boolean; exportMode?: boolean; outline?: boolean; only?: Set<string> | null; hidden?: Set<string>; noSync?: boolean; /** thumbnails: drop path points closer than this (world units) */ decimate?: number; /** tiles: the rectangle (in an item's own coordinates) its geometry can be clipped to, or null */ clipTo?: (it: Item) => { x: number; y: number; w: number; h: number; tol?: number } | null; /** tiles: draw only the objects (with their shading runs) this returns true for */ cull?: (it: Item) => boolean; /** thumbnails/navigator: draw heavy patterns from their bitmaps even in export markup */ preview?: boolean }
 
@@ -57,10 +65,10 @@ const ctxMemo = new Map<string, { epoch: number; doc: Doc; k: string }>();
 export function renderContextKey(doc: Doc, outline: boolean): string {
   // the same until the drawing changes (it stringifies the whole pattern/symbol/brush library)
   const m = ctxMemo.get(outline ? 'o' : 'n');
-  if (m && m.doc === doc && m.epoch === dataEpoch() && dataEpoch() >= 0) return m.k;
+  if (m && m.doc === doc && m.epoch === dataEpoch() && dataEpoch() >= 0) return m.k + viewSig();
   const k = renderContextKey0(doc, outline);
   ctxMemo.set(outline ? 'o' : 'n', { epoch: dataEpoch(), doc, k });
-  return k;
+  return k + viewSig();
 }
 function renderContextKey0(doc: Doc, outline: boolean): string {
   const lib = doc.pages.filter(p => p.pattern || p.symbol || p.brush || p.effect); // (effect costumes: editing one updates every object using it)
@@ -120,14 +128,17 @@ class Ctx {
   constructor(public doc: Doc, public o: RenderOpts) { if (!o.noSync) syncDocPatterns(doc); }
   paint(p: Paint, id: string): { v: string; op?: number } {
     if (p.t === 'none') return { v: 'none' };
+    if (this.sil) return { v: '#15161c' };
     if (p.t === 'solid') { const c = parseColor(p.c); return { v: `rgb(${c.r | 0},${c.g | 0},${c.b | 0})`, op: c.a }; }
     if (p.t === 'pattern') return { v: `url(#${this.patternDef(p, id)})`, op: p.o ?? 1 };
     const stops = [...p.stops].sort((a, b) => a.o - b.o).map(s => {
       const c = parseColor(s.c);
       return `<stop offset="${s.o}" stop-color="rgb(${c.r | 0},${c.g | 0},${c.b | 0})" stop-opacity="${c.a.toFixed(3)}"/>`;
     }).join('');
-    if (p.t === 'linear') this.defs.push(`<linearGradient id="${id}" x1="${p.x1}" y1="${p.y1}" x2="${p.x2}" y2="${p.y2}">${stops}</linearGradient>`);
-    else this.defs.push(`<radialGradient id="${id}" cx="${p.x1}" cy="${p.y1}" r="${Math.hypot(p.x2 - p.x1, p.y2 - p.y1) || 0.5}" fx="${p.x1}" fy="${p.y1}">${stops}</radialGradient>`);
+    // gt: one gradient spread across several objects (its 0..1 box mapped into this object's space)
+    const sp = p.gt ? ` gradientUnits="userSpaceOnUse" gradientTransform="matrix(${p.gt.map(v => +v.toFixed(5)).join(' ')})"` : '';
+    if (p.t === 'linear') this.defs.push(`<linearGradient id="${id}"${sp} x1="${p.x1}" y1="${p.y1}" x2="${p.x2}" y2="${p.y2}">${stops}</linearGradient>`);
+    else this.defs.push(`<radialGradient id="${id}"${sp} cx="${p.x1}" cy="${p.y1}" r="${Math.hypot(p.x2 - p.x1, p.y2 - p.y1) || 0.5}" fx="${p.x1}" fy="${p.y1}">${stops}</radialGradient>`);
     return { v: `url(#${id})` };
   }
   private symDone = new Set<string>();
@@ -206,12 +217,46 @@ class Ctx {
   common(it: { id: string; opacity: number; blend: string; fx: Effect[]; visible: boolean }, extra = '', place?: { x: number; y: number; w: number; h: number } | null): string {
     let a = '';
     if (this.o.outline) return a;
+    if (this.sil) return (it as any).type === 'image' ? ' style="filter:brightness(0)"' : '';
     if (it.opacity < 1) a += ` opacity="${it.opacity}"`;
     if (it.blend && it.blend !== 'normal') a += ` style="mix-blend-mode:${it.blend}${extra}"`;
     else if (extra) a += ` style="${extra.slice(1)}"`;
+    if (it.fx.length && !this.o.lite) it = { ...it, fx: this.liveFx(it.fx, it as any, place) };
     const f = it.fx.length && !this.o.lite ? buildFilter('fx-' + it.id, it.fx, it.fx.some(e => e.on && (e.type === 'pattern' || e.type === 'pixelate' || e.type === 'halftone' || e.type === 'custom')) ? localOrigin(it as any) : undefined, fxBox(it as any), place ?? (it.fx.some(e => e.on && PLACED.has(e.type)) ? placeBox(it as Item) : null)) : '';
     if (f) { this.defs.push(f); a += ` filter="url(#fx-${it.id})"`; }
     return a;
+  }
+  /** silhouette view: everything flat dark, no effects */
+  get sil() { return viewState.sil && !this.o.exportMode && !this.o.lite && !this.o.preview && !this.o.outline; }
+  /** Page and page matrix of every object (built once per render, only when linked effects need it). */
+  private placed: Map<string, { page: Page; W: Mat }> | null = null;
+  where(id: string): { page: Page; W: Mat } | null {
+    if (!this.placed) {
+      const map = new Map<string, { page: Page; W: Mat }>();
+      const walk = (page: Page, items: Item[], M: Mat) => { for (const it of items) { const W = mul(M, it.m); map.set(it.id, { page, W }); if (it.type === 'group') walk(page, it.children, W); } };
+      for (const pg of this.doc.pages) for (const l of pg.layers) walk(pg, l.items, [1, 0, 0, 1, 0, 0]);
+      this.placed = map;
+    }
+    return this.placed.get(id) || null;
+  }
+  /** the page being drawn (its light sources drive linked effects) */
+  pageObj: Page | null = null;
+  /**
+   * The effects as drawn: linked ones follow their light source; with an effect soloed (editor only), every
+   * other effect is off.
+   */
+  liveFx(fx: Effect[], it: { id: string; items?: unknown }, place?: { x: number; y: number; w: number; h: number } | null): Effect[] {
+    if (viewState.solo && !this.o.exportMode && !this.o.preview) fx = fx.map(e => (e.on && e.id !== viewState.solo ? { ...e, on: false } : e));
+    if (!fx.some(e => e.on && e.p.link)) return fx;
+    if (it.items) { // a layer: placed on the page
+      const pg = this.pageObj || this.doc.pages.find(p => p.layers.some(l => l.id === it.id));
+      return resolveLinks(fx, pageLights(pg), [1, 0, 0, 1, 0, 0], place || this.pageBox || (pg ? { x: 0, y: 0, w: pg.w, h: pg.h } : null));
+    }
+    const w = this.where(it.id); if (!w) return fx;
+    const item = it as unknown as Item;
+    const box = place || (item.type === 'path' ? fxBox(item) : null) || placeBox(item) || itemBox(item);
+    // W maps the object's own space (inside its transform) to the page
+    return resolveLinks(fx, pageLights(w.page), w.W, box);
   }
   strokeAttrs(it: { stroke: Paint; sw: number; id: string }, extra?: { cap?: string; join?: string; dash?: number[] }) {
     if (this.o.outline) return ` fill="none" stroke="var(--outline-view, #888)" stroke-width="1" vector-effect="non-scaling-stroke"`;
@@ -247,6 +292,8 @@ class Ctx {
         // text on a path depends on the path's shape too
         const tp = (it as any).onPath as string | undefined;
         if (tp) { const f = findWorld(this.doc, tp); if (f) k += '|' + itemSig(f.it) + f.W.join(','); }
+        // effects linked to a light source depend on the light and on where the object is on the page
+        if ((it as Item).fx && treeLinked(it as Item)) { const w = this.where((it as Item).id); if (w) k += '|L' + lightsSig(w.page) + w.W.join(','); }
         epochKeys.set(it, { epoch: dataEpoch(), k });
       }
       this.keys.set(it, k);
@@ -326,8 +373,24 @@ class Ctx {
         if (this.o.exportMode) return `<image${idA}${tr} width="${it.w}" height="${it.h}" preserveAspectRatio="none" href="${this.doc.assets[it.asset] || ''}"${this.common(it, pix)}/>`;
         return `<use${idA}${tr} href="#asset-${it.asset}" width="${it.w}" height="${it.h}"${this.common(it, pix)}/>`;
       }
-      case 'group':
-        return `<g${idA}${tr}${this.common(it)}>${this.list(it.children)}</g>`;
+      case 'group': {
+        // effects scoped to some of the group's parts ("Only on…") are drawn on just those parts, placed on the
+        // group's box so textures and lights run on continuously across them
+        const scoped = !this.o.lite && !this.o.outline && !this.sil ? it.fx.filter(e => e.on && e.p.only) : [];
+        if (!scoped.length) return `<g${idA}${tr}${this.common(it)}>${this.list(it.children)}</g>`;
+        const box = placeBox(it), org = localOrigin(it);
+        const wraps = new Map<string, string[]>();
+        for (const e of scoped) {
+          const fid = `fxs-${it.id}-${e.id}`;
+          const fl = this.liveFx([{ ...e, p: { ...e.p, only: '' } }], it, null);
+          const f = buildFilter(fid, fl, org, box, box);
+          if (!f) continue;
+          this.defs.push(f);
+          for (const cid of String(e.p.only).split(',')) { const l = wraps.get(cid) || []; l.push(fid); wraps.set(cid, l); }
+        }
+        const kids = this.list(it.children, (c: Item) => { const s = this.item(c), w = wraps.get(c.id); return s && w ? w.reduce((acc, fid) => `<g filter="url(#${fid})">${acc}</g>`, s) : s; });
+        return `<g${idA}${tr}${this.common({ ...it, fx: it.fx.filter(e => !e.p.only) })}>${kids}</g>`;
+      }
       case 'symbol': {
         const pg = this.doc.pages.find(p => p.id === it.page);
         if (!pg || !this.symbolDef(pg)) return this.o.outline ? '' : `<rect${idA}${tr} width="40" height="40" fill="none" stroke="#ff4c4c" stroke-dasharray="4 3"/>`;
@@ -397,15 +460,15 @@ class Ctx {
   layer(l: Layer): string {
     if (!l.visible || this.o.hidden?.has(l.id)) return '';
     const kids = this.list(this.o.cull ? cullRuns(l.items, this.o.cull) : l.items);
-    return `<g id="el-${l.id}" data-layer="${l.id}"${this.withBake(this.bakeShafts(l, kids), () => this.common({ ...l, visible: true }, '', this.pageBox))}>${kids}</g>`;
+    return `<g id="el-${l.id}" data-layer="${l.id}"${this.withBake(this.bakeShafts(l, kids), () => this.common({ ...l, fx: this.layerFx(l), visible: true }, '', this.pageBox))}>${kids}</g>`;
   }
   /**
    * Canvas: a layer's Light Shafts read across the whole page, which the browser would recompute for every
    * raster tile. Their light is drawn once into a bitmap instead (lightraster.ts); exports compute it exactly.
    */
   bakeShafts(L: Layer, content: string): Map<string, Baked | null> | null {
-    if (this.o.lite || this.o.exportMode || this.o.preview || this.o.outline || !this.pageBox) return null;
-    const act = L.fx.filter(e => e.on);
+    if (this.o.lite || this.o.exportMode || this.o.preview || this.o.outline || this.sil || !this.pageBox) return null;
+    const act = this.liveFx(L.fx, L, this.pageBox).filter(e => e.on);
     if (!act.some(e => e.type === 'lightShafts')) return null;
     const P = this.pageBox, m = 0.1 * Math.max(P.w, P.h), B = { x: P.x - m, y: P.y - m, w: P.w + 2 * m, h: P.h + 2 * m };
     const k = Math.min(2, 1400 / Math.max(B.w, B.h)), W = Math.max(1, Math.round(B.w * k)), H = Math.max(1, Math.round(B.h * k));
@@ -424,10 +487,15 @@ class Ctx {
     bakeCtx.map = map;
     try { return fn(); } finally { bakeCtx.map = null; }
   }
+  /** A layer's effects, with its depth haze last (fading it towards the page's haze colour). */
+  layerFx(l: Layer): Effect[] {
+    if (!l.depth || l.depth <= 0) return l.fx;
+    return [...l.fx, { id: 'hz-' + l.id, type: 'haze', on: true, p: { amount: Math.min(1, l.depth), color: this.pageObj?.haze || '#c9d6e6' } }];
+  }
   /** the page being drawn: layer effects are placed on it */
   pageBox: { x: number; y: number; w: number; h: number } | null = null;
   page(p: Page): string {
-    this.pageBox = { x: 0, y: 0, w: p.w, h: p.h };
+    this.pageBox = { x: 0, y: 0, w: p.w, h: p.h }; this.pageObj = p;
     return this.layersUpTo(p.layers);
   }
   /**
@@ -440,7 +508,7 @@ class Ctx {
     if (k < 0 || this.o.outline) return this.list(layers, l => this.layer(l));
     const L = layers[k];
     const below = this.layersUpTo(layers.slice(0, k));
-    const f = this.o.lite ? '' : this.withBake(this.bakeShafts(L, below), () => buildFilter('fx-' + L.id, L.fx, undefined, null, this.pageBox));
+    const f = this.o.lite || this.sil ? '' : this.withBake(this.bakeShafts(L, below), () => buildFilter('fx-' + L.id, this.liveFx(L.fx, L, this.pageBox), undefined, null, this.pageBox));
     if (f) this.defs.push(f);
     const own = L.items.length ? `<g id="el-${L.id}" data-layer="${L.id}"${this.common({ ...L, fx: [], visible: true })}>${this.list(L.items)}</g>` : '';
     return `<g data-adjust="${L.id}"${f ? ` filter="url(#fx-${L.id})"` : ''}>${below}</g>${own}` + this.list(layers.slice(k + 1), l => this.layer(l));
@@ -448,7 +516,7 @@ class Ctx {
   /** The page as patchable blocks: plain layers also expose their own object blocks. */
   pageBlocks(p: Page): RBlock[] {
     const inner = new Map<string, { open: string; kids: string[] }>();
-    this.pageBox = { x: 0, y: 0, w: p.w, h: p.h };
+    this.pageBox = { x: 0, y: 0, w: p.w, h: p.h }; this.pageObj = p;
     // everything up to the last adjustment layer is one block (its effects cover all of it)
     let k = -1;
     for (let i = p.layers.length - 1; i >= 0; i--) if (isAdjust(p.layers[i], this.o.hidden)) { k = i; break; }
@@ -457,7 +525,7 @@ class Ctx {
       if (!l.visible || this.o.hidden?.has(l.id)) return '';
       const kids = this.blocks(l.items);
       const bake = l.fx.some(e => e.on && e.type === 'lightShafts') ? this.bakeShafts(l, kids.join('')) : null;
-      const open = `<g id="el-${l.id}" data-layer="${l.id}"${this.withBake(bake, () => this.common({ ...l, visible: true }, '', this.pageBox))}>`;
+      const open = `<g id="el-${l.id}" data-layer="${l.id}"${this.withBake(bake, () => this.common({ ...l, fx: this.layerFx(l), visible: true }, '', this.pageBox))}>`;
       // clipped layers end up inside a mask group, so they need their real markup
       if (l.clip) return open + kids.join('') + '</g>';
       // otherwise a short stand-in: the canvas compares/patches the layer's objects one by one

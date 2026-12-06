@@ -353,7 +353,7 @@ kbd { font-family: inherit; font-size: 0.625rem; font-weight: bold; padding: 1px
 .fx-caret { border: none; background: none; padding: 0; cursor: pointer; color: var(--text-dim); display: flex; }
 .fx-caret .ic { width: 12px; height: 12px; transition: transform 0.12s; }
 .fx-caret.open .ic { transform: rotate(90deg); }
-.fx-name { flex: 1; font-size: 0.72rem; font-weight: bold; cursor: default; }
+.fx-name { flex: 1; min-width: 0; font-size: 0.72rem; font-weight: bold; cursor: default; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fx-body { padding: 0.25rem 0.5rem 0.5rem; display: flex; flex-direction: column; gap: 0.35rem; border-top: 1px solid var(--ui-border-soft); }
 .fx-param { display: grid; grid-template-columns: 1fr; gap: 0.15rem; }
 .fx-param .field { justify-content: space-between; }
@@ -642,6 +642,8 @@ kbd { font-family: inherit; font-size: 0.625rem; font-weight: bold; padding: 1px
 .ov-light-rays { stroke: #ffd65a; stroke-width: 2; stroke-linecap: round; filter: drop-shadow(0 0 1px #000); }
 .ov-light text { fill: #fff; font: 600 10px "Helvetica Neue", Arial, sans-serif; paint-order: stroke; stroke: #000; stroke-width: 2.5px; }
 .ov-light.drag .ov-light-rays { stroke: #fff; }
+.ov-source .ov-source-ring { fill: none; stroke: #ffd65a; stroke-width: 6; opacity: .35; }
+.ov-source text { font-size: 11px; }
 .ov-light-aim { stroke: #ffd65a; stroke-width: 1; stroke-dasharray: 4 3; }
 .ov-light-dot { fill: #ffd65a; stroke: #1a1a1a; stroke-width: 1.5; }
 .ov-print-cut { fill: rgba(255, 60, 100, .16); stroke: none; pointer-events: none; }
@@ -821,3 +823,13 @@ kbd { font-family: inherit; font-size: 0.625rem; font-weight: bold; padding: 1px
 .act-dlg .act-steps li { display: flex; align-items: center; gap: 4px; }
 .act-dlg .act-steps .grow { flex: 1; }
 body.recording .stage::after { content: '● REC'; position: absolute; top: 8px; left: 50%; transform: translateX(-50%); background: #d9302c; color: #fff; font: 700 11px var(--font); padding: 3px 8px; border-radius: 10px; pointer-events: none; z-index: 6; }
+.fx-cost { font: 600 9px/1 "Helvetica Neue", Arial, sans-serif; padding: 2px 4px; border-radius: 4px; margin-right: 2px; opacity: .85; }
+.fx-cost::after { content: ' ms'; font-weight: 400; }
+.fx-cost.low { background: #2f6b3f55; color: #9be0ad; }
+.fx-cost.mid { background: #8a6b1f55; color: #f3d27a; }
+.fx-cost.high { background: #8a2f2f66; color: #ffb0a8; }
+.fx-solo { font-weight: 700; font-size: 10px; min-width: 18px; }
+.fx-solo.on { background: var(--accent, #ff4c4c); color: #fff; }
+.fx-name .ltag { margin-left: 3px; padding: 0 2px; }
+.fx-name .ltag .ic { width: 11px; height: 11px; vertical-align: -2px; }
+.view-grey { filter: grayscale(1); }

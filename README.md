@@ -54,7 +54,7 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 **Shading**
 - Shading is attached to its shape. It moves, scales, rotates, copies, deletes and reorders together with the shape. When you combine shapes (union, subtract and so on), their shading is kept and matching pieces merge.
 - **Shade Brush (U)**: paint on a shape to add shadow or highlight that stays clipped inside it. The colour is worked out from the shape's colour, with cool shadows and warm lights. Alt swaps between shadow and light. You can also set softness and a blend mode. **Across shapes** lets one stroke shade every shape it touches. **Unified tone** uses one multiply tone so the shading blends across shapes of different colours. Shading can also be solid, hatched, cross-hatched, dotted or stippled.
-- **Auto Shade (Ctrl+Shift+K)**: drag a light dial to cel-shade the selected shapes. Modes are shadow, highlight, both, or rim light. With several shapes selected it can **shade them as one form**, so there's no shading on the inner seams. Shapes in front then cast shadows onto the shapes behind them.
+- **Auto Shade (Ctrl+Shift+K)**: drag a light dial to cel-shade the selected shapes. Modes are shadow, highlight, both, or rim light. With several shapes selected it can **shade them as one form**, so there's no shading on the inner seams. Shapes in front then cast shadows onto the shapes behind them. The **Soft** style gives painterly volume: wider shading pieces blurred into smooth gradients that stay inside each shape and keep full strength at the edges.
 - Gradient shade, Cast shadow, and darken/lighten with a hue shift.
 - **Clip to below (Ctrl+Alt+G)**: clipping masks in the style of Photoshop. The clip base's outline is redrawn on top of its shading.
 - The colour picker shows a shading ramp, colour harmonies, swatches and recent colours.
@@ -71,6 +71,11 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 
 **Pro tools (borrowed from Illustrator, Inkscape, Affinity, Figma, Procreate and Aseprite)**
 - **Shape Builder** (Shift+M): drag across the highlighted regions of overlapping shapes to merge them. Alt-drag carves regions away. It works on the selection, or on every shape when fewer than two are selected. The new shape keeps the full style of the shape you started on, including its outline, effects and shading.
+- **Spine Body tool** (Shift+B): draw a centreline and get a filled, tapered body around it, for limbs, necks, tails, horns, tentacles and branches. Choose the width, a shape (Limb, Tail, Horn, Neck, Tentacle, Even, Bulge) and the ends in the mode bar.
+  - The body stays live: reshape, puppet-warp or smooth the line and the body follows.
+  - Selected bodies show diamond width handles along the spine: drag one to change the width there, Alt+click the body to add one, Alt+click a handle to remove it.
+  - A spine started on a body of the same colour joins it, and the outlines merge into one shape (a neck drawn out of a torso, legs out of a body).
+  - Path → Make spine body turns existing lines into bodies.
 - **Width tool** (Shift+W): drag on any outlined path to make it thicker or thinner at that spot. The Appearance panel also has width profiles: taper, bulge, pinch, ink and wave.
 - **Round corners** (Alt+Shift+O): rounds the sharp corners of any path.
 - **Image Trace** (Ctrl+Alt+T): turns a bitmap into vector shapes, either in colour (with a palette size) or as line art.
@@ -136,7 +141,11 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 - **New effects:** Pixelate, Halftone (0° or 45° screen), Chromatic Aberration, Line Art (edges), Gooey Merge, Gradient Map, Threshold, Invert, Sharpen.
   - **Mix and Blend:** every effect has a Mix amount and a Blend mode for how it combines with the effects before it.
   - **Effect styles:** the ✦ button in Effects saves a stack under a name and applies it to other objects.
-- **Shape modifiers (live):** Grow / Shrink, Round Corners, Roughen, Zig-Zag / Wave, Pucker & Bloat, Twist, Mirror, Radial Copies.
+- **Shape modifiers (live):** Grow / Shrink, Round Corners, Roughen, Zig-Zag / Wave, Pucker & Bloat, Twist, Mirror, Radial Copies, Spine Body, Ridge and Cloud.
+  - **Roughen** has *Scales*: big bumps with smaller ones on them (rocks, torn paper, coastlines), not just one size of wobble.
+  - **Ridge** turns a shape into the ground below a fractal skyline: mountains, hills, a city edge. Settings are peaks, height, roughness, detail, sharp peaks and seed. Object → Generate → New ridge makes one across the page.
+  - **Cloud** turns the outline into round billows of varied size riding on bigger lobes. Object → Generate → New cloud bank makes one.
+  - **Spine Body** turns a line into a filled, tapered body around it (see the Spine tool).
   - **Non-destructive:** they stack in Properties and the path keeps its own points (Reshape edits those, and the modifiers apply on top).
   - **Apply:** Path → Apply shape modifiers bakes them in.
   - **Cost:** the modified outline is cached, so moving or restyling never recomputes it.
@@ -211,6 +220,9 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
     - Onion skin and playback line costumes up by their rotation centres, as Scratch does.
 - **Menu tools:**
   - **Object → Repeat along path…**: copies spaced along a path, optionally turned to follow it.
+    - *Stand on the edge, pointing out*: each copy's base sits on the path and it points away from it, for spikes, teeth, claws, frills and fences. *Other side* points them inward.
+    - Distance from the edge; first and last size, plus *Bigger in the middle*; random size and angle; leaving the ends of an open path free.
+  - **Object → Membrane between bones…**: select two or more lines that meet at a joint (wing or fin bones, cape folds, umbrella ribs). It fills between them, from the joint out along the first bone, sagging in scallops between the tips and back along the last. It goes behind the bones, with sag and curve settings.
   - **Object → Stamp selection**: click or drag to stamp copies.
   - **Object → Transform → Puppet warp**: pin a shape, then drag the pins to bend it.
   - **View → Measure**: shows distance, angle and offset.
@@ -239,6 +251,27 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 - **Smooth falloffs**: every light, glow, vignette and fade follows an eased curve instead of a straight ramp, so there are no visible rings, and light effects end with a fine grain (±1 colour level) that hides 8-bit banding in dark gradients.
 - **Light handles**: with the Select or Reshape tool, the light of a Lighting, Light Rays, Light Shafts, Glow Orb or Lens Flare effect shows as a small sun on the canvas. A spot light also gets an aim dot. Drag them to move the light (this works on rotated objects too). With nothing selected, the active layer's lights are shown. View → Show light handles turns them off.
 - **Light presets** (Effects → Light presets, or the + menu in Effects): Golden hour, Moonlit night, Misty morning, Underwater, Torchlight, Magic glow, Snowfall, Dusty sunbeams, Stormy, God rays and Candlelight. With objects selected, the stack is added to their effects. With nothing selected, it becomes a new adjustment layer that grades everything below. Every step stays editable.
+
+**Light sources** (Effects → Add light source, or the Light sources section of the page panel with nothing selected): a sun or lamp placed on the page. In any light effect, set **Follow light** to it and the light drives the effect:
+- Lighting, Light Rays, Lens Flare, Light Shafts and Glow Orb take their position from it.
+- Rim Light, Bevel and a sun-type Lighting aim at it from each object, so every shape gets its rim on the side that faces the light, with no angles to work out.
+- Drop, Inner and Long Shadow fall away from it, and keep their distance.
+- *Use the light's colour* tints the effect with the light.
+
+Drag the sun on the canvas (Select or Reshape tool) and every effect that follows it updates together. Removing a light keeps its followers where it left them.
+
+**Depth haze**: each layer has a *Depth haze* slider (layer settings, with nothing selected). It fades the layer towards the page's *Haze colour*, so you can stack mountain ranges or forests by distance and change the haze colour once for all of them. It is also an effect (Light → Depth Haze).
+
+**Effects on some parts of a group**: a group's effect can apply to only some of its parts (the effect's *Parts* button). It is still placed across the whole group, so a texture or light runs on continuously across those parts.
+
+**Spread one gradient across selection** (Object menu): fills every selected shape with one gradient, as if they were one shape, so there are no seams where they meet. It uses the first gradient found, or makes one from the first colour.
+
+**Checking the picture** (View menu, editor only; exports are unaffected):
+- **Grey values** (Alt+G): shows light and dark without colour.
+- **Silhouette** (Alt+K): draws everything flat dark, to check that shapes read.
+- **Solo**: the *S* button on an effect shows only that effect, with every other effect in the drawing hidden. Click it again, or use View → Stop soloing effect.
+
+**Effect cost**: each effect in the list shows an estimate of the time it adds to a full redraw at the current zoom, coloured green, amber or red. The estimate uses this computer's measured speed, so it points at whatever is making a big drawing slow.
 
 **Adjustment layers** (Layer → New adjustment layer): a layer whose effects apply to **every layer below it**. Use it to grade a whole painting at the end: Adjust Colour, Gradient Map, Lighting, Fog, Vignette, Bloom and the rest. Objects on the adjustment layer itself are drawn on top, unaffected. With no object selected, the Properties panel shows the active layer's effects and the *Adjust all layers below* switch. Each effect's Mix sets its strength. Hide the layer (eye icon) while painting if a heavy grade slows a big drawing down.
 
@@ -290,6 +323,8 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 - *No whole-drawing JSON on every edit*: undo history, the render cache, layer thumbnails, the page-thumbnail check and autosave all needed the drawing's JSON after each change. With long brush strokes (the reported drawing has 194,000 path points), that was 100–250 ms each, several times per stroke. Point lists' JSON is now cached per list and reused while a cheap checksum of the points is unchanged (it also catches in-place edits). Autosave waits for 2 s of quiet.
 - *Render cache per style*: each object's markup is cached separately for the canvas, thumbnails/navigator and exports, so drawing a thumbnail no longer throws away the canvas's cache.
 - *Thumbnails*: page and layer thumbnails drop path points closer than about a thumbnail pixel.
+- *Light sources*: objects whose effects follow a light are found once per redraw (not searched for one by one). Moving a light re-renders only the objects that follow it; every other object's cached markup is reused.
+- *Live modifiers stay cached*: Spine Body, Ridge and Cloud outlines are cached like the other modifiers, by outline and settings. Moving or restyling those shapes never rebuilds them.
 - *Light shafts from a bitmap*: Light Shafts read across the whole page, and the browser draws the canvas in raster tiles, recomputing such an effect once per tile (seconds per repaint on a big page). On the canvas, a layer's shaft light is drawn once into a bitmap in the background and used as an image; while what's under it changes, the previous bitmap stays up until the new one is ready. Exports compute the effect exactly. The encoded images that light effects draw are also reused while their settings stay the same.
 - *Light panels*: costume and layer thumbnails are turned into small bitmaps in idle time, so hovering, scrolling or repainting the Costumes panel never re-draws a vector copy of the costume. Thumbnails and the navigator draw heavy patterns from their pattern bitmaps instead of re-drawing every pattern cell as vectors (exports still use vectors). The Costumes panel is isolated from the rest of the page's layout and paint.
 - *Incremental autosave*: each top-level object is saved as its own record, serialised in idle slices, and only objects that changed are written. Before, the whole drawing (24 MB of JSON for the reported file) was serialised and stored in one go a couple of seconds after every edit, a 60–250 ms freeze each time. Older autosaves still load.

@@ -7,9 +7,11 @@ import { paintPicker, paintCss } from './colorpicker';
 import { EFFECTS, effectDef, newEffect, PATTERNS, patternTile, customFx, fxDef } from '../effects';
 import * as ops from '../ops';
 import { whenIdle, cancelIdle } from '../idle';
-import { perfOn } from '../perfmodel';
+import { perfOn, effectCostMs } from '../perfmodel';
+import { LINKABLE, drivenKeys, hasLightColor, pageLights, newLight, resolveLinks } from '../lightsrc';
+import { viewState } from '../render';
 import { decompose, translate, scaleM, rotateM, mul } from '../geom';
-import { renderItems } from '../render';
+import { renderItems, effectPlaceBox } from '../render';
 import { run, shortcutFor } from '../commands';
 import { promptDialog } from './dialogs';
 import { fontSelect } from './fonts';
@@ -371,8 +373,36 @@ function effectRow(sel: Item[], fx: Effect, idx: number) {
   const open = fxOpen.has(fx.id);
   const body = h('div', { class: 'fx-body' });
   const conditional = def.params.some(q => q.show);
+  // follow a light source: the light sets the position / direction (lightsrc.ts)
+  if (LINKABLE[fx.type]) {
+    const lights = pageLights(store.page);
+    const cur = String(fx.p.link || '');
+    body.append(h('div', { class: 'row fx-sel', 'data-tip': 'Follow a light source on the page: moving the light updates this effect (and every other effect following it)' }, h('span', { class: 'field-label' }, 'Follow light'),
+      select(lights.some(l => l.id === cur) ? cur : '', [{ v: '', l: 'None (own settings)' }, ...lights.map(l => ({ v: l.id, l: l.name })), { v: '+', l: '+ New light source' }], v => {
+        if (v === '+') { const l = newLight(store.page); v = l.id; store.emit('pages'); }
+        eachFx(e => { if (v) e.p.link = v; else delete e.p.link; }); commit('Follow light'); renderProps();
+      })));
+    if (cur && hasLightColor(fx)) body.append(checkbox(!!fx.p.linkColor, 'Use the light\'s colour', v => { eachFx(e => { if (v) e.p.linkColor = 1; else delete e.p.linkColor; }); commit('Light colour'); renderProps(); }));
+  }
+  const driven = new Set(drivenKeys(fx));
+  if (fx.p.link && fx.p.linkColor && hasLightColor(fx)) driven.add('color');
+  // a group's effect can apply to some of its parts only
+  const grp = sel.length === 1 && sel[0].type === 'group' ? sel[0] : null;
+  if (grp) {
+    const only = new Set(String(fx.p.only || '').split(',').filter(Boolean));
+    const btn = h('button', { class: 'mini-btn opt-btn', 'data-tip': 'Apply this effect to only some parts of the group (placed across the whole group, so textures and light run on across the parts)' }, only.size ? `Only on ${only.size} part${only.size > 1 ? 's' : ''}` : 'On the whole group', h('span', { class: 'paint-caret', html: I.chevronDown }));
+    btn.addEventListener('click', () => {
+      const set = (ids: Set<string>) => { eachFx(e => { if (ids.size) e.p.only = [...ids].join(','); else delete e.p.only; }); commit('Effect parts'); };
+      const list = h('div', { class: 'opt-pop' },
+        h('button', { class: 'mini-btn', onclick: () => { only.clear(); set(only); closePopover(); renderProps(); } }, 'Whole group'),
+        ...[...grp.children].reverse().filter(c => !c.clip).map(c => checkbox(only.has(c.id), c.name, v => { if (v) only.add(c.id); else only.delete(c.id); set(only); })));
+      popover(btn, list, { cls: 'menu-pop', onClose: () => renderProps() });
+    });
+    body.append(h('div', { class: 'row fx-sel' }, h('span', { class: 'field-label' }, 'Parts'), btn));
+  }
   def.params.forEach(p => {
     if (p.show && !p.show(fx.p)) return; // only the controls that matter for the current settings
+    if (driven.has(p.key)) return; // set by the light source it follows
     if (p.kind === 'select' && fx.type === 'pattern' && p.key === 'pattern') {
       const cur = String(fx.p.pattern);
       const custom = (store.doc.patterns || []).map(cp => ({ v: 'custom:' + cp.id, l: '★ ' + cp.name }));
@@ -407,7 +437,9 @@ function effectRow(sel: Item[], fx: Effect, idx: number) {
     h('div', { class: 'fx-head' },
       h('button', { class: 'fx-caret' + (open ? ' open' : ''), html: I.chevronRight, onclick: (e: MouseEvent) => { if (fxOpen.has(fx.id)) fxOpen.delete(fx.id); else fxOpen.add(fx.id); body.style.display = fxOpen.has(fx.id) ? '' : 'none'; (e.currentTarget as HTMLElement).classList.toggle('open'); } }),
       h('input', { type: 'checkbox', checked: fx.on, 'data-tip': 'Enable', onchange: (e: Event) => { eachFx(x => (x.on = (e.target as HTMLInputElement).checked)); commit('Toggle effect'); renderProps(); } }),
-      h('span', { class: 'fx-name', ondblclick: () => body.style.display = body.style.display ? '' : 'none' }, def.label),
+      h('span', { class: 'fx-name', ondblclick: () => body.style.display = body.style.display ? '' : 'none' }, def.label, fx.p.link ? h('span', { class: 'ltag', 'data-tip': 'Follows a light source', html: I.sunLight }) : null),
+      costBadge(sel[0], fx),
+      h('button', { class: 'mini-btn fx-solo' + (viewState.solo === fx.id ? ' on' : ''), 'data-tip': 'Solo: show only this effect (every other effect in the drawing is hidden) to judge it on its own', onclick: () => { viewState.solo = viewState.solo === fx.id ? '' : fx.id; store.live(); renderProps(); store.emit('prefs'); } }, 'S'),
       h('button', { class: 'mini-btn', 'data-tip': 'Move up', disabled: idx === 0 ? true : undefined, onclick: () => { sel.forEach(i => { if (idx > 0) [i.fx[idx - 1], i.fx[idx]] = [i.fx[idx], i.fx[idx - 1]]; }); commit('Reorder effects'); renderProps(); } }, '↑'),
       h('button', { class: 'mini-btn', 'data-tip': 'Move down', onclick: () => { sel.forEach(i => { if (idx < i.fx.length - 1) [i.fx[idx + 1], i.fx[idx]] = [i.fx[idx], i.fx[idx + 1]]; }); commit('Reorder effects'); renderProps(); } }, '↓'),
       h('button', { class: 'mini-btn', 'data-tip': 'Remove', html: I.close, onclick: () => { sel.forEach(i => i.fx.splice(idx, 1)); commit('Remove effect'); renderProps(); } })),
@@ -415,6 +447,16 @@ function effectRow(sel: Item[], fx: Effect, idx: number) {
   return row;
 }
 
+/** The effect's estimated repaint time at the current zoom (a hint of what makes a big drawing slow). */
+function costBadge(it: Item, fx: Effect) {
+  if (!fx.on) return null;
+  const b = (it as any).items ? { x: 0, y: 0, w: store.page.w, h: store.page.h } : store.selectionBounds([it.id]);
+  if (!b) return null;
+  const ms = effectCostMs(fx, b);
+  if (ms < 0.5) return null;
+  const lvl = ms < 4 ? 'low' : ms < 16 ? 'mid' : 'high';
+  return h('span', { class: 'fx-cost ' + lvl, 'data-tip': `About ${ms < 10 ? ms.toFixed(1) : Math.round(ms)} ms per full redraw at this zoom (an estimate from this computer's measured speed). Slow effects: lower their size or Mix, or put them on a layer.` }, ms < 10 ? ms.toFixed(1) : String(Math.round(ms)));
+}
 function actionsSection(sel: Item[]) {
   const paths = sel.filter(i => i.type === 'path').length;
   const b = (icon: string, tipText: string, cmd: string, dis = false) => iconBtn(icon, tipText, () => run(cmd), { key: shortcutFor(cmd), cls: 'mini', disabled: dis });
@@ -442,6 +484,7 @@ function pageProps(): HTMLElement[] {
         : h('div', { class: 'row' }, h('button', { class: 'btn small', 'data-tip': 'Size the page in inches or mm, with bleed, safe area, rounded corners and a print DPI (cards, posters, mats, banners)', onclick: () => run('page.print') }, 'Print setup…')),
     ]),
     layerFxSection(),
+    lightSourcesSection(p),
     section('Snapping & guides', [
       checkbox(store.prefs.snapObjects, 'Smart guides', v => { store.prefs.snapObjects = v; store.savePrefs(); store.emit('prefs'); }),
       checkbox(store.prefs.snapGrid, 'Snap to grid', v => { store.prefs.snapGrid = v; store.savePrefs(); store.emit('prefs'); }),
@@ -452,6 +495,48 @@ function pageProps(): HTMLElement[] {
   ];
 }
 
+/** The page's light sources (effects set to follow one move with it) and the haze colour layers fade into. */
+function lightSourcesSection(p: Page) {
+  const lights = pageLights(p);
+  const list = h('div', { class: 'fx-list' });
+  if (!lights.length) list.append(h('div', { class: 'fx-empty' }, 'A light source is a sun or lamp on the page. Set light effects (Lighting, Rim Light, Light Rays, Shafts, Glow Orb, Flare, Bevel, shadows…) to follow it, then drag the sun: every one of them updates, and Rim Light, Bevel and shadows turn per object.'));
+  lights.forEach(l => {
+    const users = countFollowers(l.id);
+    list.append(h('div', { class: 'pl-row' },
+      paintButton(() => ({ t: 'solid', c: l.color }), (pp, fin) => { if (pp.t === 'solid') { l.color = pp.c; fin ? commit('Light colour') : live(); } }, 'Light colour', { allowNone: false }),
+      h('div', { class: 'pl-mid' },
+        h('span', { class: 'pl-name', 'data-tip': 'Double-click to rename', ondblclick: () => promptDialog('Rename light', l.name, v => { l.name = v || l.name; commit('Rename light'); renderProps(); }) }, l.name),
+        h('div', { class: 'grid2' },
+          numInput(l.x, v => { l.x = v; commit('Move light source'); }, { label: 'X', unit: 'px' }),
+          numInput(l.y, v => { l.y = v; commit('Move light source'); }, { label: 'Y', unit: 'px' })),
+        h('span', { class: 'hint' }, users ? `${users} effect${users > 1 ? 's' : ''} follow it` : 'No effects follow it yet')),
+      h('div', { class: 'pl-btns' },
+        h('button', { class: 'mini-btn', 'data-tip': 'Remove (effects that follow it keep its last position)', html: I.close, onclick: () => { bakeFollowers(l.id); (p as any).lights = lights.filter(x => x !== l); commit('Remove light source'); renderProps(); } }))));
+  });
+  const add = h('button', { class: 'mini-btn add', 'data-tip': 'Add a light source', html: I.plus, onclick: (e: MouseEvent) => { e.stopPropagation(); run('light.add'); renderProps(); } });
+  const haze = h('div', { class: 'row', 'data-tip': 'The colour layers fade into with their Depth (Layers panel → layer settings): usually the sky near the horizon' }, h('span', { class: 'field-label' }, 'Haze colour'),
+    paintButton(() => ({ t: 'solid', c: p.haze || '#c9d6e6ff' }), (pp, fin) => { if (pp.t === 'solid') { p.haze = pp.c; fin ? commit('Haze colour') : live(); } }, 'Haze colour', { allowNone: false }));
+  return section(`Light sources${lights.length ? ` (${lights.length})` : ''}`, [list, haze], add, lights.length > 0);
+}
+const followersOf = (id: string, fn: (e: Effect, owner: Item | Layer) => void) => {
+  for (const pg of store.doc.pages) for (const L of pg.layers) {
+    L.fx.forEach(e => { if (e.p.link === id) fn(e, L); });
+    const visit = (items: Item[]) => items.forEach(it => { it.fx.forEach(e => { if (e.p.link === id) fn(e, it); }); if (it.type === 'group') visit(it.children); });
+    visit(L.items);
+  }
+};
+const countFollowers = (id: string) => { let n = 0; followersOf(id, () => n++); return n; };
+/** Before a light is removed: its followers keep the position it gave them. */
+function bakeFollowers(id: string) {
+  const pg = store.page, ls = pageLights(pg);
+  followersOf(id, (e, owner) => {
+    const isLayer = !!(owner as Layer).items;
+    const box = isLayer ? { x: 0, y: 0, w: pg.w, h: pg.h } : effectPlaceBox(owner as Item);
+    const W = isLayer ? [1, 0, 0, 1, 0, 0] : store.worldMatrix(owner.id);
+    const r = resolveLinks([e], ls, W, box)[0];
+    Object.assign(e.p, r.p); delete e.p.link; delete e.p.linkColor;
+  });
+}
 /** "24 × 14 in · 0.25 in bleed · 300 DPI" */
 function printSummary(p: Page) {
   const sp = p.print!, t = trimBox(p);
@@ -466,6 +551,11 @@ function layerFxSection() {
       ? 'Grade the whole painting here (Adjust Color, Gradient Map, Lighting, Fog, Vignette, Bloom…). Objects on this layer are drawn on top, unaffected. Use each effect\'s Mix to soften it.'
       : 'Effects here apply to this layer\'s objects together. Turn on Adjustment layer to apply them to everything below instead.'),
   ]);
+  // depth haze: the layer fades towards the page's haze colour (atmospheric distance)
+  const dv = Math.round((L.depth || 0) * 100);
+  const dn = numInput(dv, (v, fin) => { L.depth = v > 0 ? Math.min(100, v) / 100 : undefined; ds.value = String(v); fin ? commit('Layer depth') : live(); }, { label: 'Depth haze', min: 0, max: 100, unit: '%', precision: 0 });
+  const ds = slider(dv, 0, 100, 1, (v, fin) => { L.depth = v > 0 ? v / 100 : undefined; (dn as any).set(v); fin ? commit('Layer depth') : live(); });
+  head.append(h('div', { class: 'fx-param', 'data-tip': 'Fades this layer towards the page\'s haze colour (Light sources section), like distance in a landscape. Change the haze colour once and every layer follows.' }, dn, ds));
   const fx = effectsSection([L as unknown as Item]);
   return h('div', null, head, fx);
 }

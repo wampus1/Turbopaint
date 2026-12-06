@@ -26,7 +26,9 @@ export const PERF_FEATURES: { k: PerfFeature; label: string }[] = [
 const FX_W: Record<string, number> = {
   dropShadow: 4, innerShadow: 5, outerGlow: 6, innerGlow: 5, bevel: 7, blur: 4, motionBlur: 5, outline: 3,
   longShadow: 9, noise: 9, texture: 10, edgeWear: 9, stipple: 8, distort: 9, pattern: 3,
-  posterize: 1.5, colorOverlay: 1, adjust: 1,
+  posterize: 1.5, colorOverlay: 1, adjust: 1, haze: 1,
+  light: 8, lightRays: 7, bloom: 10, fog: 9, vignette: 2, rimLight: 5, lightSpots: 8, particles: 6, lensFlare: 5, colorGrade: 1.5, lightShafts: 22, glowOrb: 3,
+  pixelate: 3, chroma: 3, gradientMap: 1.5, invert: 1, threshold: 1, edges: 4, sharpen: 3, gooey: 5, custom: 6, halftone: 6,
 };
 interface Stat { x0: number; y0: number; x1: number; y1: number; w: number; fx: number }
 let stats: Stat[] = [];
@@ -128,6 +130,20 @@ function predictAhead(v: typeof store.view): number {
   const key = `${v.zoom.toFixed(4)}|${Math.round(v.x)}|${Math.round(v.y)}|${dirty}|${store.page.id}`;
   if (key !== aheadKey) { aheadMs = msFor(visibleCost(v)); aheadKey = key; }
   return aheadMs + decayP();
+}
+/**
+ * Estimated time (ms) one effect adds to a full repaint of the visible part of a box (page units) at the current
+ * zoom: its per-pixel weight × the pixels it covers, with the same calibration as the repaint prediction. Blurs
+ * grow with their radius; Light Shafts are drawn from a cached bitmap in the editor (cheap after the first time).
+ */
+export function effectCostMs(e: Effect, b: { x: number; y: number; w: number; h: number }, v = store.view): number {
+  const W = stageSize().w || 1200, H = stageSize().h || 800, dpr = window.devicePixelRatio || 1;
+  const x0 = Math.max(0, b.x * v.zoom + v.x), y0 = Math.max(0, b.y * v.zoom + v.y), x1 = Math.min(W, (b.x + b.w) * v.zoom + v.x), y1 = Math.min(H, (b.y + b.h) * v.zoom + v.y);
+  if (x1 <= x0 || y1 <= y0) return 0;
+  const mp = ((x1 - x0) * (y1 - y0) * dpr * dpr) / 1e6;
+  const r = +(e.p.blur ?? e.p.radius ?? e.p.r ?? e.p.soft ?? 0) || 0;
+  const wgt = (FX_W[e.type] ?? 2) * (1 + Math.min(3, (r * v.zoom) / 40));
+  return scale * A * mp * wgt;
 }
 /** Predicted time to repaint only the selected objects (what a scale/rotate preview repaints). */
 export function predictSelectionRepaint(): number {

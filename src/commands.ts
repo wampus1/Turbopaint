@@ -13,6 +13,10 @@ import { tools, KEvt } from './tools/tool';
 import { drawSub } from './modifiers';
 import * as fxb from './ui/fxbuilder';
 import { EFFECTS, newEffect } from './effects';
+import { viewState } from './render';
+import { newLight } from './lightsrc';
+/** view checks that live outside the drawing (for menu ticks) */
+export const viewChecks = { grey: false };
 import { newPage, cloneItem, uid } from './model';
 import { shade } from './color';
 import { setNodeType, deleteSelectedNodes, directSelectionCount, splitAtSelectedPoints, joinSelectedEnds } from './tools/direct';
@@ -266,6 +270,16 @@ add('view.snapGrid', 'Snap to grid', 'View', ["shift+'"], () => togglePref('snap
 add('view.snapObj', 'Smart guides (snap to objects)', 'View', [';'], () => togglePref('snapObjects'));
 add('view.snapPixel', 'Snap to pixels', 'View', ['shift+;'], () => togglePref('snapPixel'));
 add('view.outline', 'Outline view', 'View', ['mod+shift+y'], () => { togglePref('outlineView'); store.live(); });
+// value / readability checks (editor only: exports are unaffected)
+add('view.grey', 'Grey values (check light and dark)', 'View', ['alt+g'], () => { const el = document.getElementById('art-stack'); const on = !el?.classList.contains('view-grey'); el?.classList.toggle('view-grey', on); viewChecks.grey = on; store.emit('prefs'); });
+add('view.silhouette', 'Silhouette view (check shapes read)', 'View', ['alt+k'], () => { viewState.sil = !viewState.sil; store.live(); store.emit('prefs'); });
+add('view.soloOff', 'Stop soloing effect', 'View', [], () => { viewState.solo = ''; store.live(); store.emit('prefs'); }, () => !!viewState.solo);
+add('light.add', 'Add light source', 'Effects', [], () => { const l = newLight(store.page); store.commit('Add light source'); store.emit('pages'); ops.toast(`Added “${l.name}”. Set an effect's “Follow light” to it; drag the sun to move every effect that follows it.`); });
+add('path.body', 'Make spine body (line → tapered body)', 'Path', [], () => ops.makeSpineBody(), hasPaths);
+add('obj.spanGradient', 'Spread one gradient across selection', 'Object', [], () => ops.spanGradient(), () => store.selection.length > 1);
+add('gen.ridge', 'New ridge (mountains, skyline)', 'Object', [], () => ops.generateShape('ridge'));
+add('gen.cloud', 'New cloud bank', 'Object', [], () => ops.generateShape('cloud'));
+add('obj.membrane', 'Membrane between bones…', 'Object', [], () => dlg.membraneDialog(), () => store.selection.length > 1);
 add('view.rulers', 'Show rulers & guides', 'View', ['mod+r'], () => { store.prefs.rulers = !store.prefs.rulers; store.savePrefs(); store.emit('prefs'); requestOverlay(); });
 add('view.printGuides', 'Show print guides (bleed, trim, safe)', 'View', [], () => { togglePref('printGuides'); });
 add('view.clearGuides', 'Clear guides', 'View', [], () => { store.page.guides = []; store.commit('Clear guides'); });

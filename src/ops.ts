@@ -7,6 +7,7 @@ import { busy } from './busy';
 import { traceAlpha } from './trace';
 import { shade, parseColor, normHex, mix } from './color';
 import { newEffect } from './effects';
+import { newModifier, profileStr } from './modifiers';
 import { pageToSVG } from './render';
 
 // ---------- transforms ----------
@@ -566,7 +567,7 @@ export function basePaintColor(p: Paint): string {
   if (p.t === 'pattern') return p.c || '#888888ff';
   return '#888888ff';
 }
-export type ShadeStyle = 'solid' | 'hatch' | 'crosshatch' | 'dots' | 'stipple';
+export type ShadeStyle = 'solid' | 'soft' | 'hatch' | 'crosshatch' | 'dots' | 'stipple';
 export interface AutoShadeOpts {
   angle: number; depth: number; amount: number; mode: 'shadow' | 'light' | 'both' | 'rim'; soft: number; blend: string; hueShift: number;
   together: boolean; cast: boolean; unified: boolean; style: ShadeStyle;
@@ -613,7 +614,10 @@ export function autoShade(o: AutoShadeOpts) {
   if (!ps.length) { toast('Select filled shapes to shade'); return; }
   const rad = (o.angle * Math.PI) / 180;
   const L = { x: Math.cos(rad), y: -Math.sin(rad) }; // towards the light (screen y down)
-  const d = o.depth;
+  // soft: painterly volume: wider pieces blurred into smooth gradients (the blur stays inside each shape)
+  const soft = o.style === 'soft';
+  const d = soft ? o.depth * 1.8 : o.depth;
+  const blurR = soft ? Math.max(o.soft, o.depth * 0.75) : 0;
   const geoms = ps.map(it => toPaper(itemSub(it), store.worldMatrix(it.id), it.rule));
   const together = o.together && ps.length > 1;
   const U = together ? geoms.reduce((a, b) => a.unite(b)) : null;
@@ -622,7 +626,8 @@ export function autoShade(o: AutoShadeOpts) {
     try { const r = PaperOffset.offset(g as any, -by, { join: 'round', insert: false } as any) as any; if (r && Math.abs(r.area || 0) > 1) return r as paper.PathItem; } catch { /* keep */ }
     return g;
   };
-  const fx = styleEffects(o.style, o.soft);
+  const fx = soft ? [{ ...newEffect('blur'), p: { r: +blurR.toFixed(1) } }] : styleEffects(o.style, o.soft);
+  const grow = (g: paper.PathItem, by: number) => { try { const r = PaperOffset.offset(g as any, by, { join: 'round', insert: false } as any) as any; if (r && Math.abs(r.area || 0) > 1) return r as paper.PathItem; } catch { /* keep */ } return g; };
   const made: string[] = [];
   const push = (id: string | null) => { if (id) made.push(id); };
   ps.forEach((it, i) => {
@@ -632,7 +637,9 @@ export function autoShade(o: AutoShadeOpts) {
     const lc = o.unified ? unifiedLight(o.amount) : shade(baseC, o.amount, o.hueShift);
     const sBlend = o.unified ? 'multiply' : o.blend, lBlend = o.unified ? 'screen' : o.blend;
     if (o.mode === 'shadow' || o.mode === 'both') {
-      let sh = G.intersect(form.subtract(shift(form, 1)));
+      // soft: the shadow piece runs past the outline (it is clipped by the shape), so the blur keeps full
+      // strength at the edge instead of fading out there
+      let sh = soft ? grow(G, blurR * 2).intersect(grow(form, blurR * 2).subtract(shift(form, 1))) : G.intersect(form.subtract(shift(form, 1)));
       // shapes in front cast a shadow onto this one
       if (together && o.cast) for (let j = i + 1; j < ps.length; j++) {
         const T = geoms[j];
@@ -1379,11 +1386,29 @@ export async function importSpriteSheet(file: File, cols: number, rows: number) 
   toast(`Added ${made.length} costumes`);
 }
 
+/** Settings of Repeat along path (sizes and offsets in px / fractions). */
+export interface AlongOpts {
+  count: number; spacing: number;
+  /** size of the first / last copy (1 = as is) and an extra swell in the middle (0.5 = 50 % bigger) */
+  startScale: number; endScale: number; swell: number;
+  endOpacity: number;
+  /** 'none' | 'follow' (turn with the path) | 'out' (stand on the edge, pointing away from it, like spikes) */
+  turn: 'none' | 'follow' | 'out';
+  /** distance from the edge (+ outside / to the left of an open path) */
+  offset: number; flip: boolean;
+  /** random size (fraction) and angle (degrees) */
+  jitterSize: number; jitterAngle: number; seed: number;
+  /** leave the two ends of an open path free */
+  skipEnds: boolean;
+}
+export const alongDefaults: AlongOpts = { count: 8, spacing: 0, startScale: 1, endScale: 1, swell: 0, endOpacity: 1, turn: 'follow', offset: 0, flip: false, jitterSize: 0, jitterAngle: 0, seed: 1, skipEnds: false };
 /**
- * Repeat along a path: copies of the selected objects spaced evenly along the selected guide path (the topmost
- * selected path), turned to follow it when `rotate` is set. The guide stays as it was.
+ * Repeat along a path: copies of the selected objects spaced along the selected guide path (the topmost selected
+ * path). They can turn with it or stand on it pointing outward (spikes, teeth, claws, frills), grow or shrink
+ * along it, sit off the edge and vary a little. The guide stays as it was.
  */
-export function repeatAlongPath(count: number, rotate: boolean, spacing = 0, endScale = 1, endOpacity = 1) {
+export function repeatAlongPath(count: number | Partial<AlongOpts>, rotate = true, spacing = 0, endScale = 1, endOpacity = 1) {
+  const o: AlongOpts = typeof count === 'number' ? { ...alongDefaults, count, turn: rotate ? 'follow' : 'none', spacing, endScale, endOpacity } : { ...alongDefaults, ...count };
   const sel = store.selected();
   const guide = [...sel].reverse().find(i => i.type === 'path') as PathItem | undefined;
   const objs = sel.filter(i => i !== guide);
@@ -1391,27 +1416,141 @@ export function repeatAlongPath(count: number, rotate: boolean, spacing = 0, end
   const g = toPaper(itemSub(guide), store.worldMatrix(guide.id), guide.rule) as any;
   const path: paper.Path = g.children ? g.children[0] : g;
   if (!path || !path.length) return;
-  const b0 = store.selectionBounds(objs.map(o => o.id)); if (!b0) return;
-  const c0 = { x: b0.x + b0.w / 2, y: b0.y + b0.h / 2 };
-  const closed = path.closed;
-  // a spacing (in px) sets the count from the path's length instead
-  const n = spacing > 0 ? Math.max(1, Math.floor(path.length / spacing) + (closed ? 0 : 1)) : Math.max(1, Math.round(count));
+  const b0 = store.selectionBounds(objs.map(q => q.id)); if (!b0) return;
+  // standing on the edge: the copies' bottom middle sits on the path
+  const c0 = o.turn === 'out' ? { x: b0.x + b0.w / 2, y: b0.y + b0.h } : { x: b0.x + b0.w / 2, y: b0.y + b0.h / 2 };
+  const closed = path.closed, L = path.length;
+  let n = o.spacing > 0 ? Math.max(1, Math.floor(L / o.spacing) + (closed ? 0 : 1)) : Math.max(1, Math.round(o.count));
   const t0 = path.getTangentAt(0); const a0 = Math.atan2(t0.y, t0.x);
+  // which way is "out": the outside of a closed path; the left of an open one (Other side flips it)
+  let side = 1;
+  if (closed) { const q = path.getPointAt(L * 0.37), nm = path.getNormalAt(L * 0.37); if (q && nm && path.contains(q.add(nm.multiply(0.5)))) side = -1; }
+  if (o.flip) side = -side;
+  let seed = (o.seed * 2654435761) >>> 0;
+  const rnd = () => { seed = (seed + 0x6d2b79f5) >>> 0; let t = seed; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
   const made: string[] = [];
   for (let k = 0; k < n; k++) {
-    const off = spacing > 0 ? k * spacing : path.length * (closed ? k / n : n === 1 ? 0.5 : k / (n - 1));
-    const u = n > 1 ? k / (n - 1) : 0, sc = 1 + (endScale - 1) * u, op = 1 + (endOpacity - 1) * u;
-    const p = path.getPointAt(Math.min(off, path.length)); if (!p) continue;
-    const t = path.getTangentAt(Math.min(off, path.length));
-    const a = rotate && t ? Math.atan2(t.y, t.x) - a0 : 0;
-    const M = mul(translate(p.x, p.y), mul(rotateM(a, 0, 0), mul(scaleM(sc, sc, 0, 0), translate(-c0.x, -c0.y))));
-    for (const o of objs) {
-      const f = store.find(o.id); if (!f) continue;
-      const c = cloneItem(o); applyTransform(c, M, false); c.opacity = o.opacity * op; f.parent.push(c); made.push(c.id);
+    let off: number;
+    if (o.spacing > 0) off = k * o.spacing + (closed ? 0 : (L - (n - 1) * o.spacing) / 2);
+    else if (closed) off = (L * k) / n;
+    else if (o.skipEnds) off = (L * (k + 1)) / (n + 1);
+    else off = n === 1 ? L / 2 : (L * k) / (n - 1);
+    off = Math.max(0, Math.min(L, off));
+    const u = n > 1 ? k / (n - 1) : 0;
+    let sc = o.startScale + (o.endScale - o.startScale) * u;
+    sc *= 1 + o.swell * Math.sin(Math.PI * u);
+    if (o.jitterSize) sc *= 1 + (rnd() * 2 - 1) * o.jitterSize;
+    sc = Math.max(0.01, sc);
+    const op = 1 + (o.endOpacity - 1) * u;
+    const p = path.getPointAt(off); if (!p) continue;
+    const t = path.getTangentAt(off), nm = path.getNormalAt(off);
+    let a = 0;
+    if (o.turn === 'follow' && t) a = Math.atan2(t.y, t.x) - a0;
+    if (o.turn === 'out' && nm) a = Math.atan2(nm.y * side, nm.x * side) + Math.PI / 2;
+    if (o.jitterAngle) a += ((rnd() * 2 - 1) * o.jitterAngle * Math.PI) / 180;
+    const px = p.x + (nm ? nm.x * side * o.offset : 0), py = p.y + (nm ? nm.y * side * o.offset : 0);
+    const M = mul(translate(px, py), mul(rotateM(a, 0, 0), mul(scaleM(sc, sc, 0, 0), translate(-c0.x, -c0.y))));
+    for (const ob of objs) {
+      const f = store.find(ob.id); if (!f) continue;
+      const c = cloneItem(ob); applyTransform(c, M, false); c.opacity = ob.opacity * op; f.parent.push(c); made.push(c.id);
     }
   }
   store.selection = made;
   store.commit('Repeat along path');
+}
+
+/** One gradient spread across all the selected shapes (as if they were one shape): no seams where they meet. */
+export function spanGradient() {
+  const items = store.selected().filter(i => i.type === 'path' || i.type === 'text') as (PathItem | TextItem)[];
+  if (items.length < 2) { toast('Select two or more shapes to spread one gradient across'); return; }
+  const U = store.selectionBounds(items.map(i => i.id)); if (!U || U.w <= 0 || U.h <= 0) return;
+  const src = items.find(i => i.fill.t === 'linear' || i.fill.t === 'radial')?.fill as Extract<Paint, { t: 'linear' | 'radial' }> | undefined;
+  const base = basePaintColor(items[0].fill);
+  const grad = src ? { ...JSON.parse(JSON.stringify(src)) } : { t: 'linear', x1: 0.5, y1: 0, x2: 0.5, y2: 1, stops: [{ o: 0, c: shade(base, 0.35) }, { o: 1, c: shade(base, -0.35) }] };
+  delete grad.gt;
+  const B = [U.w, 0, 0, U.h, U.x, U.y] as Mat;
+  for (const it of items) it.fill = { ...JSON.parse(JSON.stringify(grad)), gt: mul(inv(store.worldMatrix(it.id)), B).map(v => +v.toFixed(6)) };
+  store.commit('Spread gradient');
+}
+
+/** Turns the selected open paths into Spine Bodies (the line becomes the centre of a filled, tapered body). */
+export function makeSpineBody() {
+  const ps = store.selected().filter(i => i.type === 'path') as PathItem[];
+  const open = ps.filter(p => p.sub.some(s => !s.closed));
+  if (!open.length) { toast('Select lines (open paths) to turn into bodies'); return; }
+  for (const it of open) {
+    if ((it.mods || []).some(m => m.type === 'body')) continue;
+    const m = newModifier('body');
+    m.p.width = Math.max(4, Math.round((it.sw || 4) * (it.wp?.length ? Math.max(...it.wp.map(q => q.w)) : 1) * 4));
+    if (it.wp?.length) m.p.prof = profileStr(it.wp.map(q => ({ t: q.t, w: q.w })));
+    if (it.fill.t === 'none') it.fill = it.stroke.t !== 'none' ? JSON.parse(JSON.stringify(it.stroke)) : solid('#8a5a3cff');
+    it.stroke = NONE; it.sw = 0; delete it.wp;
+    it.mods = [...(it.mods || []), m];
+  }
+  store.commit('Spine body');
+}
+
+/** New generated shape (Ridge / Cloud) across the visible part of the page. */
+export function generateShape(kind: 'ridge' | 'cloud') {
+  const P = store.page, cont = store.scopeContainer();
+  const w = kind === 'ridge' ? P.w : P.w * 0.5, hgt = kind === 'ridge' ? P.h * 0.45 : P.h * 0.22;
+  const x = kind === 'ridge' ? 0 : P.w * 0.25, y = kind === 'ridge' ? P.h - hgt : P.h * 0.15;
+  const pts = [{ x, y }, { x: x + w, y }, { x: x + w, y: y + hgt }, { x, y: y + hgt }].map(q => ({ x: q.x, y: q.y, ix: 0, iy: 0, ox: 0, oy: 0 }));
+  if (kind === 'cloud') { // a rounded blob, so the billows follow a soft outline
+    const cx = x + w / 2, cy = y + hgt / 2, k = 0.5523;
+    pts.splice(0, 4, { x: cx, y, ix: -w / 2 * k, iy: 0, ox: w / 2 * k, oy: 0 }, { x: x + w, y: cy, ix: 0, iy: -hgt / 2 * k, ox: 0, oy: hgt / 2 * k }, { x: cx, y: y + hgt, ix: w / 2 * k, iy: 0, ox: -w / 2 * k, oy: 0 }, { x, y: cy, ix: 0, iy: hgt / 2 * k, ox: 0, oy: -hgt / 2 * k });
+  }
+  const it = newPath([{ closed: true, pts }], solid(kind === 'ridge' ? '#5d6f96ff' : '#f4f6fbff'), NONE, 0, kind === 'ridge' ? 'Ridge' : 'Cloud');
+  it.mods = [newModifier(kind)];
+  cont.push(it);
+  store.select([it.id]);
+  store.commit(kind === 'ridge' ? 'New ridge' : 'New cloud');
+}
+
+/**
+ * Membrane: fills between the selected bone lines (wings, fins, capes, umbrellas, sails). The bones' shared end
+ * is the joint; the membrane runs out along the first bone, sags between the tips and comes back along the last.
+ */
+export function membrane(sag = 0.35, scallop = 1) {
+  const bones = store.selected().filter(i => i.type === 'path') as PathItem[];
+  if (bones.length < 2) { toast('Select two or more bone lines that meet at a joint'); return; }
+  const lines = bones.map(b => { const g = toPaper(itemSub(b).slice(0, 1), store.worldMatrix(b.id)) as paper.Path; return g; }).filter(g => g && g.length);
+  if (lines.length < 2) return;
+  const ends = lines.map(l => [l.firstSegment.point, l.lastSegment.point]);
+  const cen = ends.flat().reduce((a, q) => a.add(q), new paper.Point(0, 0)).divide(ends.length * 2);
+  // each bone runs from its root (the end nearer the others) to its tip
+  const bonesOut = lines.map((l, i) => { const [a, b] = ends[i]; const flip = a.getDistance(cen) > b.getDistance(cen); const c = l.clone({ insert: false } as any) as paper.Path; if (flip) c.reverse(); return c; });
+  const joint = bonesOut.reduce((a, l) => a.add(l.firstSegment.point), new paper.Point(0, 0)).divide(bonesOut.length);
+  // order by angle around the joint; the widest gap is the open side
+  const ang = (l: paper.Path) => Math.atan2(l.lastSegment.point.y - joint.y, l.lastSegment.point.x - joint.x);
+  bonesOut.sort((a, b) => ang(a) - ang(b));
+  let gap = -1, gi = 0;
+  for (let i = 0; i < bonesOut.length; i++) { const a = ang(bonesOut[i]), b = ang(bonesOut[(i + 1) % bonesOut.length]) + (i + 1 === bonesOut.length ? Math.PI * 2 : 0); if (b - a > gap) { gap = b - a; gi = i; } }
+  const order = bonesOut.slice(gi + 1).concat(bonesOut.slice(0, gi + 1));
+  const out = new paper.Path({ insert: false } as any);
+  out.add(joint);
+  out.join(order[0].clone({ insert: false } as any) as paper.Path);
+  for (let i = 0; i < order.length - 1; i++) {
+    const a = order[i].lastSegment.point, b = order[i + 1].lastSegment.point, d = a.getDistance(b);
+    const mid = a.add(b).divide(2), toJ = joint.subtract(mid).normalize(d * sag);
+    // the edge between two tips: a curve sagging towards the joint (scalloped)
+    const h = d * 0.33 * scallop;
+    const dir = b.subtract(a).normalize(h);
+    out.lastSegment.handleOut = dir.add(toJ.multiply(0.9));
+    out.add(new paper.Segment(b, dir.multiply(-1).add(toJ.multiply(0.9)), null as any));
+  }
+  // (the bones in between lie inside the membrane; the outline comes back along the last one)
+  const last = order[order.length - 1].clone({ insert: false } as any) as paper.Path; last.reverse();
+  out.join(last);
+  out.closed = true;
+  const f = store.find(bones[0].id)!;
+  const lowest = Math.min(...bones.map(b => { const q = store.find(b.id); return q && q.parent === f.parent ? q.index : Infinity; }));
+  out.transform(new paper.Matrix(inv(store.parentMatrix(bones[0].id))));
+  const base = bones[0].stroke.t !== 'none' ? basePaintColor(bones[0].stroke) : basePaintColor(bones[0].fill);
+  const it = newPath(fromPaper(out), store.fill.t !== 'none' ? JSON.parse(JSON.stringify(store.fill)) : solid(shade(base, 0.25)), NONE, 0, 'Membrane');
+  f.parent.splice(isFinite(lowest) ? lowest : f.index, 0, it);
+  store.select([it.id]);
+  store.commit('Membrane');
 }
 
 /** Moves the selection onto a new costume right after this one, at the same place. */
@@ -1532,3 +1671,5 @@ export function coloursInUse(): string[] {
   return [...n.entries()].sort((a, b) => b[1] - a[1]).map(e => e[0]);
 }
 (window as any).tpParsePalette = parsePalette;
+(window as any).tpAlong = repeatAlongPath;
+(window as any).tpAutoShade = autoShade;

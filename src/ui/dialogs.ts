@@ -1,7 +1,7 @@
 import { h, numInput, select, checkbox, segmented, slider } from './dom';
 import { store } from '../store';
 import { doExport, exportBox, exportSize, ExportOpts, ExportFormat, newDocument, renderExport } from '../io';
-import { autoShade, autoShadeDefaults, AutoShadeOpts, stepRepeat, RepeatOpts, offsetPath, roughen, wiggle, castShadow, simplify, transformEach, distribute, repeatAlongPath, tweenToNextCostume, importSpriteSheet } from '../ops';
+import { autoShade, autoShadeDefaults, AutoShadeOpts, stepRepeat, RepeatOpts, offsetPath, roughen, wiggle, castShadow, simplify, transformEach, distribute, repeatAlongPath, membrane, tweenToNextCostume, importSpriteSheet } from '../ops';
 import { I } from './icons';
 import { projectRes, setProjectResolution } from '../resolution';
 
@@ -171,7 +171,7 @@ export function autoShadeDialog() {
       numInput(o.hueShift * 100, v => { o.hueShift = v / 100; apply(); }, { min: 0, max: 300, label: 'Hue shift', unit: '%' }),
       numInput(o.soft, v => { o.soft = v; apply(); }, { min: 0, max: 60, label: 'Softness', unit: 'px', step: 0.5 }),
       row('Blend', select(o.blend as any, [{ v: 'normal', l: 'Normal' }, { v: 'multiply', l: 'Multiply' }, { v: 'screen', l: 'Screen' }, { v: 'overlay', l: 'Overlay' }, { v: 'soft-light', l: 'Soft light' }], v => { o.blend = v; apply(); })),
-      row('Style', segmented(o.style, [{ v: 'solid', l: 'Solid' }, { v: 'hatch', l: 'Hatch' }, { v: 'crosshatch', l: 'Cross' }, { v: 'dots', l: 'Dots' }, { v: 'stipple', l: 'Stipple' }], v => { o.style = v; apply(); })),
+      row('Style', segmented(o.style, [{ v: 'solid', l: 'Solid' }, { v: 'soft', l: 'Soft' }, { v: 'hatch', l: 'Hatch' }, { v: 'crosshatch', l: 'Cross' }, { v: 'dots', l: 'Dots' }, { v: 'stipple', l: 'Stipple' }], v => { o.style = v; apply(); })),
       multi ? h('div', { class: 'shade-together' },
         h('div', { class: 'form-label' }, `Combined shapes (${multi} selected)`),
         checkbox(o.together, 'Shade them as one form (no shading on inner seams)', v => { o.together = v; apply(); }),
@@ -228,7 +228,21 @@ export const transformEachDialog = () => paramDialog('Transform each', [
   { key: 'seed', label: 'Random seed', v: 1, min: 1, max: 999 }],
   v => transformEach({ sx: v.sx, sy: v.sy, rot: v.rot, dx: v.dx, dy: v.dy, rs: v.rs / 100, rr: v.rr, rm: v.rm, seed: v.seed }));
 export const distributeGapDialog = () => paramDialog('Distribute with spacing', [{ key: 'g', label: 'Gap', v: 10, min: -1000, max: 5000, unit: 'px' }, { key: 'v', label: 'Down instead of across', v: 0, bool: true }], v => { distribute(v.v ? 'v' : 'h', v.g); });
-export const alongPathDialog = () => paramDialog('Repeat along path', [{ key: 'n', label: 'Copies', v: 8, min: 1, max: 500 }, { key: 'g', label: 'Or spacing (0 = use copies)', v: 0, min: 0, max: 2000, unit: 'px' }, { key: 's', label: 'Last copy size', v: 100, min: 1, max: 1000, unit: '%' }, { key: 'o', label: 'Last copy opacity', v: 100, min: 0, max: 100, unit: '%' }, { key: 'r', label: 'Turn to follow the path', v: 1, bool: true }], v => repeatAlongPath(v.n, !!v.r, v.g, v.s / 100, v.o / 100));
+let alongV: Record<string, number> | null = null;
+export const alongPathDialog = () => paramDialog('Repeat along path', [
+  { key: 'n', label: 'Copies', v: alongV?.n ?? 8, min: 1, max: 500 }, { key: 'g', label: 'Or spacing (0 = use copies)', v: alongV?.g ?? 0, min: 0, max: 2000, unit: 'px' },
+  { key: 'out', label: 'Stand on the edge, pointing out (spikes, teeth, claws)', v: alongV?.out ?? 0, bool: true },
+  { key: 'r', label: 'Turn to follow the path', v: alongV?.r ?? 1, bool: true },
+  { key: 'flip', label: 'Other side (inward)', v: alongV?.flip ?? 0, bool: true },
+  { key: 'off', label: 'Distance from the edge', v: alongV?.off ?? 0, min: -2000, max: 2000, unit: 'px' },
+  { key: 's0', label: 'First copy size', v: alongV?.s0 ?? 100, min: 1, max: 1000, unit: '%' }, { key: 's', label: 'Last copy size', v: alongV?.s ?? 100, min: 1, max: 1000, unit: '%' },
+  { key: 'sw', label: 'Bigger in the middle', v: alongV?.sw ?? 0, min: -90, max: 400, unit: '%' },
+  { key: 'o', label: 'Last copy opacity', v: alongV?.o ?? 100, min: 0, max: 100, unit: '%' },
+  { key: 'js', label: 'Random size ±', v: alongV?.js ?? 0, min: 0, max: 90, unit: '%' }, { key: 'ja', label: 'Random angle ±', v: alongV?.ja ?? 0, min: 0, max: 180, unit: '°' },
+  { key: 'skip', label: 'Leave the ends of an open path free', v: alongV?.skip ?? 0, bool: true }, { key: 'seed', label: 'Random seed', v: alongV?.seed ?? 1, min: 1, max: 999 }],
+  v => { alongV = { ...v }; repeatAlongPath({ count: v.n, spacing: v.g, turn: v.out ? 'out' : v.r ? 'follow' : 'none', flip: !!v.flip, offset: v.off, startScale: v.s0 / 100, endScale: v.s / 100, swell: v.sw / 100, endOpacity: v.o / 100, jitterSize: v.js / 100, jitterAngle: v.ja, skipEnds: !!v.skip, seed: v.seed }); });
+let memV = { sag: 35, sc: 100 };
+export const membraneDialog = () => paramDialog('Membrane between bones', [{ key: 'sag', label: 'Sag between the tips', v: memV.sag, min: -60, max: 120, unit: '%' }, { key: 'sc', label: 'Curve', v: memV.sc, min: 0, max: 200, unit: '%' }], v => { memV = { sag: v.sag, sc: v.sc }; membrane(v.sag / 100, v.sc / 100); });
 export const tweenDialog = () => paramDialog('Tween to next costume', [{ key: 'n', label: 'In-between costumes', v: 3, min: 1, max: 60 }], v => tweenToNextCostume(Math.round(v.n)));
 export function spriteSheetDialog(file: File) {
   const v = { c: 4, r: 1 };

@@ -9,7 +9,7 @@ import { paper, toPaper, fromPaper, itemSub, P } from './geom';
 import { subJSONKey } from './fastjson';
 import { PaperOffset } from 'paperjs-offset';
 
-export type ModType = 'offset' | 'round' | 'roughen' | 'zigzag' | 'pucker' | 'twist' | 'mirror' | 'radial';
+export type ModType = 'offset' | 'round' | 'roughen' | 'zigzag' | 'pucker' | 'twist' | 'mirror' | 'radial' | 'body' | 'ridge' | 'cloud';
 export interface Modifier { id: string; type: ModType; on: boolean; p: Record<string, number | string> }
 interface ModParam { key: string; label: string; kind: 'range' | 'select'; min?: number; max?: number; step?: number; options?: string[] }
 export interface ModDef { type: ModType; label: string; defaults: Record<string, number | string>; params: ModParam[] }
@@ -19,12 +19,15 @@ const Sel = (key: string, label: string, options: string[]): ModParam => ({ key,
 export const MODIFIERS: ModDef[] = [
   { type: 'offset', label: 'Grow / Shrink', defaults: { d: 6, join: 'round' }, params: [Rg('d', 'Amount', -100, 100, 0.5), Sel('join', 'Corners', ['round', 'miter', 'bevel'])] },
   { type: 'round', label: 'Round Corners', defaults: { r: 12 }, params: [Rg('r', 'Radius', 0, 200, 0.5)] },
-  { type: 'roughen', label: 'Roughen', defaults: { size: 4, detail: 12, seed: 1, smooth: 'smooth' }, params: [Rg('size', 'Size', 0, 60, 0.25), Rg('detail', 'Detail (per 100 px)', 1, 80), Rg('seed', 'Seed', 1, 100), Sel('smooth', 'Points', ['smooth', 'corner'])] },
+  { type: 'roughen', label: 'Roughen', defaults: { size: 4, detail: 12, seed: 1, smooth: 'smooth', scales: 1 }, params: [Rg('size', 'Size', 0, 60, 0.25), Rg('detail', 'Detail (per 100 px)', 1, 80), Rg('scales', 'Scales (big bumps + small)', 1, 5), Rg('seed', 'Seed', 1, 100), Sel('smooth', 'Points', ['smooth', 'corner'])] },
   { type: 'zigzag', label: 'Zig-Zag / Wave', defaults: { size: 5, ridges: 10, smooth: 'corner' }, params: [Rg('size', 'Size', 0, 60, 0.25), Rg('ridges', 'Ridges (per 100 px)', 1, 60, 0.5), Sel('smooth', 'Points', ['corner', 'smooth'])] },
   { type: 'pucker', label: 'Pucker & Bloat', defaults: { amount: 30 }, params: [Rg('amount', 'Amount (− pucker, + bloat)', -100, 100)] },
   { type: 'twist', label: 'Twist', defaults: { angle: 45 }, params: [Rg('angle', 'Angle', -720, 720)] },
   { type: 'mirror', label: 'Mirror', defaults: { axis: 'left ↔ right' }, params: [Sel('axis', 'Axis', ['left ↔ right', 'top ↕ bottom', 'both'])] },
   { type: 'radial', label: 'Radial Copies', defaults: { count: 6 }, params: [Rg('count', 'Copies', 2, 48)] },
+  { type: 'body', label: 'Spine Body (tapered limb, tail, horn…)', defaults: { width: 40, prof: '0:0.35,0.35:1,1:0.04', ends: 'round' }, params: [Rg('width', 'Width', 1, 600, 0.5), Sel('ends', 'Ends', ['round', 'pointed', 'flat'])] },
+  { type: 'ridge', label: 'Ridge (mountains, skyline)', defaults: { peaks: 4, height: 70, rough: 0.42, detail: 5, sharp: 0.75, seed: 3 }, params: [Rg('peaks', 'Peaks', 1, 30), Rg('height', 'Height %', 5, 100), Rg('rough', 'Roughness', 0, 1, 0.01), Rg('detail', 'Detail', 1, 8), Rg('sharp', 'Sharp peaks', 0, 1, 0.01), Rg('seed', 'Seed', 1, 100)] },
+  { type: 'cloud', label: 'Cloud (billows)', defaults: { size: 30, vary: 0.5, lobes: 0.5, puff: 0.6, seed: 2 }, params: [Rg('size', 'Billow size', 3, 300, 0.5), Rg('vary', 'Vary sizes', 0, 1, 0.01), Rg('lobes', 'Big lobes', 0, 1, 0.01), Rg('puff', 'Puffiness', 0.1, 1.2, 0.01), Rg('seed', 'Seed', 1, 100)] },
 ];
 export const modDef = (t: ModType) => MODIFIERS.find(m => m.type === t)!;
 export function newModifier(t: ModType): Modifier { return { id: 'md' + Math.random().toString(36).slice(2, 9), type: t, on: true, p: { ...modDef(t).defaults } }; }
@@ -129,7 +132,10 @@ function applyOne(sub: SubPath[], m: Modifier): SubPath[] {
       return sub.map(s => {
         const pts = samples(s, 100 / per / (m.type === 'zigzag' ? 2 : 1)); if (!pts) return s;
         // zig-zag: alternate sides; roughen: random amounts
-        const moved = pts.map((q, k) => { const d = m.type === 'zigzag' ? (k % 2 ? size : -size) : (rand() * 2 - 1) * size; return { x: q.x + q.nx * d, y: q.y + q.ny * d }; });
+        const sc = m.type === 'roughen' ? Math.max(1, Math.min(5, Math.round(num(p.scales) || 1))) : 1;
+        // several scales: bumps 2, 4, 8… times wider and taller under the fine ones (smooth noise along the edge)
+        const big = sc > 1 ? octaveNoise(pts.length, sc, num(p.seed) || 1, s.closed) : null;
+        const moved = pts.map((q, k) => { const d = m.type === 'zigzag' ? (k % 2 ? size : -size) : (rand() * 2 - 1) * size + (big ? big[k] * size : 0); return { x: q.x + q.nx * d, y: q.y + q.ny * d }; });
         return through(moved, s.closed, smooth);
       });
     }
@@ -166,8 +172,130 @@ function applyOne(sub: SubPath[], m: Modifier): SubPath[] {
       for (let k = 1; k < n; k++) { const t = (k * 2 * Math.PI) / n, c = Math.cos(t), sn = Math.sin(t); out.push(...mapPts(sub, (x, y) => ({ x: cx + (x - cx) * c - (y - cy) * sn, y: cy + (x - cx) * sn + (y - cy) * c }))); }
       return out;
     }
+    case 'body': return bodyOf(sub, Math.max(0.5, num(p.width)), parseProfile(String(p.prof || '')), String(p.ends || 'round'));
+    case 'ridge': return ridgeOf(sub, p);
+    case 'cloud': return cloudOf(sub, p);
   }
   return sub;
+}
+/** Smooth 1-D noise over n samples: octaves 2…k (each twice as wide and tall as the one before), roughly −1..1 × (k−1). */
+function octaveNoise(n: number, k: number, seed: number, closed: boolean): number[] {
+  const out = new Array(n).fill(0);
+  for (let o = 1; o < k; o++) {
+    // closed outlines: a whole number of bumps around, so the noise meets itself where the outline starts
+    const r = rng(seed * 31 + o * 7), amp = (Math.pow(2, o) * 1.2) / Math.pow(2, k - 1);
+    const cells = Math.max(2, Math.round(n / Math.pow(2, o + 1))), period = n / cells;
+    const lat = Array.from({ length: cells + 1 }, () => r() * 2 - 1);
+    if (closed) lat[cells] = lat[0];
+    for (let i = 0; i < n; i++) { const u = i / period, a = Math.min(cells - 1, Math.floor(u)), f = u - a, e = f * f * (3 - 2 * f); out[i] += amp * (lat[a] + (lat[a + 1] - lat[a]) * e); }
+  }
+  return out;
+}
+/** "t:w,t:w" width profile of a spine body (t 0..1 along the spine, w × the width). */
+export function parseProfile(s: string): { t: number; w: number }[] {
+  const pts = s.split(',').map(q => q.split(':').map(Number)).filter(q => q.length === 2 && isFinite(q[0]) && isFinite(q[1])).map(([t, w]) => ({ t: Math.max(0, Math.min(1, t)), w: Math.max(0, w) }));
+  return pts.length ? pts.sort((a, b) => a.t - b.t) : [{ t: 0, w: 1 }, { t: 1, w: 1 }];
+}
+export const profileStr = (pts: { t: number; w: number }[]) => [...pts].sort((a, b) => a.t - b.t).map(q => `${+q.t.toFixed(3)}:${+q.w.toFixed(3)}`).join(',');
+/** Width (× the body width) at t, eased between profile points. */
+export function profileAt(pts: { t: number; w: number }[], t: number): number {
+  if (t <= pts[0].t) return pts[0].w;
+  const last = pts[pts.length - 1]; if (t >= last.t) return last.w;
+  for (let i = 0; i < pts.length - 1; i++) { const a = pts[i], b = pts[i + 1]; if (t <= b.t) { const k = (t - a.t) / (b.t - a.t || 1), e = k * k * (3 - 2 * k); return a.w + (b.w - a.w) * e; } }
+  return 1;
+}
+/**
+ * Spine body: each open sub-path is a centreline drawn as a filled body whose width follows the profile; all of
+ * them are merged into one outline (so a neck drawn into a body joins it cleanly). Closed sub-paths stay as they are.
+ */
+function bodyOf(sub: SubPath[], width: number, prof: { t: number; w: number }[], ends: string): SubPath[] {
+  let acc: paper.PathItem | null = null;
+  const keep: SubPath[] = [];
+  for (const s of sub) {
+    if (s.closed || s.pts.length < 2) { keep.push(s); continue; }
+    const path = toPaper([s]) as paper.Path, L = path.length; if (!L) continue;
+    const N = Math.max(12, Math.min(260, Math.round(L / 3)));
+    const left: paper.Point[] = [], right: paper.Point[] = [];
+    for (let i = 0; i <= N; i++) {
+      const o = (L * i) / N, pt = path.getPointAt(o), nm = path.getNormalAt(o); if (!pt || !nm) continue;
+      const hw = (width * profileAt(prof, i / N)) / 2;
+      left.push(pt.add(nm.multiply(hw))); right.push(pt.subtract(nm.multiply(hw)));
+    }
+    if (left.length < 2) continue;
+    const ring = [...left];
+    const cap = (a: paper.Point, b: paper.Point, dir: paper.Point) => {
+      const c = a.add(b).divide(2), r = a.getDistance(b) / 2; if (r < 0.05 || ends === 'flat') return;
+      const u = a.subtract(c), o = dir.normalize(ends === 'pointed' ? r * 2.2 : r);
+      if (ends === 'pointed') { ring.push(c.add(o)); return; }
+      for (let k = 1; k < 8; k++) { const th = (Math.PI * k) / 8; ring.push(c.add(u.multiply(Math.cos(th))).add(o.multiply(Math.sin(th)))); }
+    };
+    cap(left[left.length - 1], right[right.length - 1], path.getTangentAt(L) || new paper.Point(1, 0));
+    ring.push(...[...right].reverse());
+    cap(right[0], left[0], (path.getTangentAt(0) || new paper.Point(1, 0)).multiply(-1));
+    const pp = new paper.Path({ segments: ring, closed: true, insert: false } as any);
+    pp.simplify(0.08);
+    // a body that crosses itself (a coiled tail) is cleaned up by uniting it with itself
+    const clean = pp.unite(pp) as paper.PathItem;
+    acc = acc ? acc.unite(clean) : clean;
+  }
+  return acc ? [...fromPaper(acc), ...keep] : keep.length ? keep : sub;
+}
+/** Ridge: the shape below a fractal skyline across its box (big peaks with smaller crags on them). */
+function ridgeOf(sub: SubPath[], p: Record<string, number | string>): SubPath[] {
+  const b = bbox(sub); if (b.w < 1 || b.h < 1) return sub;
+  const peaks = Math.max(1, num(p.peaks)), rough = Math.max(0, Math.min(1, num(p.rough))), oct = Math.max(1, Math.min(8, Math.round(num(p.detail) || 1))), sharp = Math.max(0, Math.min(1, num(p.sharp)));
+  const H = (b.h * Math.max(5, Math.min(100, num(p.height)))) / 100, seed = num(p.seed) || 1;
+  const N = Math.max(24, Math.min(900, Math.round(peaks * 6 * Math.pow(2, oct - 1))));
+  const lat: number[][] = [];
+  for (let o = 0; o < oct; o++) { const r = rng(seed * 101 + o * 13), cells = Math.ceil(peaks * Math.pow(2, o)) + 2; lat.push(Array.from({ length: cells + 1 }, () => r())); }
+  const noise = (u: number) => {
+    let v = 0, amp = 1, tot = 0;
+    for (let o = 0; o < oct; o++) {
+      const f = u * peaks * Math.pow(2, o), a = Math.floor(f), t = f - a, e = t * t * (3 - 2 * t), L = lat[o];
+      let n = L[a] + (L[a + 1] - L[a]) * e; // 0..1
+      n = (1 - sharp) * n + sharp * (1 - Math.abs(n * 2 - 1)); // ridged: creases become peaks
+      v += n * amp; tot += amp; amp *= rough * 0.9 + 0.05;
+    }
+    return v / tot;
+  };
+  const top: paper.Point[] = [];
+  let lo = Infinity, hi = -Infinity; const vals: number[] = [];
+  for (let i = 0; i <= N; i++) { const v = noise(i / N); vals.push(v); lo = Math.min(lo, v); hi = Math.max(hi, v); }
+  for (let i = 0; i <= N; i++) { const k = (vals[i] - lo) / (hi - lo || 1); top.push(new paper.Point(b.x + (b.w * i) / N, b.y + (1 - k) * H)); }
+  const poly = new paper.Path({ segments: [new paper.Point(b.x - 1, b.y + b.h + 1), new paper.Point(b.x - 1, top[0].y), ...top, new paper.Point(b.x + b.w + 1, top[top.length - 1].y), new paper.Point(b.x + b.w + 1, b.y + b.h + 1)], closed: true, insert: false } as any);
+  const closed = sub.filter(s => s.closed && s.pts.length > 2); if (!closed.length) return sub;
+  return fromPaper(toPaper(closed).intersect(poly));
+}
+/** Cloud: the outline as a run of round billows of varied size, riding on bigger lobes. */
+function cloudOf(sub: SubPath[], p: Record<string, number | string>): SubPath[] {
+  const size = Math.max(3, num(p.size)), vary = Math.max(0, Math.min(1, num(p.vary))), lobes = Math.max(0, Math.min(1, num(p.lobes))), puff = Math.max(0.1, num(p.puff));
+  const out: SubPath[] = [];
+  sub.forEach((s, si) => {
+    if (!s.closed || s.pts.length < 2) { out.push(s); return; }
+    const path = toPaper([s]) as paper.Path, L = path.length; if (!L) { out.push(s); return; }
+    const r = rng((num(p.seed) || 1) * 977 + si), outward = path.clockwise ? 1 : -1;
+    // big lobes: the edge pushed out and in smoothly before the billows go on it
+    const NL = Math.max(3, Math.round(L / (size * 4))), lob = Array.from({ length: NL + 1 }, () => r() * 2 - 1); lob[NL] = lob[0];
+    const lobeAt = (o: number) => { const u = (o / L) * NL, a = Math.floor(u) % NL, f = u - Math.floor(u), e = f * f * (3 - 2 * f); return lob[a] + (lob[a + 1] - lob[a]) * e; };
+    const at = (o: number) => { const q = path.getPointAt(o)!, nm = path.getNormalAt(o)!, d = lobeAt(o) * lobes * size * 1.2 * outward; return { x: q.x + nm.x * d, y: q.y + nm.y * d }; };
+    const marks: number[] = [];
+    for (let o = 0; o < L - size * 0.4;) { marks.push(o); o += size * (1 + (r() * 2 - 1) * vary * 0.8); }
+    if (marks.length < 3) { out.push(s); return; }
+    const pts = marks.map(at), n = pts.length, nodes: PNode[] = [];
+    for (let i = 0; i < n; i++) {
+      const a = pts[i], b = pts[(i + 1) % n], dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1;
+      // a billow from a to b: both handles lean outward (normal of the chord on the outside)
+      const nx = (dy / len) * outward, ny = (-dx / len) * outward, h = len * puff * (0.85 + r() * 0.3);
+      const q = P(a.x, a.y); q.k = 'corner';
+      q.ox = dx * 0.1 + nx * h; q.oy = dy * 0.1 + ny * h;
+      nodes.push(q);
+      const next = i + 1 < n ? i + 1 : 0;
+      (nodes as any)[`_in${next}`] = { ix: -dx * 0.1 + nx * h, iy: -dy * 0.1 + ny * h };
+    }
+    for (let i = 0; i < n; i++) { const v = (nodes as any)[`_in${i}`]; if (v) { nodes[i].ix = v.ix; nodes[i].iy = v.iy; } }
+    out.push({ closed: true, pts: nodes.map(q => ({ x: q.x, y: q.y, ix: q.ix, iy: q.iy, ox: q.ox, oy: q.oy, k: q.k })) });
+  });
+  return out;
 }
 /** Splits each segment into k pieces (so bending modifiers have points to move). */
 function subdivide(s: SubPath, k: number): SubPath {
