@@ -1517,9 +1517,9 @@ export function membrane(sag = 0.35, scallop = 1) {
   const lines = bones.map(b => { const g = toPaper(itemSub(b).slice(0, 1), store.worldMatrix(b.id)) as paper.Path; return g; }).filter(g => g && g.length);
   if (lines.length < 2) return;
   const ends = lines.map(l => [l.firstSegment.point, l.lastSegment.point]);
-  const cen = ends.flat().reduce((a, q) => a.add(q), new paper.Point(0, 0)).divide(ends.length * 2);
-  // each bone runs from its root (the end nearer the others) to its tip
-  const bonesOut = lines.map((l, i) => { const [a, b] = ends[i]; const flip = a.getDistance(cen) > b.getDistance(cen); const c = l.clone({ insert: false } as any) as paper.Path; if (flip) c.reverse(); return c; });
+  // each bone runs from its root (the end that meets another bone) to its tip
+  const near = (q: paper.Point, i: number) => Math.min(...ends.flatMap((e, j) => (j === i ? [] : e.map(r => r.getDistance(q)))));
+  const bonesOut = lines.map((l, i) => { const [a, b] = ends[i]; const flip = near(a, i) > near(b, i); const c = l.clone({ insert: false } as any) as paper.Path; if (flip) c.reverse(); return c; });
   const joint = bonesOut.reduce((a, l) => a.add(l.firstSegment.point), new paper.Point(0, 0)).divide(bonesOut.length);
   // order by angle around the joint; the widest gap is the open side
   const ang = (l: paper.Path) => Math.atan2(l.lastSegment.point.y - joint.y, l.lastSegment.point.x - joint.x);
@@ -1673,3 +1673,4 @@ export function coloursInUse(): string[] {
 (window as any).tpParsePalette = parsePalette;
 (window as any).tpAlong = repeatAlongPath;
 (window as any).tpAutoShade = autoShade;
+(window as any).tpMembrane = membrane; (window as any).tpSpanGradient = spanGradient;

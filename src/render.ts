@@ -440,7 +440,7 @@ class Ctx {
       case 'path': {
         const hasFill = it.fill.t !== 'none';
         const st = it.stroke.t !== 'none' && it.sw > 0 ? ` stroke="#fff" stroke-width="${it.sw}" stroke-linejoin="${it.join}" stroke-linecap="${it.cap}"` : '';
-        return `<path${tr} d="${subToD(itemSub(it))}" fill="${hasFill ? '#fff' : 'none'}"${it.rule === 'evenodd' ? ' fill-rule="evenodd"' : ''}${hasFill ? '' : st}/>`;
+        return `<path${tr} d="${subToD(drawSub(it))}" fill="${hasFill ? '#fff' : 'none'}"${it.rule === 'evenodd' ? ' fill-rule="evenodd"' : ''}${hasFill ? '' : st}/>`;
       }
       case 'group': return it.visible ? `<g${tr}>${it.children.filter((c: Item) => c.visible && !c.clip).map((c: Item) => this.maskShape(c)).join('')}</g>` : '';
       case 'image': return this.o.exportMode ? `<image${tr} width="${it.w}" height="${it.h}" preserveAspectRatio="none" href="${this.doc.assets[it.asset] || ''}"/>` : `<use${tr} href="#asset-${it.asset}" width="${it.w}" height="${it.h}"/>`;
