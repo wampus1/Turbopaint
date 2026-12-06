@@ -2,7 +2,7 @@ import { Doc, Item, Layer, Page, Paint, fontCss, Effect, PatternPaint, CustomPat
 import { itemSig } from './fastjson';
 import { itemSub, matStr, subToD as subToDRaw, isIdentity, subBounds, decimateSub, clipSubToRect, mul, inv, transformSub } from './geom';
 import { subJSONKey } from './fastjson';
-import { drawSub } from './modifiers';
+import { drawSub, bodyExtras } from './modifiers';
 import { docSyncHooks, buildFilter, syncPatterns, customPatterns, builtinBody, bakeCtx } from './effects';
 import { bakedLight, Baked } from './lightraster';
 import { widthOutlineD } from './width';
@@ -126,6 +126,35 @@ function uniq(defs: string[], exportMode = false): string[] {
 class Ctx {
   defs: string[] = [];
   constructor(public doc: Doc, public o: RenderOpts) { if (!o.noSync) syncDocPatterns(doc); }
+  /** Per-part colour washes (fading in from where each part joins) and soft folds of a Spine Body. */
+  private bodyOver(it: PathItem, d: string): string {
+    const mods = (it.mods || []).filter(m => m.on); const bm = mods[mods.length - 1];
+    if (!bm || bm.type !== 'body') return '';
+    let base = itemSub(it);
+    if (mods.length > 1) base = drawSub({ ...it, mods: mods.slice(0, -1) } as PathItem);
+    const ex = bodyExtras(base, bm.p); if (!ex) return '';
+    let s = '';
+    ex.tints.forEach((t, i) => {
+      const c = parseColor(t.color), gid = `bt-${it.id}-${i}`, rgb = `rgb(${c.r | 0},${c.g | 0},${c.b | 0})`;
+      this.defs.push(`<linearGradient id="${gid}" gradientUnits="userSpaceOnUse" x1="${t.x0.toFixed(2)}" y1="${t.y0.toFixed(2)}" x2="${t.x1.toFixed(2)}" y2="${t.y1.toFixed(2)}"><stop offset="0" stop-color="${rgb}" stop-opacity="0"/><stop offset="1" stop-color="${rgb}" stop-opacity="${(c.a * t.mix).toFixed(3)}"/></linearGradient>`);
+      s += `<path d="${subToD(t.sub)}" fill="url(#${gid})"/>`;
+    });
+    if (ex.folds.length) {
+      const cid = `bc-${it.id}`; this.defs.push(`<clipPath id="${cid}"><path d="${d}"${it.rule === 'evenodd' ? ' clip-rule="evenodd"' : ''}/></clipPath>`);
+      let fs = '';
+      const f = it.fill, mid = f.t === 'solid' ? f.c : f.t === 'linear' || f.t === 'radial' ? [...f.stops].sort((a, b) => a.o - b.o)[Math.floor(f.stops.length / 2)].c : '#3a3040ff';
+      const c = parseColor(mid), dk = `rgb(${(c.r * 0.45) | 0},${(c.g * 0.42) | 0},${(c.b * 0.48) | 0})`;
+      const lt = `rgb(${(c.r + (255 - c.r) * 0.45) | 0},${(c.g + (255 - c.g) * 0.42) | 0},${(c.b + (255 - c.b) * 0.48) | 0})`;
+      ex.folds.forEach((fo, i) => {
+        const fid = `bf-${it.id}-${i}`;
+        this.defs.push(`<filter id="${fid}" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="${fo.blur.toFixed(2)}"/></filter>`);
+        fs += fo.light ? `<path d="${subToD(fo.sub)}" fill="${lt}" fill-opacity="${(0.55 * fo.strength).toFixed(3)}" filter="url(#${fid})"/>`
+          : `<path d="${subToD(fo.sub)}" fill="${dk}" fill-opacity="${(0.9 * fo.strength).toFixed(3)}" filter="url(#${fid})"/>`;
+      });
+      s += `<g clip-path="url(#${cid})">${fs}</g>`;
+    }
+    return s;
+  }
   paint(p: Paint, id: string): { v: string; op?: number } {
     if (p.t === 'none') return { v: 'none' };
     if (this.sil) return { v: '#15161c' };
@@ -348,6 +377,9 @@ class Ctx {
           return `<g${idA}${tr}${this.common(it)}>${fillEl}<path d="${od}" fill="${sp.v}" fill-rule="evenodd"${sp.op !== undefined && sp.op < 1 ? ` fill-opacity="${sp.op.toFixed(3)}"` : ''}/></g>`;
         }
         if (cr && it.fill.t === 'pattern' && !this.o.outline) { const cells = this.patternCells(it as PathItem, d, cr); if (cells) return `<g${idA}${tr}${this.common(it)}>${cells}</g>`; }
+        // a Spine Body's per-part colours and folds, drawn over its fill (inside its effects)
+        const ex = !this.o.outline && !this.sil && it.fill.t !== 'none' ? this.bodyOver(it as PathItem, d) : '';
+        if (ex) return `<g${idA}${tr}${this.common(it)}><path d="${d}"${this.fillAttrs(it)}${it.rule === 'evenodd' ? ' fill-rule="evenodd"' : ''}${this.strokeAttrs(it, it)}/>${ex}</g>`;
         return `<path${idA}${tr} d="${d}"${this.fillAttrs(it)}${it.rule === 'evenodd' ? ' fill-rule="evenodd"' : ''}${this.strokeAttrs(it, it)}${this.common(it)}/>`;
       }
       case 'text': {

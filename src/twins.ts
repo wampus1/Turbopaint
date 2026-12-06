@@ -23,8 +23,16 @@ function allItems(): Item[] {
   return out;
 }
 
+/** A twin's effects run on their own random seeds (offset from its partner's), so textures, blooms and grain
+ *  don't come out as an exact mirror image; shapes (modifier seeds) stay mirrored. */
+const TWIN_SEED = 37;
+function offsetSeeds(c: Record<string, unknown>, by: number) {
+  const fx = c.fx as { p: Record<string, unknown> }[] | undefined;
+  if (Array.isArray(fx)) for (const e of fx) if (e && e.p && typeof e.p.seed === 'number') e.p.seed = ((((e.p.seed as number) - 1 + by) % 100) + 100) % 100 + 1; // stays in the 1-100 seed range, and round-trips
+}
 function copyOnto(from: Item, to: Item, l: TwinLink) {
   const c = JSON.parse(JSON.stringify(content(from)));
+  offsetSeeds(c, (to as Tw).twin ? TWIN_SEED : -TWIN_SEED);
   for (const k of Object.keys(content(to))) if (!(k in c) && to.type !== 'group') delete (to as any)[k];
   Object.assign(to, c);
   to.m = mul(inv(store.parentMatrix(to.id)), mul(mirrorM(l), store.worldMatrix(from.id)));

@@ -72,9 +72,9 @@ export const EFFECTS: EffectDef[] = [
   { type: 'texture', label: 'Surface Texture', group: 'Texture', defaults: { surface: 'paper', blend: 'overlay', scale: 2, strength: 0.4, contrast: 1.2, detail: 2, seed: 2, colorize: 'grey', tint: '#4b3566' },
     params: [SEL('surface', 'Surface', SURFACES), SEL('blend', 'Blend', ['overlay', 'multiply', 'soft-light', 'screen', 'luminosity']), R('scale', 'Scale', 0.1, 8, 0.05), R('strength', 'Strength', 0, 1, 0.01), R('contrast', 'Contrast', 0.2, 4, 0.05), R('detail', 'Detail', 1, 6, 1), R('seed', 'Seed', 1, 100),
       SEL('colorize', 'Colour', ['grey', 'tinted']), when(C('tint', 'Tint (darkest colour)'), p => p.colorize === 'tinted')] },
-  { type: 'watercolor', label: 'Watercolour (pooled edges, blooms, grain)', group: 'Texture', defaults: { pool: 0.6, poolWidth: 6, wobble: 3, granulate: 0.12, grain: 1.4, blooms: 0.45, bloomSize: 120, bloomEdge: 0.5, seed: 6 },
+  { type: 'watercolor', label: 'Watercolour (pooled edges, blooms, grain)', group: 'Texture', defaults: { pool: 0.6, poolWidth: 6, wobble: 3, granulate: 0.12, grain: 1.4, blooms: 0.45, bloomSize: 120, bloomEdge: 0.5, bloomRag: 0.6, bloomFollow: 0.4, seed: 6 },
     params: [R('pool', 'Pooled edges', 0, 1, 0.01), R('poolWidth', 'Edge width', 0.5, 40, 0.5), R('wobble', 'Wobbly edges', 0, 30, 0.5), R('granulate', 'Granulation', 0, 1, 0.01), R('grain', 'Grain size', 0.2, 4, 0.05),
-      R('blooms', 'Blooms / back-runs', 0, 1, 0.01), R('bloomSize', 'Bloom size', 10, 800, 1), R('bloomEdge', 'Bloom rims', 0, 1, 0.01), R('seed', 'Seed', 1, 100)] },
+      R('blooms', 'Blooms / back-runs', 0, 1, 0.01), R('bloomSize', 'Bloom size', 10, 800, 1), R('bloomEdge', 'Bloom rims', 0, 1, 0.01), R('bloomRag', 'Ragged bloom edges', 0, 1, 0.01), R('bloomFollow', 'Blooms gather at the edges', 0, 1, 0.01), R('seed', 'Seed', 1, 100)] },
   { type: 'edgeWear', label: 'Edge Wear / Chalk', group: 'Texture', defaults: { amount: 0.5, edge: 4, scale: 0.05, seed: 4 },
     params: [R('amount', 'Amount', 0, 1, 0.01), R('edge', 'Edge depth', 0.5, 40, 0.5), R('scale', 'Grain', 0.005, 0.6, 0.005), R('seed', 'Seed', 1, 100)] },
   { type: 'stipple', label: 'Stipple / Dissolve', group: 'Texture', defaults: { density: 0.5, scale: 1.4, seed: 7 },
@@ -266,9 +266,25 @@ export function effectBody(e: Effect, cur: string, r: string, origin = { x: 0, y
       s += aOnly(w, t('a'));
       const layers: string[] = [w];
       if (bl > 0) {
-        const f = (1 / Math.max(10, n(p.bloomSize))).toFixed(5), lift = (0.5 * bl).toFixed(3);
-        s += `<feTurbulence type="fractalNoise" baseFrequency="${f}" numOctaves="4" seed="${seed + 7}" result="${t('bt')}"/>`
-          + `<feColorMatrix in="${t('bt')}" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  14 0 0 0 -7.4" result="${t('bm')}"/>`
+        const bs = Math.max(10, n(p.bloomSize)), f = (1 / bs).toFixed(5), lift = (0.5 * bl).toFixed(3), rag = n(p.bloomRag), fol = n(p.bloomFollow);
+        // the bloom field: low-frequency noise (made opaque so it can be added to), pushed up near the shape's
+        // edges where water collects, then frayed by finer noise so the blooms get ragged, cauliflower edges
+        s += `<feTurbulence type="fractalNoise" baseFrequency="${f}" numOctaves="4" seed="${seed + 7}" result="${t('bt0')}"/>`
+          + `<feColorMatrix in="${t('bt0')}" type="matrix" values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 0 1" result="${t('bt')}"/>`;
+        let field = t('bt');
+        if (fol > 0) {
+          s += `<feGaussianBlur in="${t('a')}" stdDeviation="${(bs * 0.18).toFixed(2)}" result="${t('fb')}"/>`
+            + `<feComposite in="${t('a')}" in2="${t('fb')}" operator="arithmetic" k1="0" k2="1" k3="-1" k4="0" result="${t('fe0')}"/>`
+            + `<feColorMatrix in="${t('fe0')}" type="matrix" values="0 0 0 1 0  0 0 0 0 0  0 0 0 0 0  0 0 0 0 1" result="${t('fe')}"/>`
+            + `<feComposite in="${t('bt')}" in2="${t('fe')}" operator="arithmetic" k1="0" k2="1" k3="${(0.35 * fol).toFixed(3)}" k4="${(-0.06 * fol).toFixed(3)}" result="${t('bf')}"/>`;
+          field = t('bf');
+        }
+        if (rag > 0) {
+          s += `<feTurbulence type="turbulence" baseFrequency="${(6 / bs).toFixed(5)}" numOctaves="3" seed="${seed + 11}" result="${t('rt')}"/>`
+            + `<feDisplacementMap in="${field}" in2="${t('rt')}" scale="${(bs * 0.22 * rag).toFixed(2)}" xChannelSelector="R" yChannelSelector="G" result="${t('rg')}"/>`;
+          field = t('rg');
+        }
+        s += `<feColorMatrix in="${field}" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  14 0 0 0 -7.4" result="${t('bm')}"/>`
           + `<feComponentTransfer in="${w}" result="${t('lt')}"><feFuncR type="linear" slope="${(1 - +lift).toFixed(3)}" intercept="${lift}"/><feFuncG type="linear" slope="${(1 - +lift).toFixed(3)}" intercept="${lift}"/><feFuncB type="linear" slope="${(1 - +lift).toFixed(3)}" intercept="${lift}"/></feComponentTransfer>`
           + `<feComposite in="${t('lt')}" in2="${t('bm')}" operator="in" result="${t('bl')}"/>`;
         layers.push(t('bl'));

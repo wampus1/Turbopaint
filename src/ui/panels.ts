@@ -10,7 +10,7 @@ import { whenIdle, cancelIdle } from '../idle';
 import { perfOn, effectCostMs } from '../perfmodel';
 import { LINKABLE, drivenKeys, hasLightColor, pageLights, newLight, resolveLinks } from '../lightsrc';
 import { viewState } from '../render';
-import { decompose, translate, scaleM, rotateM, mul } from '../geom';
+import { decompose, translate, scaleM, rotateM, mul, itemSub } from '../geom';
 import { renderItems, effectPlaceBox } from '../render';
 import { run, shortcutFor } from '../commands';
 import { promptDialog } from './dialogs';
@@ -19,7 +19,7 @@ import { patternEditor, addPatternLayer, patternLayersOf } from './patterns';
 import { swapSymbol, editSymbol } from './symbols';
 import { isPressed } from '../canvas';
 import { WIDTH_PROFILES } from '../width';
-import { MODIFIERS, modDef, newModifier, Modifier, parseProfile, profileStr, profileAt, bodyParts } from '../modifiers';
+import { MODIFIERS, modDef, newModifier, Modifier, parseProfile, profileStr, profileAt, bodyParts, BodyPart } from '../modifiers';
 import { SPINE_PROFILES } from '../tools/spine';
 import { trimBox, fmtUnit } from '../print';
 import { LIGHT_PRESETS, presetEffects } from '../lightpresets';
@@ -347,6 +347,35 @@ function profileEditor(m: Modifier, each: (fn: (x: Modifier) => void) => void) {
   if (nb) kids.push(h('div', { class: 'row' }, h('span', { class: 'fx-empty' }, `${nb} branch${nb > 1 ? 'es have' : ' has'} its own shape`), h('button', { class: 'mini-btn', onclick: () => { each(x => { const parts = bodyParts(x.p).map(o => { const { prof, prof2, ...rest } = o || {}; void prof; void prof2; return rest; }); x.p.subs = JSON.stringify(parts); }); commit('Branches follow the trunk'); renderProps(); } }, 'Use trunk shape')));
   return h('div', { class: 'prof-ed' }, ...kids);
 }
+const partSel = new Map<string, number>();
+/**
+ * Settings of one part (centreline) of a Spine Body: how much it rounds into the parts it meets, its own colour
+ * fading in from where it joins, and a soft fold where it comes out of the parts drawn before it.
+ */
+function partEditor(m: Modifier, each: (fn: (x: Modifier) => void) => void, count: number) {
+  if (count < 2) return null;
+  const k = Math.min(count - 1, partSel.get(m.id) ?? 1);
+  const get = () => (bodyParts(m.p)[k] || {}) as BodyPart;
+  const set = (fn: (o: BodyPart) => void, fin: boolean, label = 'Body part') => {
+    each(x => { const parts = bodyParts(x.p); while (parts.length <= k) parts.push({}); const o = { ...(parts[k] || {}) }; fn(o); parts[k] = o; x.p.subs = JSON.stringify(parts); });
+    fin ? commit(label) : live();
+  };
+  const o = get();
+  const pick = select(String(k), Array.from({ length: count }, (_, i) => ({ v: String(i), l: i === 0 ? 'Part 1 (trunk)' : `Part ${i + 1}` })), v => { partSel.set(m.id, +v); renderProps(); });
+  const inherits = o.blend === undefined;
+  const bl = numInput(inherits ? +m.p.blend || 0 : +o.blend!, (nv, fin) => set(q => (q.blend = Math.max(0, nv)), fin, 'Part blend'), { label: 'Blend where it meets', min: 0, max: 120, step: 0.5, unit: 'px' });
+  const blReset = h('button', { class: 'mini-btn', 'data-tip': "Use the body's Blend", disabled: inherits ? true : undefined, onclick: () => { set(q => { delete q.blend; }, true, 'Part blend'); renderProps(); } }, inherits ? "body's" : 'reset');
+  const crisp = h('button', { class: 'mini-btn', 'data-tip': 'Keep this part crisp: thin points (claws, horns) never round off', onclick: () => { set(q => (q.blend = 0), true, 'Part blend'); renderProps(); } }, 'Crisp');
+  const own = checkbox(!!o.color, 'Own colour', v => { set(q => { if (v) { q.color = q.color || '#2a2134ff'; q.mix ??= 1; q.fade ??= 0.25; } else delete q.color; }, true, 'Part colour'); renderProps(); });
+  const kids: (HTMLElement | null)[] = [h('div', { class: 'row fx-sel' }, h('span', { class: 'field-label' }, 'Part'), pick), h('div', { class: 'row' }, bl, blReset, crisp), h('div', { class: 'row' }, own)];
+  if (o.color) {
+    kids.push(h('div', { class: 'row' }, h('span', { class: 'field-label' }, 'Colour'), paintButton(() => ({ t: 'solid', c: String(get().color || '#2a2134ff') }), (pp, fin) => { if (pp.t === 'solid') set(q => (q.color = pp.c), fin, 'Part colour'); }, 'Part colour', { allowNone: false })));
+    kids.push(numInput(Math.round((o.fade ?? 0.25) * 100), (nv, fin) => set(q => (q.fade = Math.max(1, Math.min(100, nv)) / 100), fin, 'Part colour'), { label: 'Fades in from the join over', min: 1, max: 100, unit: '%', precision: 0 }));
+    kids.push(numInput(Math.round((o.mix ?? 1) * 100), (nv, fin) => set(q => (q.mix = Math.max(0, Math.min(100, nv)) / 100), fin, 'Part colour'), { label: 'Strength', min: 0, max: 100, unit: '%', precision: 0 }));
+  }
+  if (k > 0) kids.push(numInput(Math.round((o.fold || 0) * 100), (nv, fin) => set(q => { const f = Math.max(0, Math.min(100, nv)) / 100; if (f) q.fold = f; else delete q.fold; }, fin, 'Part fold'), { label: 'Fold where it comes out', min: 0, max: 100, unit: '%', precision: 0 }));
+  return h('div', { class: 'prof-ed part-ed' }, h('div', { class: 'field-label' }, 'Each part'), ...kids.filter(Boolean) as HTMLElement[]);
+}
 function modifiersSection(sel: PathItem[]) {
   const it = sel[0];
   const mods = (it.mods || []) as Modifier[];
@@ -371,6 +400,7 @@ function modifiersSection(sel: PathItem[]) {
         body.append(h('div', { class: 'fx-param' }, n, sl));
       }
     });
+    if (m.type === 'body') { const pe = partEditor(m, each, itemSub(it).filter(q => !q.closed && q.pts.length > 1).length); if (pe) body.append(pe); }
     body.style.display = modOpen.has(m.id) ? '' : 'none';
     list.append(h('div', { class: 'fx-item' + (m.on ? '' : ' off') },
       h('div', { class: 'fx-head' },

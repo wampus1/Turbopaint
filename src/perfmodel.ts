@@ -26,7 +26,7 @@ export const PERF_FEATURES: { k: PerfFeature; label: string }[] = [
 const FX_W: Record<string, number> = {
   dropShadow: 4, innerShadow: 5, outerGlow: 6, innerGlow: 5, bevel: 7, blur: 4, motionBlur: 5, outline: 3,
   longShadow: 9, noise: 9, texture: 10, edgeWear: 9, stipple: 8, distort: 9, pattern: 3,
-  posterize: 1.5, colorOverlay: 1, adjust: 1, haze: 1, watercolor: 16,
+  posterize: 1.5, colorOverlay: 1, adjust: 1, haze: 1, watercolor: 19,
   light: 8, lightRays: 7, bloom: 10, fog: 9, vignette: 2, rimLight: 5, lightSpots: 8, particles: 6, lensFlare: 5, colorGrade: 1.5, lightShafts: 22, glowOrb: 3,
   pixelate: 3, chroma: 3, gradientMap: 1.5, invert: 1, threshold: 1, edges: 4, sharpen: 3, gooey: 5, custom: 6, halftone: 6,
 };

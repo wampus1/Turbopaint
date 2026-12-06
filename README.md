@@ -76,9 +76,17 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
   - Selected bodies show diamond width handles along the spine: drag one to change the width there, Alt+click the body to add one, Alt+click a handle to remove it.
   - A spine started on a body of the same colour joins it as a **branch**, keeping the tool's own width and shape (a thin horn growing out of a thick head). Every branch has its own width handles; dragging one gives that branch its own shape.
   - **Width profile editor** (Appearance → Shape modifiers → Spine Body): drag the points on a graph of the body's width, double-click to add one, Alt+click to remove one, or pick a preset. *Shape each side separately* gives the right side its own profile, for asymmetric shapes like a skull with a jaw or a curved blade. Those bodies get a second (blue) set of handles on the canvas.
-  - **Blend where parts meet** rounds the creases where a body's parts join, so they flow into each other instead of overlapping.
+  - **Blend where parts meet** rounds the creases where a body's parts join, so they flow into each other instead of overlapping. The rounding is worked out only around each join and is only ever added to the outline, so thin points elsewhere (claws, horns, a pointed tail) are never rounded off or broken. Two parts meet with the smaller of their blends, and never more than the thinner part's width allows.
+  - **Each part** (under the profile editor, for bodies with more than one centreline): pick a part, then set:
+    - *Blend where it meets*: its own blend, or *Crisp* (0) to keep it sharp where it joins.
+    - *Own colour*: a colour that fades in from where the part joins, over a set share of its length. Dark claws and horn tips grow out of a lighter body with no seam.
+    - *Fold where it comes out*: a soft dark crease where the part emerges from the parts drawn before it, with a pale rim along its edge, so a leg or neck reads as its own form in front of the body.
   - **Path → Merge Bodies** makes separate bodies into one blended body. Each part keeps its own width and shape.
-  - **Path → Scales Along Body…** lays scales, belly plates or spots along each centreline. They follow its curve, shrink as it narrows and are clipped to the body. Run it again to replace them.
+  - **Path → Scales Along Body…** lays scales, belly plates or spots along each centreline. They follow its curve and are clipped to the body. Run it again (with the body or its scales selected) to replace them.
+    - *Shrink with the body's width*: at 100% every slice has the same number of rows; lower keeps the scales nearer one size, so narrow parts get fewer rows instead of tiny scales.
+    - *Smallest scale*: a thin tail gets fewer, bigger scales instead of rings of tiny ones.
+    - *Scatter* breaks up the grid; *Fade towards the edges* makes scales smaller and sparser near the edges.
+    - *Parts* (e.g. `1,2,4`) limits them to some parts, or with *All except the listed parts*, leaves those out.
   - Path → Make spine body turns existing lines into bodies.
 - **Wet Brush** (Shift+O, watercolour blots): drag to lay soft, cloud-edged blots of pigment that vary in size, shade and shape. Each stroke is one group of blots, so you can enter it to move or recolour single blots. *Glaze* builds overlapping blots up darker; *Lift* paints pale back-runs.
 - **Paint inside** (Alt+Shift+I, also in the Brush, Pencil and Wet Brush mode bars): a stroke stays inside the object it starts on. It is clipped to that object's drawn outline, including live modifiers, and stays its own editable object.
@@ -230,14 +238,14 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
     - Distance from the edge; first and last size, plus *Bigger in the middle*; random size and angle; leaving the ends of an open path free.
     - *Along*: the guide line, the **left or right edge of a Spine Body** (or of a line), or the guide's **whole outline**, so spikes stand on a body's real edge without a separate guide. *Body part* picks a branch, *From* / *To* limit the run to part of the way, and *Behind the guide object* puts the copies under it. The preview updates as you change the settings.
   - **Object → Membrane between bones…**: select two or more lines that meet at a joint (wing or fin bones, cape folds, umbrella ribs). It fills between them, from the joint out along the first bone, sagging in scallops between the tips and back along the last. It goes behind the bones. Settings: sag of the first and last edge (the edges between change evenly), curve, several *scallops* on each edge, and a *torn edge* with small, uneven bites.
-  - **Object → Mirrored Twin (linked)…**: a mirrored copy across the page's centre, or beside or below the selection, that stays linked. Edit either one (points, width, colours, effects, moving it) and the other follows. Both are real objects, so Membrane, gradients and clipping work on each. Groups are linked part by part. *Unlink Mirrored Twin* ends the link.
+  - **Object → Mirrored Twin (linked)…**: a mirrored copy across the page's centre, or beside or below the selection, that stays linked. Edit either one (points, width, colours, effects, moving it) and the other follows. Both are real objects, so Membrane, gradients and clipping work on each. Groups are linked part by part. *Unlink Mirrored Twin* ends the link. The twin's effects use their own random seeds, so watercolour, textures and grain aren't an exact mirror image, while its outline stays mirrored.
   - **Object → Stamp selection**: click or drag to stamp copies.
   - **Object → Transform → Puppet warp**: pin a shape, then drag the pins to bend it.
   - **View → Measure**: shows distance, angle and offset.
 
 **Textures**: Pattern / Hatching offers dots, lines, diagonal, crosshatch, grid, checker, waves, scales, bricks, triangles and your own patterns. It can be an overlay, multiply, screen, cut-out, knock-out or use the tile's own colours. **Surface Texture** offers paper, canvas, wood, marble, stone, brushed metal, clouds, leather and sand. There are also Edge Wear / Chalk, Stipple / Dissolve and Grain. Surface Texture can be *tinted*, running from a colour you pick to white, so a multiply or overlay texture adds pigment instead of greying the colour.
 
-**Watercolour** (Texture group): wobbly edges, pigment pooled darker along the edges, soft granulation, and blooms (pale back-runs with dark rims where the water pushed the pigment). Every layer is the shape's own colour made denser or paler, so it never turns grey.
+**Watercolour** (Texture group): wobbly edges, pigment pooled darker along the edges, soft granulation, and blooms (pale back-runs with dark rims where the water pushed the pigment). Every layer is the shape's own colour made denser or paler, so it never turns grey. *Ragged bloom edges* frays the blooms into cauliflower shapes, and *Blooms gather at the edges* makes them collect near the shape's edges, where water pools.
 
 **Effects** are non-destructive, stackable and can be reordered, on any object or layer: Drop Shadow, Inner Shadow, Bevel & Emboss, Long Shadow, Outer and Inner Glow, Outline, Grain, Posterize, Colour Overlay, Adjust Colour, Gaussian and Motion Blur, Roughen/Wave. Every object has 16 blend modes and an opacity setting.
 

@@ -210,7 +210,15 @@ export function profileAt(pts: { t: number; w: number }[], t: number): number {
  * them are merged into one outline (so a neck drawn into a body joins it cleanly). Closed sub-paths stay as they are.
  */
 /** Per-centreline settings of a body (branches can be thinner, or shaped differently, than the trunk). */
-export interface BodyPart { w?: number; prof?: string; prof2?: string; ends?: string }
+export interface BodyPart {
+  w?: number; prof?: string; prof2?: string; ends?: string;
+  /** how much this part rounds into the parts it meets (px); unset = the body's own Blend; 0 keeps it crisp */
+  blend?: number;
+  /** its own colour, fading in from the start of its centreline (where it joins) over `fade` of its length */
+  color?: string; mix?: number; fade?: number;
+  /** a soft fold where it emerges from the parts drawn before it (0-1: strength) */
+  fold?: number;
+}
 export function bodyParts(p: Record<string, number | string>): BodyPart[] { try { const v = JSON.parse(String(p.subs || '[]')); return Array.isArray(v) ? v : []; } catch { return []; } }
 /** The settings of the k-th centreline (open sub-path) of a body. */
 export function bodyPart(p: Record<string, number | string>, k: number) {
@@ -218,7 +226,8 @@ export function bodyPart(p: Record<string, number | string>, k: number) {
   const prof = o.prof ?? String(p.prof || '');
   // the right side follows its own profile when one is set (asymmetric shapes: a skull with a jaw, a blade)
   const prof2 = o.prof !== undefined ? (o.prof2 ?? '') : (o.prof2 ?? String(p.prof2 || ''));
-  return { w: Math.max(0.5, o.w ?? num(p.width)), prof: parseProfile(prof), prof2: prof2 ? parseProfile(prof2) : null, ends: o.ends || String(p.ends || 'round') };
+  const bl = o.blend !== undefined && o.blend !== null && (o.blend as unknown) !== '' ? num(o.blend) : num(p.blend);
+  return { w: Math.max(0.5, o.w ?? num(p.width)), prof: parseProfile(prof), prof2: prof2 ? parseProfile(prof2) : null, ends: o.ends || String(p.ends || 'round'), blend: Math.max(0, bl) };
 }
 /** Both sides of one centreline: points along the left (+normal) and right (−normal) edges. */
 function bodySides(path: paper.Path, w: number, prof: { t: number; w: number }[], prof2: { t: number; w: number }[] | null) {
@@ -241,45 +250,123 @@ export function bodyEdge(sub: SubPath[], p: Record<string, number | string>, sid
   const { left, right } = bodySides(path, bp.w * frac, bp.prof, bp.prof2);
   return (side > 0 ? left : right).map(q => ({ x: q.x, y: q.y }));
 }
+/** The filled outline of one centreline of a body (capped, self-overlaps cleaned up). */
+function partRing(s: SubPath, bp: ReturnType<typeof bodyPart>): { ring: paper.PathItem; path: paper.Path } | null {
+  const path = toPaper([s]) as paper.Path, L = path.length; if (!L) return null;
+  const ends = bp.ends;
+  const { left, right } = bodySides(path, bp.w, bp.prof, bp.prof2);
+  if (left.length < 2) return null;
+  const ring = [...left];
+  const cap = (a: paper.Point, b: paper.Point, dir: paper.Point) => {
+    const c = a.add(b).divide(2), r = a.getDistance(b) / 2; if (r < 0.05 || ends === 'flat') return;
+    const u = a.subtract(c), o = dir.normalize(ends === 'pointed' ? r * 2.2 : r);
+    if (ends === 'pointed') { ring.push(c.add(o)); return; }
+    for (let q = 1; q < 8; q++) { const th = (Math.PI * q) / 8; ring.push(c.add(u.multiply(Math.cos(th))).add(o.multiply(Math.sin(th)))); }
+  };
+  cap(left[left.length - 1], right[right.length - 1], path.getTangentAt(L) || new paper.Point(1, 0));
+  ring.push(...[...right].reverse());
+  cap(right[0], left[0], (path.getTangentAt(0) || new paper.Point(1, 0)).multiply(-1));
+  const pp = new paper.Path({ segments: ring, closed: true, insert: false } as any);
+  pp.simplify(0.08);
+  // a body that crosses itself (a coiled tail) is cleaned up by uniting it with itself
+  return { ring: pp.unite(pp) as paper.PathItem, path };
+}
+const offsetBy = (a: paper.PathItem, d: number) => PaperOffset.offset(a as any, d, { join: 'round', insert: false } as any) as any as paper.PathItem;
 function bodyOf(sub: SubPath[], p: Record<string, number | string>): SubPath[] {
-  let acc: paper.PathItem | null = null;
   const keep: SubPath[] = [];
+  const rings: { ring: paper.PathItem; r: number; w: number }[] = [];
   let k = -1;
   for (const s of sub) {
     if (s.closed || s.pts.length < 2) { keep.push(s); continue; }
     k++;
-    const path = toPaper([s]) as paper.Path, L = path.length; if (!L) continue;
-    const bp = bodyPart(p, k), ends = bp.ends;
-    const { left, right } = bodySides(path, bp.w, bp.prof, bp.prof2);
-    if (left.length < 2) continue;
-    const ring = [...left];
-    const cap = (a: paper.Point, b: paper.Point, dir: paper.Point) => {
-      const c = a.add(b).divide(2), r = a.getDistance(b) / 2; if (r < 0.05 || ends === 'flat') return;
-      const u = a.subtract(c), o = dir.normalize(ends === 'pointed' ? r * 2.2 : r);
-      if (ends === 'pointed') { ring.push(c.add(o)); return; }
-      for (let q = 1; q < 8; q++) { const th = (Math.PI * q) / 8; ring.push(c.add(u.multiply(Math.cos(th))).add(o.multiply(Math.sin(th)))); }
-    };
-    cap(left[left.length - 1], right[right.length - 1], path.getTangentAt(L) || new paper.Point(1, 0));
-    ring.push(...[...right].reverse());
-    cap(right[0], left[0], (path.getTangentAt(0) || new paper.Point(1, 0)).multiply(-1));
-    const pp = new paper.Path({ segments: ring, closed: true, insert: false } as any);
-    pp.simplify(0.08);
-    // a body that crosses itself (a coiled tail) is cleaned up by uniting it with itself
-    const clean = pp.unite(pp) as paper.PathItem;
-    acc = acc ? acc.unite(clean) : clean;
+    const bp = bodyPart(p, k), pr = partRing(s, bp); if (!pr) continue;
+    rings.push({ ring: pr.ring, r: bp.blend, w: bp.w });
   }
-  if (!acc) return keep.length ? keep : sub;
-  // blend: the inside corners where parts meet are filled with a smooth curve (grow, then shrink back by the same
-  // amount: outside curves come back exactly, the creases between parts are rounded)
-  const r = num(p.blend);
-  if (r > 0.2) {
+  if (!rings.length) return keep.length ? keep : sub;
+  let acc = rings[0].ring;
+  for (let i = 1; i < rings.length; i++) acc = acc.unite(rings[i].ring);
+  // blend: where two parts meet, the inside corners are filled with a smooth curve. It is worked out only around
+  // each join (grow, then shrink back, inside a small patch over the place they overlap) and only ever added to
+  // the plain outline, so a thin point elsewhere - a claw, a horn, a pointed tail - can never be rounded off or
+  // broken. Two parts meet with the smaller of their blends (0 keeps a part crisp), never more than its width allows.
+  for (let a = 0; a < rings.length; a++) for (let b = a + 1; b < rings.length; b++) {
+    const A = rings[a], B = rings[b];
+    const r = Math.min(A.r, B.r, 0.6 * Math.min(A.w, B.w)); if (r <= 0.2) continue;
+    if (!A.ring.bounds.expand(2 * r).intersects(B.ring.bounds)) continue;
     try {
-      const grown = PaperOffset.offset(acc as any, r, { join: 'round', insert: false } as any) as any as paper.PathItem;
-      const back = PaperOffset.offset(grown as any, -r, { join: 'round', insert: false } as any) as any as paper.PathItem;
-      if (back && Math.abs((back as any).area) > 1) acc = back;
-    } catch { /* keep the plain union */ }
+      const meet = A.ring.intersect(B.ring); if (!meet || Math.abs((meet as any).area) < 0.5) continue;
+      const patch = offsetBy(meet, 2.2 * r), inner = offsetBy(meet, 1.6 * r);
+      const local = A.ring.unite(B.ring).intersect(patch);
+      const back = offsetBy(offsetBy(local, r), -Math.max(0.1, r - 0.2));
+      const fill = back.intersect(inner);
+      if (fill && Math.abs((fill as any).area) > 0.5) acc = acc.unite(fill);
+    } catch { /* this join stays plain */ }
   }
   return [...fromPaper(acc), ...keep];
+}
+/** Per-part colour washes and folds of a body (drawn over its fill by the renderer). Cached. */
+export interface BodyExtra { tints: { sub: SubPath[]; color: string; mix: number; x0: number; y0: number; x1: number; y1: number }[]; folds: { sub: SubPath[]; strength: number; blur: number; light?: boolean }[] }
+const extraCache = new Map<string, BodyExtra | null>();
+export function bodyExtras(sub: SubPath[], p: Record<string, number | string>): BodyExtra | null {
+  const parts = bodyParts(p);
+  if (!parts.some(o => o && (o.color || (o.fold || 0) > 0))) return null;
+  const key = subJSONKey(sub) + '|' + JSON.stringify(p);
+  if (extraCache.has(key)) return extraCache.get(key)!;
+  const out: BodyExtra = { tints: [], folds: [] };
+  const open = sub.filter(s => !s.closed && s.pts.length > 1);
+  const rings: (paper.PathItem | null)[] = [], paths: (paper.Path | null)[] = [];
+  open.forEach((s, k) => { const pr = partRing(s, bodyPart(p, k)); rings.push(pr ? pr.ring : null); paths.push(pr ? pr.path : null); });
+  open.forEach((_, k) => {
+    const o = parts[k] || {}, ring = rings[k], path = paths[k]; if (!ring || !path) return;
+    const L = path.length, bp = bodyPart(p, k);
+    if (o.color) {
+      const a = path.getPointAt(0), b = path.getPointAt(Math.max(0.01, Math.min(1, o.fade ?? 0.25)) * L);
+      if (a && b) out.tints.push({ sub: fromPaper(ring), color: o.color, mix: Math.max(0, Math.min(1, o.mix ?? 1)), x0: a.x, y0: a.y, x1: b.x, y1: b.y });
+    }
+    const f = Math.max(0, Math.min(1, o.fold || 0));
+    if (f > 0 && k > 0) {
+      // the part's two edges, where they run inside the parts drawn before it: a crease from where it comes out,
+      // reaching in a little way and tapering off, laid just over the edge onto the parent
+      const behind = rings.slice(0, k).filter(Boolean) as paper.PathItem[];
+      const inside = (q: paper.Point) => behind.some(r => r.contains(q));
+      const reach = bp.w * 0.9, lw = Math.max(1.5, bp.w * 0.12);
+      const N = Math.max(16, Math.min(240, Math.round(L / 2)));
+      for (const side of [1, -1]) {
+        const pts: paper.Point[] = [], lit: paper.Point[] = [], ins: boolean[] = [];
+        for (let i = 0; i <= N; i++) {
+          const off = (L * i) / N, pt = path.getPointAt(off), nm = path.getNormalAt(off); if (!pt || !nm) continue;
+          const hw = (bp.w * profileAt(side > 0 ? bp.prof : bp.prof2 || bp.prof, i / N)) / 2;
+          const q = pt.add(nm.multiply(side * (hw + lw * 0.35))); pts.push(q); ins.push(inside(q));
+          lit.push(pt.add(nm.multiply(side * Math.max(0, hw - lw * 0.75))));
+        }
+        // a dark crease just over the edge (the part's shadow on what it comes out of) and a pale rim just inside
+        // it (the part's edge turning away), tapering off from where the part emerges
+        const strip = (run: paper.Point[], width: number, light: boolean) => {
+          if (run.length < 3) return;
+          const cp = new paper.Path({ segments: run, insert: false } as any); cp.smooth();
+          const sides = bodySides(cp, width, [{ t: 0, w: 1 }, { t: 0.3, w: 0.85 }, { t: 1, w: 0 }], null);
+          const poly = new paper.Path({ segments: [...sides.left, ...sides.right.reverse()], closed: true, insert: false } as any);
+          out.folds.push({ sub: fromPaper(poly), strength: f, blur: Math.max(0.6, width * (light ? 0.35 : 0.45)), light });
+        };
+        const runFrom = (i0: number, step: number) => {
+          const run: paper.Point[] = [], lrun: paper.Point[] = []; let d = 0;
+          for (let i = i0; i >= 0 && i < pts.length && ins[i]; i += step) { if (run.length) d += run[run.length - 1].getDistance(pts[i]); if (d > reach) break; run.push(pts[i]); lrun.push(lit[i]); }
+          // the pale rim runs on along the part's own edge outside too, a little way
+          for (let i = i0 - step, dd = 0; i >= 0 && i < pts.length && !ins[i] && dd < reach * 0.6; i -= step) { dd += lit[i].getDistance(lit[i + step]); lrun.unshift(lit[i]); }
+          strip(run, lw, false); strip(lrun, lw * 0.7, true);
+        };
+        for (let i = 0; i < pts.length; i++) {
+          if (!ins[i]) continue;
+          if (i > 0 && !ins[i - 1]) runFrom(i, 1);
+          if (i < pts.length - 1 && !ins[i + 1]) runFrom(i, -1);
+        }
+      }
+    }
+  });
+  if (extraCache.size > 200) extraCache.clear();
+  const res = out.tints.length || out.folds.length ? out : null;
+  extraCache.set(key, res);
+  return res;
 }
 /** Ridge: the shape below a fractal skyline across its box (big peaks with smaller crags on them). */
 function ridgeOf(sub: SubPath[], p: Record<string, number | string>): SubPath[] {

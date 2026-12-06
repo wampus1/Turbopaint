@@ -1542,15 +1542,34 @@ export function mergeBodies() {
   store.select([first.id]);
   store.commit('Merge bodies');
 }
-export interface ScaleOpts { kind: 'scales' | 'plates' | 'dots'; rows: number; size: number; darkness: number; opacity: number; from: number; to: number; seed: number }
+export interface ScaleOpts {
+  kind: 'scales' | 'plates' | 'dots'; rows: number; size: number; darkness: number; opacity: number; from: number; to: number; seed: number;
+  /** 1: scales shrink with the body's width (same rows everywhere); 0: one size all along (rows thin out where it narrows) */
+  follow?: number;
+  /** never smaller than this (px): a thin tail gets fewer, bigger scales instead of rings of tiny ones */
+  minSize?: number;
+  /** 0-1: scattered placement and sizes instead of a perfect grid */
+  jitter?: number;
+  /** 0-1: scales shrink and thin out towards the body's edges */
+  edgeFade?: number;
+  /** which parts (1 = first centreline), e.g. "1,2,4"; empty = all */
+  parts?: string;
+  /** the listed parts are the ones left out */
+  partsNot?: boolean;
+}
 /**
  * Scales along a body: scales, belly plates or spots laid out along each centreline of the selected Spine Bodies
  * (or along a selected line), following its curve and shrinking with its width, clipped to the body. Running it
  * again replaces the scales made before.
  */
 export function bodyScales(op: Partial<ScaleOpts> = {}) {
-  const o: ScaleOpts = { kind: 'scales', rows: 5, size: 1, darkness: 0.35, opacity: 0.55, from: 0, to: 1, seed: 1, ...op };
-  const targets = store.selected().filter(i => i.type === 'path' && itemSub(i as PathItem).some(q => !q.closed && q.pts.length > 1)) as PathItem[];
+  const o: ScaleOpts = { kind: 'scales', rows: 5, size: 1, darkness: 0.35, opacity: 0.55, from: 0, to: 1, seed: 1, follow: 1, minSize: 0, jitter: 0, edgeFade: 0, parts: '', partsNot: false, ...op };
+  const listed = String(o.parts || '').split(/[ ,;]+/).map(v => parseInt(v, 10) - 1).filter(v => v >= 0);
+  const usePart = (k: number) => !listed.length || (o.partsNot ? !listed.includes(k) : listed.includes(k));
+  const follow = Math.max(0, Math.min(1, o.follow ?? 1)), jit = Math.max(0, Math.min(1, o.jitter || 0)), ef = Math.max(0, Math.min(1, o.edgeFade || 0));
+  // a selected set of scales stands for its body (so running it again re-does them)
+  const picked = [...new Set(store.selection.map(id => (store.get(id) as any)?.scalesOf || id))].map(id => store.get(id)).filter(Boolean) as Item[];
+  const targets = picked.filter(i => i.type === 'path' && itemSub(i as PathItem).some(q => !q.closed && q.pts.length > 1)) as PathItem[];
   if (!targets.length) { toast('Select a Spine Body (or a line) to lay scales along'); return; }
   let seed = (o.seed * 2654435761) >>> 0;
   const rnd = () => { seed = (seed + 0x6d2b79f5) >>> 0; let t = seed; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
@@ -1559,16 +1578,20 @@ export function bodyScales(op: Partial<ScaleOpts> = {}) {
     const bm = bodyModOf(it), out: SubPath[] = [];
     const lines = itemSub(it).filter(q => !q.closed && q.pts.length > 1);
     lines.forEach((ln, k) => {
+      if (!usePart(k)) return;
       const path = toPaper([ln]) as paper.Path, L = path.length; if (!L) return;
       const part = bm ? bodyPartOf(bm.p, k) : { w: Math.max(6, (it.sw || 4) * 3), prof: [{ t: 0, w: 1 }, { t: 1, w: 1 }], prof2: null as { t: number; w: number }[] | null };
       const hwAt = (t: number, side: number) => (part.w * profileAt(side > 0 ? part.prof : part.prof2 || part.prof, t)) / 2;
       const R = Math.max(1, Math.round(o.rows));
+      let maxW = 0; for (let i = 0; i <= 40; i++) { const t = o.from + ((o.to - o.from) * i) / 40; maxW = Math.max(maxW, hwAt(t, 1) + hwAt(t, -1)); }
       let off = L * o.from, col = 0;
       while (off <= L * o.to) {
         const t = off / L, pt = path.getPointAt(off), tg = path.getTangentAt(off), nm = path.getNormalAt(off);
         if (!pt || !tg || !nm) break;
         const hwl = hwAt(t, 1), hwr = hwAt(t, -1), wl = hwl + hwr;
-        const cell = Math.max(0.8, (wl / R) * o.size);
+        // spacing across: the body's width shared by the rows, or (follow 0) the widest part's, kept all along
+        const sp = Math.max(0.8, (follow * wl + (1 - follow) * maxW) / R, (o.minSize || 0) / Math.max(0.05, o.size));
+        const cell = Math.max(0.8, sp * o.size), Rl = Math.max(1, Math.round(wl / sp));
         const step = o.kind === 'plates' ? cell * 0.9 : cell * 0.78;
         const P = (u: number, v: number) => pt.add(tg.multiply(u)).add(nm.multiply(v)); // u along, v across (+ = left)
         if (o.kind === 'plates') {
@@ -1577,20 +1600,25 @@ export function bodyScales(op: Partial<ScaleOpts> = {}) {
           for (let q = 0; q <= segs; q++) { const v = -hwr + (wl * q) / segs, bow = step * 0.35 * (1 - Math.pow((2 * q) / segs - 1, 2)); top.push(P(bow, v)); bot.push(P(bow + th, v)); }
           out.push(...fromPaper(new paper.Path({ segments: [...top, ...bot.reverse()], closed: true, insert: false } as any)));
         } else {
-          for (let j = 0; j < R + 1; j++) {
-            const across = -hwr + ((j + (col % 2 ? 0 : 0.5)) / R) * wl; if (across > hwl + cell * 0.3 || across < -hwr - cell * 0.3) continue;
-            const r = (cell / 2) * (0.92 + rnd() * 0.16);
+          for (let j = 0; j < Rl + 1; j++) {
+            let across = -hwr + ((j + (col % 2 ? 0 : 0.5)) / Rl) * wl; if (across > hwl + cell * 0.3 || across < -hwr - cell * 0.3) continue;
+            across += (rnd() - 0.5) * sp * 0.6 * jit;
+            // towards the edges: smaller, and fewer of them
+            const e = Math.min(1, Math.abs(across - (hwl - hwr) / 2) / Math.max(0.5, wl / 2)), fe = ef * e * e * (3 - 2 * e);
+            if (fe > 0 && rnd() < fe * 0.75) continue;
+            const r = (cell / 2) * (0.92 + rnd() * 0.16) * (1 + (rnd() - 0.5) * 0.6 * jit) * (1 - 0.55 * fe);
+            const du = (rnd() - 0.5) * step * 0.5 * jit;
             if (o.kind === 'dots') {
               if (rnd() < 0.35) continue;
-              const rr = r * (0.3 + rnd() * 0.45), cx = (rnd() - 0.5) * step, seg: paper.Point[] = [];
+              const rr = r * (0.3 + rnd() * 0.45), cx = (rnd() - 0.5) * step + du, seg: paper.Point[] = [];
               for (let q = 0; q < 10; q++) { const a = (q / 10) * Math.PI * 2; seg.push(P(cx + Math.cos(a) * rr, across + Math.sin(a) * rr * (0.7 + rnd() * 0.3))); }
               const dp = new paper.Path({ segments: seg, closed: true, insert: false } as any); dp.smooth();
               out.push(...fromPaper(dp));
             } else {
               // a scale's rim: a crescent bulging towards the tail, thickest at its tip
               const seg: paper.Point[] = [];
-              for (let q = 0; q <= 12; q++) { const a = -Math.PI / 2 + (Math.PI * q) / 12; seg.push(P(Math.cos(a) * r, across + Math.sin(a) * r)); }
-              for (let q = 12; q >= 0; q--) { const a = -Math.PI / 2 + (Math.PI * q) / 12; seg.push(P(-r * 0.22 + Math.cos(a) * r * 0.86, across + Math.sin(a) * r * 0.9)); }
+              for (let q = 0; q <= 12; q++) { const a = -Math.PI / 2 + (Math.PI * q) / 12; seg.push(P(du + Math.cos(a) * r, across + Math.sin(a) * r)); }
+              for (let q = 12; q >= 0; q--) { const a = -Math.PI / 2 + (Math.PI * q) / 12; seg.push(P(du - r * 0.22 + Math.cos(a) * r * 0.86, across + Math.sin(a) * r * 0.9)); }
               const cp = new paper.Path({ segments: seg, closed: true, insert: false } as any); cp.simplify(0.05);
               out.push(...fromPaper(cp));
             }

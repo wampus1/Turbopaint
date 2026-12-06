@@ -204,13 +204,20 @@ export function repeatDialog(radial = false) {
 }
 
 // ---------- simple parametric path dialogs ----------
-export function paramDialog(title: string, fields: { key: string; label: string; v: number; min?: number; max?: number; step?: number; unit?: string; bool?: boolean; /** a choice: v is the chosen index */ options?: string[] }[], run: (vals: Record<string, number>) => void) {
-  const vals: Record<string, number> = {}; fields.forEach(f => (vals[f.key] = f.v));
+export function paramDialog(title: string, fields: { key: string; label: string; v: number; min?: number; max?: number; step?: number; unit?: string; bool?: boolean; /** a choice: v is the chosen index */ options?: string[]; /** a text field (its value is in texts) */ text?: string; hint?: string }[], run: (vals: Record<string, number>, texts: Record<string, string>) => void, targets?: string[]) {
+  const vals: Record<string, number> = {}, texts: Record<string, string> = {}; fields.forEach(f => { vals[f.key] = f.v; if (f.text !== undefined) texts[f.key] = f.text; });
   let previewing = false;
   // the preview is one undo step, put back before the next try; a try that changed nothing recorded no step,
   // so there is nothing to put back (undoing then would undo an unrelated earlier edit)
-  const apply = () => { if (previewing) store.undo(); const before = store.undoCount; run(vals); previewing = store.undoCount > before; };
-  const body = h('div', { class: 'grid1' }, fields.map(f => f.options ? h('div', { class: 'row fx-sel' }, h('span', { class: 'field-label' }, f.label), select(String(f.v), f.options.map((l, i) => ({ v: String(i), l })), v => { vals[f.key] = +v; apply(); }))
+  // each try runs on the objects selected when the dialog opened (a try may select what it made)
+  const apply = () => { if (previewing) store.undo(); if (targets) store.select(targets.filter(id => store.get(id))); const before = store.undoCount; run(vals, texts); previewing = store.undoCount > before; };
+  const textIn = (f: { key: string; label: string; hint?: string }) => {
+    const i = h('input', { class: 'text-in', value: texts[f.key], placeholder: f.hint || '' }) as HTMLInputElement;
+    i.addEventListener('keydown', e => e.stopPropagation());
+    i.addEventListener('change', () => { texts[f.key] = i.value; apply(); });
+    return h('div', { class: 'row fx-sel' }, h('span', { class: 'field-label' }, f.label), i);
+  };
+  const body = h('div', { class: 'grid1' }, fields.map(f => f.text !== undefined ? textIn(f) : f.options ? h('div', { class: 'row fx-sel' }, h('span', { class: 'field-label' }, f.label), select(String(f.v), f.options.map((l, i) => ({ v: String(i), l })), v => { vals[f.key] = +v; apply(); }))
     : f.bool ? checkbox(!!f.v, f.label, v => { vals[f.key] = v ? 1 : 0; apply(); }) : numInput(f.v, v => { vals[f.key] = v; apply(); }, { min: f.min, max: f.max, step: f.step, label: f.label, unit: f.unit })));
   apply();
   modal(title, body, [{ label: 'Cancel', run: () => { if (previewing) store.undo(); } }, { label: 'Apply', primary: true }]);
@@ -252,12 +259,17 @@ export function twinDialog() {
     h('div', { class: 'row fx-sel' }, h('span', { class: 'field-label' }, 'Mirror across'), select('0', [{ v: '0', l: 'The page\'s centre (left ↔ right)' }, { v: '1', l: 'The page\'s centre (top ↕ bottom)' }, { v: '2', l: 'Beside the selection (left ↔ right)' }, { v: '3', l: 'Below the selection (top ↕ bottom)' }], x => { v.axis = +x; })));
   modal('Mirrored twin', body, [{ label: 'Cancel' }, { label: 'Make twin', primary: true, run: () => { void import('../twins').then(t => t.makeTwins(v.axis % 2 ? 'y' : 'x', v.axis < 2 ? 'page' : 'edge')); } }]);
 }
-let scaleV: Record<string, number> = { kind: 0, rows: 5, size: 100, dark: 35, op: 55, from: 0, to: 100, seed: 1 };
-export const bodyScalesDialog = () => paramDialog('Scales along body', [{ key: 'kind', label: 'Kind', v: scaleV.kind, options: ['Scales', 'Belly plates', 'Spots'] },
+let scaleV: Record<string, number> = { kind: 0, rows: 5, size: 100, dark: 35, op: 55, from: 0, to: 100, seed: 1, follow: 60, min: 4, jit: 25, edge: 50, not: 0 };
+let scaleParts = '';
+export const bodyScalesDialog = () => { const ids = store.selection.slice(); return paramDialog('Scales along body', [{ key: 'kind', label: 'Kind', v: scaleV.kind, options: ['Scales', 'Belly plates', 'Spots'] },
   { key: 'rows', label: 'Rows across', v: scaleV.rows, min: 1, max: 24 }, { key: 'size', label: 'Size', v: scaleV.size, min: 30, max: 300, unit: '%' },
   { key: 'dark', label: 'Darker than the body', v: scaleV.dark, min: -80, max: 90, unit: '%' }, { key: 'op', label: 'Opacity', v: scaleV.op, min: 1, max: 100, unit: '%' },
+  { key: 'follow', label: 'Shrink with the body\'s width', v: scaleV.follow, min: 0, max: 100, unit: '%' }, { key: 'min', label: 'Smallest scale', v: scaleV.min, min: 0, max: 200, unit: 'px' },
+  { key: 'jit', label: 'Scatter', v: scaleV.jit, min: 0, max: 100, unit: '%' }, { key: 'edge', label: 'Fade towards the edges', v: scaleV.edge, min: 0, max: 100, unit: '%' },
+  { key: 'parts', label: 'Parts', v: 0, text: scaleParts, hint: 'all, or e.g. 1,2,4' }, { key: 'not', label: 'All except the listed parts', v: scaleV.not, bool: true },
   { key: 'from', label: 'From', v: scaleV.from, min: 0, max: 100, unit: '%' }, { key: 'to', label: 'To', v: scaleV.to, min: 0, max: 100, unit: '%' }, { key: 'seed', label: 'Random seed', v: scaleV.seed, min: 1, max: 999 }],
-  v => { scaleV = { ...v }; bodyScales({ kind: (['scales', 'plates', 'dots'] as const)[v.kind] || 'scales', rows: v.rows, size: v.size / 100, darkness: v.dark / 100, opacity: v.op / 100, from: v.from / 100, to: Math.max(v.from, v.to) / 100, seed: v.seed }); });
+  (v, t) => { scaleV = { ...v }; scaleParts = t.parts || ''; bodyScales({ kind: (['scales', 'plates', 'dots'] as const)[v.kind] || 'scales', rows: v.rows, size: v.size / 100, darkness: v.dark / 100, opacity: v.op / 100, from: v.from / 100, to: Math.max(v.from, v.to) / 100, seed: v.seed,
+    follow: v.follow / 100, minSize: v.min, jitter: v.jit / 100, edgeFade: v.edge / 100, parts: scaleParts, partsNot: !!v.not }); }, ids); };
 let memV: Record<string, number> = { sag: 35, sagEnd: 35, sc: 100, n: 1, tear: 0, seed: 1 };
 export const membraneDialog = () => paramDialog('Membrane between bones', [{ key: 'sag', label: 'Sag of the first edge', v: memV.sag, min: -60, max: 120, unit: '%' }, { key: 'sagEnd', label: 'Sag of the last edge', v: memV.sagEnd, min: -60, max: 120, unit: '%' },
   { key: 'sc', label: 'Curve', v: memV.sc, min: 0, max: 200, unit: '%' }, { key: 'n', label: 'Scallops on each edge', v: memV.n, min: 1, max: 12 }, { key: 'tear', label: 'Torn edge', v: memV.tear, min: 0, max: 100, unit: '%' }, { key: 'seed', label: 'Random seed', v: memV.seed, min: 1, max: 999 }],
