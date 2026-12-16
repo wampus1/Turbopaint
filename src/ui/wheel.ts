@@ -28,7 +28,9 @@ export interface WheelItem {
 const R0 = 38; // inner radius (px); the outer radius grows with the number of slices
 let R = 124;
 let el: HTMLDivElement | null = null;
-let state: { items: WheelItem[]; cx: number; cy: number; hover: number; sticky: boolean; button: number; moved: boolean; title: string } | null = null;
+let state: { items: WheelItem[]; cx: number; cy: number; hover: number; sticky: boolean; button: number; moved: boolean; title: string; at: number } | null = null;
+/** Released sooner than this after opening (and not moved): a click, so the wheel stays open to click in. */
+const CLICK_MS = 300;
 
 export const wheelOpen = () => !!el;
 
@@ -87,23 +89,43 @@ function close() {
   el.remove(); el = null; state = null;
   window.removeEventListener('pointermove', onMove, true);
   window.removeEventListener('pointerup', onUp, true);
+  window.removeEventListener('mouseup', onUp, true);
+  window.removeEventListener('keyup', onKeyUp, true);
   window.removeEventListener('pointerdown', onDown, true);
   window.removeEventListener('keydown', onKey, true);
   window.removeEventListener('wheel', onWheel, true);
 }
 function onMove(e: PointerEvent) {
+  lastXY = { x: e.clientX, y: e.clientY };
   if (!state) return;
   if (Math.hypot(e.clientX - state.cx, e.clientY - state.cy) > R0) state.moved = true;
   const h = sliceAt(e.clientX, e.clientY);
   if (h !== state.hover) { state.hover = h; draw(); }
 }
-function onUp(e: PointerEvent) {
+/** The button that opened the wheel was let go. */
+function release(x: number, y: number) {
+  if (!state || state.sticky) return;
+  // a flick or a hold: let go over a slice picks it
+  const h = sliceAt(x, y);
+  if (h >= 0 && state.moved) { pick(h); return; }
+  // a quick click keeps the wheel open, to click a slice; held and let go in the middle closes it
+  // (the left-button wheel opens by holding still, so letting go soon after it appears counts as the click)
+  if (performance.now() - state.at < (state.button === 0 ? 700 : CLICK_MS) && !state.moved) { state.sticky = true; draw(); }
+  else close();
+}
+function onUp(e: PointerEvent | MouseEvent) {
+  // (pointerup, and mouseup too: the side buttons don't always send a pointerup)
   if (!state || state.sticky || e.button !== state.button) return;
   e.stopPropagation(); e.preventDefault();
-  // a flick: let go over a slice picks it; let go in the middle keeps the wheel open for clicking
-  const h = sliceAt(e.clientX, e.clientY);
-  if (h >= 0 && state.moved) pick(h);
-  else if (state) { state.sticky = true; draw(); }
+  release(e.clientX, e.clientY);
+}
+/** Mouse drivers that send the side buttons as Browser Back / Forward keys. */
+export const SIDE_KEYS: Record<string, number> = { BrowserBack: 3, BrowserForward: 4 };
+let lastXY = { x: 0, y: 0 };
+function onKeyUp(e: KeyboardEvent) {
+  if (!state || SIDE_KEYS[e.key] !== state.button) return;
+  e.preventDefault(); e.stopPropagation();
+  release(lastXY.x, lastXY.y);
 }
 function onDown(e: PointerEvent) {
   if (!state || !state.sticky) return;
@@ -111,11 +133,21 @@ function onDown(e: PointerEvent) {
   const h = sliceAt(e.clientX, e.clientY);
   if (h >= 0) pick(h); else close();
 }
-function onKey(e: KeyboardEvent) { if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); close(); } }
+function onKey(e: KeyboardEvent) {
+  if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); close(); return; }
+  // a side button sent as a key: held keys repeat, which must not reopen the wheel
+  if (state && SIDE_KEYS[e.key]) {
+    e.stopPropagation(); e.preventDefault();
+    if (!e.repeat && state.sticky) close(); // pressed again while open: close it
+  }
+}
 function onWheel() { close(); }
 
 /** Opens a wheel centred on a screen point (kept on screen). */
 export function openWheel(x: number, y: number, items: WheelItem[], title: string, button: number) {
+  // the same button asking again while its wheel has just opened (repeated events from some mice and
+  // drivers): keep the wheel that's open, instead of closing and reopening it (a flicker)
+  if (state && el && state.button === button && !state.sticky) return;
   close();
   if (!items.length) return;
   R = wheelRadius(items.length);
@@ -125,9 +157,12 @@ export function openWheel(x: number, y: number, items: WheelItem[], title: strin
   el.className = 'wheel-layer';
   el.addEventListener('contextmenu', e => e.preventDefault());
   document.body.appendChild(el);
-  state = { items: items.slice(0, 12), cx, cy, hover: -1, sticky: false, button, moved: Math.hypot(x - cx, y - cy) > R0, title };
+  state = { items: items.slice(0, 12), cx, cy, hover: -1, sticky: false, button, moved: Math.hypot(x - cx, y - cy) > R0, title, at: performance.now() };
+  lastXY = { x, y };
   window.addEventListener('pointermove', onMove, true);
   window.addEventListener('pointerup', onUp, true);
+  window.addEventListener('mouseup', onUp, true);
+  window.addEventListener('keyup', onKeyUp, true);
   window.addEventListener('pointerdown', onDown, true);
   window.addEventListener('keydown', onKey, true);
   window.addEventListener('wheel', onWheel, true);

@@ -4,14 +4,14 @@ import { fastJSON } from '../fastjson';
 import { store } from '../store';
 import { I } from './icons';
 import { tools, toolOrder } from '../tools/tool';
-import { stage, fit, zoomAt, zoomTo, posListeners, overlayExtras, hitTest, isPressed, cursorUpdate, requestOverlay, renderDoc, stageRect, stageLocal, viewRotation, wheelHooks, rightClaimed } from '../canvas';
+import { stage, fit, zoomAt, zoomTo, posListeners, overlayExtras, hitTest, isPressed, cursorUpdate, requestOverlay, renderDoc, stageRect, stageLocal, viewRotation, wheelHooks, rightClaimed, lastPointerScreen } from '../canvas';
 import { isRecording, actionsList, commands, run, shortcutFor, keysFor, keyLabel, eventKey, cmdMap, rebuildKeyIndex, applyPaintsToSelection, registerToolCommands, KEYMAP_PRESETS, applyKeymapPreset } from '../commands';
 import { paintCss, paintPicker } from './colorpicker';
 import { toast } from '../ops';
 import { normHex } from '../color';
 import { snapTargets } from '../snap';
 import { customFx } from '../effects';
-import { openToolWheel, openProjectWheel } from './wheel';
+import { openToolWheel, openProjectWheel, SIDE_KEYS, wheelOpen } from './wheel';
 import { paintButton, propsEl, layersEl, historyEl, renderProps, renderLayers, renderHistory } from './panels';
 import { modal, promptDialog } from './dialogs';
 import { pageToSVG } from '../render';
@@ -965,6 +965,19 @@ export function buildApp(root: HTMLElement) {
     if (id && !store.selection.includes(id)) store.select([id]);
     openProjectWheel(x, y, classicMenu, b);
   };
+  // mouse drivers that send the side buttons as Browser Back / Forward keys (held keys repeat: only the first
+  // press counts; letting go is handled by the wheel itself)
+  window.addEventListener('keydown', e => {
+    const b = SIDE_KEYS[e.key]; if (!b) return;
+    e.preventDefault();
+    if (e.repeat || wheelOpen() || (e.target as HTMLElement).matches?.('input, textarea, select')) return;
+    const which = (store.prefs as any).sideButtons || 'wheels';
+    if (which === 'undo') { if (b === 3) store.undo(); else store.redo(); return; }
+    if (which !== 'wheels') return;
+    const p = lastPointerScreen(); const r = stage.getBoundingClientRect();
+    const x = p ? p.x : r.left + r.width / 2, y = p ? p.y : r.top + r.height / 2;
+    if (b === 3) wheelHooks.tool?.(x, y, 3); else wheelHooks.project?.(x, y, null as any, 4);
+  });
   stage.addEventListener('contextmenu', e => {
     e.preventDefault();
     if (rightClaimed()) return; // a handle's own menu is open
