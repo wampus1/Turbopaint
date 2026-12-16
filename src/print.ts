@@ -16,8 +16,6 @@ export function trimBox(p: Page) {
   const b = p.print?.bleed || 0;
   return { x: b, y: b, w: Math.max(1, p.w - 2 * b), h: Math.max(1, p.h - 2 * b) };
 }
-/** Output scale that turns page units into pixels at the print DPI. */
-export const printScale = (p: Page) => (p.print ? p.print.dpi / p.print.ppi : 1);
 
 // ---------- guides on the canvas ----------
 function rr(x: number, y: number, w: number, h: number, r: number) {

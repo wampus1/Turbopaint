@@ -317,7 +317,6 @@ function selectedPathsOrdered(): { item: PathItem; parent: Item[] }[] {
   const bases = all.filter(f => !f.item.clip);
   return bases.length >= 2 ? bases : all;
 }
-export function canBoolean() { return selectedPathsOrdered().length >= 2; }
 type BoolOp = 'unite' | 'subtract' | 'intersect' | 'exclude' | 'divide';
 /**
  * `united`: the union of the operands, already computed (in the background workers): the operation is then
@@ -848,15 +847,10 @@ export function svgToCanvas(svg: string, w: number, h: number, bg?: string | nul
 export async function svgToPng(svg: string, w: number, h: number) { return (await svgToCanvas(svg, w, h)).toDataURL('image/png'); }
 
 // ---------- misc ----------
-export function selectionWorldBounds(): Rect | null { return store.selectionBounds(); }
 export function bakeTransform() {
   store.selected().forEach(it => applyTransform(it, [...IDENTITY] as Mat));
   store.commit('Apply transform');
 }
-export function setShapeMeta(fn: (it: PathItem) => void, label: string) {
-  store.selectedPaths().forEach(fn); store.commit(label);
-}
-export function pathBoundsLocal(it: PathItem) { return subBounds(itemSub(it)); }
 export { apv, parseColor };
 
 let toastFn: (m: string) => void = m => console.log(m);

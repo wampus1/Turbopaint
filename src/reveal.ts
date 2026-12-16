@@ -36,8 +36,9 @@ const filtered = (el: Element) => el.hasAttribute('filter') || !!el.querySelecto
  */
 const opened = new Set<SVGElement>();
 export function measurable(el: Element) {
+  // (hidden exactly when the stack is tiled and the chunk shows nothing live: see styles.css)
   const c = el.closest('svg.chunk') as SVGElement | null;
-  if (!c || opened.has(c) || getComputedStyle(c).display !== 'none') return;
+  if (!c || opened.has(c) || c.classList.contains('has-live') || !c.parentElement?.classList.contains('tiled')) return;
   if (!opened.size) queueMicrotask(() => { for (const o of opened) o.style.removeProperty('display'); opened.clear(); });
   opened.add(c); c.style.display = 'block';
 }
@@ -89,7 +90,6 @@ function setLo(el: Element, on: boolean) {
 
 /** Everything in full detail right now (before tests, drags, reading the DOM…). */
 export function revealAll() { if (!lo.size) return; for (const el of [...lo]) setLo(el, false); queue = []; }
-export const revealPending = () => lo.size;
 /** Shows the object with this id (and whatever unit holds it) in full right away. */
 export function revealId(id: string) {
   if (!lo.size) return;

@@ -145,25 +145,7 @@ export function savePattern(p: CustomPattern) {
   syncPatterns(list);
   store.commit(i >= 0 ? 'Edit pattern' : 'New pattern');
 }
-export function deletePattern(id: string) {
-  store.doc.patterns = (store.doc.patterns || []).filter(p => p.id !== id);
-  syncPatterns(store.doc.patterns);
-  store.commit('Delete pattern');
-}
 
-/** Turns the selected artwork into a full-colour repeating tile. */
-export function patternFromSelection() {
-  if (!store.selection.length) { toast('Select the artwork to turn into a pattern'); return; }
-  const b = store.selectionBounds(); if (!b) return;
-  const side = Math.max(b.w, b.h);
-  const box = { x: b.x + b.w / 2 - side / 2, y: b.y + b.h / 2 - side / 2, w: side, h: side };
-  const svg = pageToSVG(store.doc, store.page, { bg: false, only: new Set(store.selection), box });
-  const inner = svg.replace(/^<svg[^>]*>/, '').replace(/<\/svg>\s*$/, '');
-  const pat: CustomPattern = { id: uid('pt'), name: `Art pattern ${(store.doc.patterns?.length || 0) + 1}`, vb: [box.x, box.y, box.w, box.h], body: inner, colored: true };
-  savePattern(pat);
-  toast(`Saved “${pat.name}”. Pick it in any Pattern effect`);
-  return pat;
-}
 
 /** Adds a Pattern effect using the given pattern to the selected objects. */
 export function applyPattern(p: CustomPattern) {

@@ -159,7 +159,6 @@ let chunkSeq = 0;
 const CHUNK_MAX = 220;
 const NS = 'http://www.w3.org/2000/svg';
 const UNIT_RE = /^<[a-z]+ (?:id="el-([^"]+)"|mask="url\(#mk-([^)]+)\)"|data-overlay-of="([^"]+)")/;
-export const allChunks = () => chunks;
 /** True if an element is part of the drawing (inside one of the chunks). */
 export const inDrawing = (el: Element) => !!el.closest('.chunk-content');
 function newChunk(before: Element): Chunk {
@@ -406,14 +405,6 @@ store.on(w => {
     scheduleWarm();
   }, 2500);
 });
-/** Forces the next render to rebuild the canvas from scratch. */
-export function resetCanvasCache() {
-  exitTiles();
-  endIsolation();
-  defSlots = []; artDefs.textContent = '';
-  chunks.forEach(c => c.svg.remove()); chunks = []; chunkOf = new Map();
-  lastOnion = lastGhosts = lastGrid = lastFrame = '';
-}
 /*
  * Live-edit isolation: while the same objects are edited live (colour picker, Properties sliders, reshaping…),
  * they are mirrored in their own layer (see split.ts) so each frame repaints only them, not everything
@@ -1035,9 +1026,17 @@ store.on(w => {
   else if (w === 'assets') renderAssets();
   else if (w === 'fit') { fit(); tilesAfterPageSwitch(); }
 });
-new ResizeObserver(() => { sizeArt(); requestOverlay(); }).observe(stage);
+// the window or a panel changed size: the view keeps the same point in the middle (instead of the drawing
+// drifting off to one side, or off screen when the window gets much smaller)
+let lastStage: { w: number; h: number } | null = null;
+new ResizeObserver(() => {
+  const r = stage.getBoundingClientRect();
+  if (lastStage && r.width > 0 && r.height > 0 && (Math.abs(r.width - lastStage.w) > 0.5 || Math.abs(r.height - lastStage.h) > 0.5))
+    store.setView({ x: store.view.x + (r.width - lastStage.w) / 2, y: store.view.y + (r.height - lastStage.h) / 2 });
+  if (r.width > 0 && r.height > 0) lastStage = { w: r.width, h: r.height };
+  sizeArt(); requestOverlay();
+}).observe(stage);
 
-export function screenPt(p: Pt) { return store.worldToScreen(p); }
 export { art, overlay };
 /** Debug/test helper: true when the incrementally patched canvas matches a full re-render. */
 (window as any).tpCanvasCheck = () => {

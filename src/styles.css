@@ -187,6 +187,9 @@ kbd { font-family: inherit; font-size: 0.625rem; font-weight: bold; padding: 1px
 /* …except what's being dragged: moving its own layer costs one blend per frame, repainting its content every
    frame (effects and all) costs far more */
 [data-render="cpu"] .art-stack > svg.art-live, [data-render="cpu"] .art-stack > svg.art-above { will-change: transform; }
+/* …and the frozen live layers kept under the first tiles (the backdrop): they're only ever moved and scaled, and
+   repainting them every frame of a pan means redrawing the whole drawing each frame */
+[data-render="cpu"] .art-stack > svg.chunk[data-own-transform] { will-change: transform; }
 .art-stack > svg.art-top, .art-stack > svg.art-live, .art-stack > svg.art-above, .art-stack > svg.art-mid { pointer-events: none; }
 /* objects stacked between loose dragged ones (split.ts): kept in order, not promoted themselves */
 .art-stack > svg.art-mid { will-change: auto; }
@@ -865,3 +868,18 @@ body.recording .stage::after { content: '● REC'; position: absolute; top: 8px;
 .dial-read b { font-weight: 600; margin-right: 0.25rem; } .dial-read i { opacity: 0.6; font-style: normal; margin-left: 0.25rem; }
 .dial-toast { position: fixed; left: 50%; bottom: 3.2rem; transform: translateX(-50%); z-index: 3000; pointer-events: none; background: #000c; color: #fff; font-size: 0.8rem; padding: 0.35rem 0.7rem; border-radius: 0.45rem; opacity: 0; transition: opacity 0.25s; }
 .dial-panel { min-width: 15rem; padding: 0.3rem; }
+
+/* fold-away details inside a panel section */
+.more-box { border-top: 1px solid var(--ui-border-soft); margin-top: 2px; padding-top: 4px; }
+.more-head { display: flex; align-items: center; gap: 6px; width: 100%; background: none; border: 0; color: var(--text-dim); font: inherit; font-size: 12px; padding: 4px 0; cursor: pointer; text-align: left; }
+.more-head:hover { color: var(--text-primary); }
+.more-head .psec-caret { display: inline-flex; }
+.more-box.closed .more-head .psec-caret .ic { transform: rotate(-90deg); }
+.more-note { margin-left: auto; color: var(--accent, #ff4d5a); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 55%; }
+.more-box.closed .more-body { display: none; }
+.more-body { display: flex; flex-direction: column; gap: 6px; padding-top: 4px; }
+
+/* recent colours beside Fill / Outline: a 3×2 grid, as tall as the swatch buttons */
+.recent-strip { display: grid; grid-template-columns: repeat(3, 13px); grid-auto-rows: 13px; gap: 2px; margin-left: 6px; flex: none; align-content: center; }
+.recent-strip .rc { width: 13px; height: 13px; padding: 0; border: 1px solid var(--ui-border); border-radius: 3px; cursor: pointer; }
+.recent-strip .rc:hover { transform: scale(1.25); border-color: var(--text-primary); }

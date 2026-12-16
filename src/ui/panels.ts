@@ -194,13 +194,27 @@ function appearanceSection(sel: Item[]) {
     h('div', { class: 'row' }, h('span', { class: 'field-label' }, 'Dash'),
       select(path.dash.length ? path.dash.join(' ') : '', [{ v: '', l: 'Solid' }, { v: '4 4', l: '— — —' }, { v: '1 6', l: '· · · ·' }, { v: '12 6', l: '—— ——' }, { v: '12 4 2 4', l: '—·—·' }, { v: '0.1 8', l: 'Dots (round cap)' }], v => setAll(i => { if (i.type === 'path') { i.dash = v ? v.split(' ').map(Number) : []; if (v === '0.1 8') i.cap = 'round'; } }, true, 'Dash')))) : null;
   const op = Math.round(f.opacity * 100);
+  // the rarely changed outline/fill details fold away (their header says what's set that isn't the default)
+  const details = path ? (() => {
+    const notes: string[] = [];
+    if (path.dash.length) notes.push('Dashed');
+    if (path.wp && profileName(path.wp) !== 'Uniform') notes.push(profileName(path.wp));
+    if (path.cap !== 'round') notes.push(path.cap === 'butt' ? 'Flat ends' : 'Square ends');
+    if (path.join !== 'round') notes.push(path.join === 'miter' ? 'Sharp corners' : 'Bevelled');
+    if (path.rule === 'evenodd') notes.push('Even-odd');
+    const box = h('div', { class: 'more-box' + (collapsed['outlineMore'] === false ? '' : ' closed') },
+      h('button', { class: 'more-head', onclick: () => { box.classList.toggle('closed'); collapsed['outlineMore'] = box.classList.contains('closed'); } },
+        h('span', { class: 'psec-caret', html: I.chevronDown }), h('span', null, 'Outline & fill details'), h('span', { class: 'more-note' }, notes.join(' · '))),
+      h('div', { class: 'more-body' }, strokeOpts,
+        h('div', { class: 'row' }, h('span', { class: 'field-label' }, 'Fill rule'), segmented(path.rule, [{ v: 'nonzero', l: 'Non-zero' }, { v: 'evenodd', l: 'Even-odd' }], v => setAll(i => { if (i.type === 'path') i.rule = v; }, true, 'Fill rule')))));
+    return box;
+  })() : null;
   return section('Appearance', [
     h('div', { class: 'paint-row' }, h('div', { class: 'paint-col' }, h('span', { class: 'field-label' }, 'Fill'), fillBtn), h('div', { class: 'paint-col' }, h('span', { class: 'field-label' }, 'Outline'), strokeBtn), sw),
-    strokeOpts,
     h('div', { class: 'row' }, numInput(op, (v, fin) => setAll(i => (i.opacity = v / 100), fin, 'Opacity'), { label: 'Opacity', min: 0, max: 100, unit: '%' }),
       slider(op, 0, 100, 1, (v, fin) => setAll(i => (i.opacity = v / 100), fin, 'Opacity'))),
     blendRow(sel),
-    path ? h('div', { class: 'row' }, h('span', { class: 'field-label' }, 'Fill rule'), segmented(path.rule, [{ v: 'nonzero', l: 'Non-zero' }, { v: 'evenodd', l: 'Even-odd' }], v => setAll(i => { if (i.type === 'path') i.rule = v; }, true, 'Fill rule'))) : null,
+    details,
   ]);
 }
 function blendRow(sel: Item[]) {
@@ -554,7 +568,8 @@ function actionsSection(sel: Item[]) {
   const addBtn = h('button', { class: 'mini-btn add', 'data-tip': 'More shape tools', html: I.plus });
   addBtn.addEventListener('click', e => { e.stopPropagation(); menu(addBtn, more.map(([l, c]) => ({ label: l, key: shortcutFor(c), run: () => run(c), cmd: c }))); });
   return section('Shape tools', [
-    h('div', { class: 'action-grid' },
+    // the combine buttons need two shapes: with fewer they'd only be a row of greyed-out icons
+    paths < 2 ? null : h('div', { class: 'action-grid' },
       b(I.unite, 'Union', 'path.unite', paths < 2), b(I.subtract, 'Subtract front', 'path.subtract', paths < 2), b(I.intersect, 'Intersect', 'path.intersect', paths < 2),
       b(I.exclude, 'Exclude', 'path.exclude', paths < 2), b(I.divide, 'Divide', 'path.divide', paths < 2)),
   ], addBtn, true);

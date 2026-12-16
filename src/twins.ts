@@ -92,5 +92,4 @@ export function unlinkTwins() {
   if (!n) { toast('No linked twins selected'); return; }
   store.commit('Unlink twins');
 }
-export const isTwin = (it: Item) => !!(it as Tw).twin;
 (window as any).tpTwins = { makeTwins, unlinkTwins, syncTwins };

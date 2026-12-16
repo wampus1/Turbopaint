@@ -591,10 +591,6 @@ export function patternAspect(kind: string) {
 }
 /** Tiles are rasterised at their intrinsic size, so make them larger than drawn to stay sharp when zoomed in. */
 function tileRes(s: number) { return Math.max(1, Math.min(12, Math.floor(768 / Math.max(1, s)))); }
-export function patternLabel(v: string) {
-  if (v.startsWith('custom:')) return customPatterns.get(v.slice(7))?.name || 'Missing pattern';
-  return v[0].toUpperCase() + v.slice(1);
-}
 /** Small preview image for pattern pickers. */
 export function patternThumb(v: string, color = '#000') {
   if (v.startsWith('custom:')) {

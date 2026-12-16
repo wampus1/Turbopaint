@@ -219,9 +219,32 @@ export function buildApp(root: HTMLElement) {
   const strokeBtn = paintButton(() => store.stroke, (p, final) => { store.stroke = p; if (editsSelection()) { store.selected().forEach(applyStroke(p)); final ? store.commit('Outline') : store.liveSel(); } }, 'Outline');
   const swIn = numInput(store.strokeWidth, (v, final) => { store.strokeWidth = v; const s = editsSelection() ? store.selected() : []; if (s.length) { s.forEach(setSw(v)); final ? store.commit('Outline width') : store.liveSel(); } }, { min: 0, max: 400, step: 1, width: '3.2rem' });
   const modeBar = h('div', { class: 'modebar' });
+  // recent colours, always one click away: click = Fill, Shift+click or right-click = Outline
+  const recentStrip = h('div', { class: 'recent-strip', 'data-tip': 'Recent colours: click for Fill, Shift+click or right-click for Outline' });
+  const useColour = (c: string, outline: boolean) => {
+    const p = { t: 'solid' as const, c };
+    if (outline) { store.stroke = p; if (editsSelection()) { store.selected().forEach(applyStroke(p)); store.commit('Outline'); } }
+    else { store.fill = p; if (editsSelection()) { store.selected().forEach(applyFill(p)); store.commit('Fill'); } }
+    store.pushRecent(c); store.emit('paint');
+  };
+  let recentKey = '';
+  const renderRecent = () => {
+    // recent colours first, topped up with the document's swatches
+    const list = [...new Set([...store.recentColors, ...(store.doc.swatches || [])].map(c => c.toLowerCase()))].slice(0, 6);
+    const key = list.join();
+    if (key === recentKey) return;
+    recentKey = key;
+    recentStrip.innerHTML = '';
+    for (const c of list) recentStrip.append(h('button', { class: 'rc', style: { background: c.length > 7 ? c.slice(0, 7) : c }, 'aria-label': c,
+      onclick: (e: MouseEvent) => useColour(c, e.shiftKey), oncontextmenu: (e: MouseEvent) => { e.preventDefault(); useColour(c, true); } }));
+    recentStrip.classList.toggle('hidden', !list.length);
+  };
+  renderRecent();
+  store.on(w => { if (w === 'paint' || w === 'doc' || w === 'pages') renderRecent(); });
   const row2 = h('div', { class: 'erow erow2' },
     h('div', { class: 'egroup' }, h('span', { class: 'elabel' }, 'Fill'), fillBtn),
     h('div', { class: 'egroup' }, h('span', { class: 'elabel' }, 'Outline'), strokeBtn, swIn),
+    recentStrip,
     h('div', { class: 'edivider' }),
     modeBar);
   const syncPaint = () => {
@@ -357,8 +380,11 @@ export function buildApp(root: HTMLElement) {
   let navUrl = '', navTimer = 0;
   const navScale = () => { const p = store.page; const W = 150; return Math.min(W / p.w, 110 / p.h); };
   let navGen = 0;
+  let navStale = true;
   const updateNavImage = () => {
-    if (!store.prefs.navigator) return;
+    // built only while the navigator is showing (it shows when the page doesn't fit the view)
+    if (!store.prefs.navigator || !nav.classList.contains('on')) { navStale = true; return; }
+    navStale = false;
     const svg = pageToSVG(store.doc, store.page, { bg: true, lite: perfOn('litePreviews'), preview: true, decimate: Math.max(store.page.w, store.page.h) / 400 });
     if (navUrl) URL.revokeObjectURL(navUrl);
     navUrl = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
@@ -378,6 +404,7 @@ export function buildApp(root: HTMLElement) {
     const visible = tl.x <= 0 && tl.y <= 0 && br.x >= p.w && br.y >= p.h;
     nav.classList.toggle('on', !visible && store.prefs.navigator);
     if (visible || !store.prefs.navigator) return;
+    if (navStale) { navStale = false; whenIdle('nav', () => updateNavImage(), 150); }
     const k = navScale();
     nav.style.width = p.w * k + 'px'; nav.style.height = p.h * k + 'px';
     const x0 = Math.max(0, tl.x), y0 = Math.max(0, tl.y), x1 = Math.min(p.w, br.x), y1 = Math.min(p.h, br.y);

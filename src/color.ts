@@ -1,8 +1,19 @@
 export interface RGBA { r: number; g: number; b: number; a: number }
 export interface HSV { h: number; s: number; v: number } // h 0..360, s,v 0..1
 
+const parsed = new Map<string, RGBA>();
+let probe: CanvasRenderingContext2D | null = null;
+/** Parses a CSS colour. Results are cached (the same few colours are parsed over and over while rendering). */
 export function parseColor(c: string): RGBA {
   if (!c) return { r: 0, g: 0, b: 0, a: 1 };
+  const hit = parsed.get(c);
+  if (hit) return { ...hit };
+  const r = parseUncached(c);
+  if (parsed.size > 4000) parsed.clear();
+  parsed.set(c, r);
+  return { ...r };
+}
+function parseUncached(c: string): RGBA {
   c = c.trim();
   if (c[0] === '#') {
     let h = c.slice(1);
@@ -15,16 +26,15 @@ export function parseColor(c: string): RGBA {
     const p = m[1].split(/[ ,/]+/).filter(Boolean).map(parseFloat);
     return { r: p[0], g: p[1], b: p[2], a: p[3] ?? 1 };
   }
-  // fall back on the browser
-  const ctx = document.createElement('canvas').getContext('2d')!;
-  ctx.fillStyle = c;
-  return parseColor(ctx.fillStyle as string);
+  // fall back on the browser (one shared canvas)
+  const ctx = probe || (probe = document.createElement('canvas').getContext('2d')!);
+  ctx.fillStyle = '#000'; ctx.fillStyle = c;
+  return parseUncached(ctx.fillStyle as string);
 }
 const hx = (n: number) => Math.round(Math.max(0, Math.min(255, n))).toString(16).padStart(2, '0');
 export const toHex = (c: RGBA, alpha = true) => '#' + hx(c.r) + hx(c.g) + hx(c.b) + (alpha ? hx(c.a * 255) : '');
-export const normHex = (c: string) => toHex(parseColor(c));
-export const rgbStr = (c: string) => { const p = parseColor(c); return `rgb(${p.r},${p.g},${p.b})`; };
-export const alphaOf = (c: string) => parseColor(c).a;
+const hexes = new Map<string, string>();
+export const normHex = (c: string) => { let h = hexes.get(c); if (h === undefined) { if (hexes.size > 4000) hexes.clear(); h = toHex(parseColor(c)); hexes.set(c, h); } return h; };
 
 export function rgbToHsv({ r, g, b }: RGBA): HSV {
   r /= 255; g /= 255; b /= 255;
@@ -80,4 +90,3 @@ export function harmonies(c: string): { name: string; colors: string[] }[] {
     { name: 'Split', colors: [normHex(c), rot(150), rot(210)] },
   ];
 }
-export const luminance = (c: string) => { const p = parseColor(c); return (0.299 * p.r + 0.587 * p.g + 0.114 * p.b) / 255; };

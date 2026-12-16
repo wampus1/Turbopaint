@@ -82,17 +82,3 @@ export function resolveLinks(fx: Effect[], lights: LightSource[], W: Mat | numbe
   });
 }
 
-/** The page an item is on and the matrix from its own space to the page (null when not found). */
-export function locate(doc: Doc, id: string): { page: Page; W: Mat } | null {
-  const mul = (a: number[], b: number[]): Mat => [a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1], a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3], a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]];
-  const walk = (items: Item[], M: number[]): Mat | null => {
-    for (const it of items) {
-      const W = mul(M, it.m);
-      if (it.id === id) return W;
-      if (it.type === 'group') { const r = walk(it.children, W); if (r) return r; }
-    }
-    return null;
-  };
-  for (const page of doc.pages) for (const l of page.layers) { const W = walk(l.items, [1, 0, 0, 1, 0, 0]); if (W) return { page, W }; }
-  return null;
-}

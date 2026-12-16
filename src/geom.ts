@@ -241,7 +241,6 @@ export function ptsBounds(pts: Pt[]): Rect {
   return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
 }
 export const rectsIntersect = (a: Rect, b: Rect) => a.x <= b.x + b.w && b.x <= a.x + a.w && a.y <= b.y + b.h && b.y <= a.y + a.h;
-export const rectContains = (a: Rect, b: Rect) => b.x >= a.x && b.y >= a.y && b.x + b.w <= a.x + a.w && b.y + b.h <= a.y + a.h;
 
 // ---------- shapes ----------
 const K = 0.5522847498;
@@ -366,10 +365,6 @@ export function fromPaper(item: paper.Item | null): SubPath[] {
 export function itemSub(it: PathItem): SubPath[] {
   return it.shape ? shapeToSub(it.shape) : it.sub;
 }
-export function pathArea(sub: SubPath[]): number {
-  if (!sub.length) return 0;
-  return Math.abs((toPaper(sub) as any).area || 0);
-}
 
 // ---------- misc ----------
 /** Even-odd point-in-polygon test. */
@@ -384,16 +379,10 @@ export function inPoly(p: Pt, poly: Pt[]): boolean {
 export const lassoD = (pts: Pt[], toScreen: (p: Pt) => Pt) => pts.length ? 'M' + pts.map(p => { const s = toScreen(p); return `${s.x.toFixed(1)} ${s.y.toFixed(1)}`; }).join('L') + 'Z' : '';
 export const dist = (a: Pt, b: Pt) => Math.hypot(a.x - b.x, a.y - b.y);
 export const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
-export const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 export function snapAngle(from: Pt, to: Pt, step = Math.PI / 12): Pt {
   const a = Math.atan2(to.y - from.y, to.x - from.x), d = dist(from, to);
   const s = Math.round(a / step) * step;
   return { x: from.x + Math.cos(s) * d, y: from.y + Math.sin(s) * d };
-}
-export function itemLocalBoundsNoDom(it: Item): Rect | null {
-  if (it.type === 'path') return subBounds(drawSub(it)); // what's drawn: live modifiers included
-  if (it.type === 'image') return { x: 0, y: 0, w: it.w, h: it.h };
-  return null;
 }
 
 /**

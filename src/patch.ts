@@ -52,6 +52,7 @@ export function patchBlocks(parent: Element, old: Slot[], blocks: (RBlock | stri
   const used = new Set<Slot>();
   const mid: Slot[] = [];
   const anchor = before(tail, 0, end);
+  const fresh: number[] = []; // blocks in `mid` still to be parsed (all at once below)
   for (let k = a; k < en; k++) {
     const b = nb[k];
     const reuse = b.kids ? undefined : pool.get(b.s)?.find(sl => !used.has(sl));
@@ -65,8 +66,21 @@ export function patchBlocks(parent: Element, old: Slot[], blocks: (RBlock | stri
       mid.push({ s: '', nodes: [el], open: b.open, kids });
       continue;
     }
-    const nodes = parse(b.s);
-    mid.push({ s: b.kids ? '' : b.s, nodes, open: b.open, kids: b.kids && nodes.length === 1 ? slotsFor(nodes[0] as Element, b.kids) : undefined });
+    fresh.push(mid.length);
+    mid.push({ s: b.kids ? '' : b.s, nodes: [], open: b.open, kids: b.kids as unknown as Slot[] | undefined, src: b.s } as Slot);
+  }
+  // one parse for every new block (setting up the parser once per block was most of an edit's DOM cost)
+  if (fresh.length) {
+    const all = fresh.length === 1 ? parse((mid[fresh[0]] as any).src) : parse(fresh.map(k => (mid[k] as any).src).join(''));
+    let at = 0;
+    for (const k of fresh) {
+      const sl = mid[k] as Slot & { src?: string }, src = sl.src!;
+      const n = fresh.length === 1 ? all.length : countTop(src);
+      sl.nodes = all.slice(at, at + n); at += n;
+      const kids = sl.kids as unknown as string[] | undefined;
+      sl.kids = kids && sl.nodes.length === 1 ? slotsFor(sl.nodes[0] as Element, kids) : undefined;
+      delete sl.src;
+    }
   }
   for (const sl of midOld) if (!used.has(sl)) sl.nodes.forEach(n => n.parentNode === parent && parent.removeChild(n));
   // put the middle section in order, back to front, touching only nodes that are out of place
@@ -99,8 +113,4 @@ function countTop(s: string): number {
     i = j;
   }
   return count;
-}
-/** Builds slots for a container that was filled from scratch. */
-export function freshSlots(parent: Element, blocks: (RBlock | string)[]): Slot[] {
-  return patchBlocks(parent, [], blocks);
 }

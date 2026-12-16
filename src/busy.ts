@@ -20,4 +20,3 @@ export function busy(label: string): { set: (f: number) => void; done: () => voi
     },
   };
 }
-export const isBusy = () => !!el;
