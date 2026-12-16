@@ -194,6 +194,7 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
     - **Select:** paste, delete, duplicate, group/ungroup, to front / back, flip, select all.
     - **Reshape:** smooth / corner points, delete, join, split, close, all points, lasso.
     - **Text:** bigger / smaller, bold, italic, alignment, title style, to shapes.
+  - **No flashing:** moving over the slices only changes which one is highlighted. Before, the wheel was rebuilt and replayed its pop-in each time.
   - **Click or hold:** a quick click opens a wheel and leaves it open, so you can click a slice (click outside or press Esc to close). Holding the button opens it while held: let go over a slice to pick it, or in the middle to close it. The left-button wheel stays open if you let go soon after it appears. Repeated button events from some mice no longer make the wheel flicker open and shut.
   - **Mouse side buttons:** Back opens the tool wheel and Forward opens the project wheel, at the pointer; they never act as a click. This also works with mouse drivers that send the side buttons as Browser Back / Forward keys. Preferences → *Mouse side buttons* can switch them to Undo / Redo, or off.
   - **Project wheel:** the right button. Up is Undo (Redo beside it), right / left are the next / previous costume, and down is **Menu…** (the full right-click menu). It also has Duplicate costume, Onion skin, Play costumes, Export, Grid, Snapping, and Fit view (or Zoom to selection, or Straighten view when the view is turned).
@@ -420,6 +421,7 @@ Perspective Guides (Shift+P) helps with 1-, 2- and 3-point perspective. It works
   - SVG can't bend a repeating pattern, which is why it is made of real tiles.
 - **On grid:** rectangles, ellipses, polygons and stars are drawn on the grid plane, with their corners under the pointer. Hold Ctrl to draw flat.
 - **Selection onto plane:** lays the selected shapes onto the grid plane, with the bottom-left corner staying put. Curves are split so they bend correctly.
+  - With the guides shown, the Select tool's bar also has a Floor / wall picker and an **Onto plane** button. You don't need to switch tools to turn the selected objects into a floor or wall.
 - **Quick access:**
   - While the guides are shown, each drawing tool's mode bar has a small Assist, On grid or Snap switch.
   - Alt+Shift+P shows or hides the guides.

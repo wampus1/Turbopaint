@@ -47,9 +47,23 @@ function sliceAt(x: number, y: number): number {
   const i = Math.floor(a / step) % n;
   return state.items[i].off?.() ? -1 : i;
 }
+/**
+ * Draws the wheel; once it's up, only the slices' states are updated (rebuilding it restarted its pop-in
+ * animation, so the wheel flashed every time the pointer crossed into another slice).
+ */
 function draw() {
   if (!el || !state) return;
-  el.innerHTML = wheelMarkup(state.items, state.hover, state.title, R, state.cx, state.cy);
+  const sl = el.querySelectorAll<SVGPathElement>('.wsl'), lb = el.querySelectorAll<HTMLElement>('.wlab');
+  if (sl.length !== state.items.length || lb.length !== state.items.length) {
+    el.innerHTML = wheelMarkup(state.items, state.hover, state.title, R, state.cx, state.cy);
+    return;
+  }
+  state.items.forEach((it, i) => {
+    const hot = i === state!.hover, on = !!it.on?.(), dis = !!it.off?.();
+    for (const e of [sl[i], lb[i]]) { e.classList.toggle('hot', hot); e.classList.toggle('on', on); e.classList.toggle('dis', dis); }
+    const t = lb[i].lastElementChild, txt = labelOf(it); // labels can change (a toggle that stays open)
+    if (t && t.textContent !== txt) t.textContent = txt;
+  });
 }
 /** The wheel's markup (also used for the preview in the wheel settings). */
 export function wheelMarkup(items: WheelItem[], hover: number, title: string, R: number, cx: number, cy: number, still = false): string {

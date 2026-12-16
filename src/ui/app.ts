@@ -885,9 +885,18 @@ export function buildApp(root: HTMLElement) {
       default: kids = [hintEl(tools[t]?.hint || '')];
     }
     // drawing with perspective guides shown: a compact switch for the tool's perspective help, next to its options
-    const pz = store.page.persp;
+    const pz = store.page.persp, cam = camera();
     if (pz?.on && pz.vps.length && t !== 'perspective') {
       const which = ['brush', 'pencil', 'eraser', 'shade', 'patternBrush'].includes(t) ? 'perspAssist' : ['rect', 'ellipse', 'polygon', 'star'].includes(t) && pz.grid && pz.grid !== 'off' ? 'perspShapes' : t === 'line' ? 'perspSnap' : null;
+      // with the Select tool: pick the floor or a wall and lay the selection onto it, without switching tools
+      if (t === 'select' && cam) {
+        const one = cam.kind === 1;
+        const el = h('div', { class: 'mgroup', 'data-tip': 'Turn the selected objects into a floor or wall: pick the plane, then Onto plane (their patterns follow)' },
+          h('span', { class: 'micon', html: I.perspective }),
+          select(pz.grid && pz.grid !== 'off' ? pz.grid : 'floor', [{ v: 'floor', l: 'Floor' }, { v: 'left', l: one ? 'Back wall' : 'Left wall' }, { v: 'right', l: one ? 'Side wall' : 'Right wall' }], v => { pz.grid = v as any; store.commit('Perspective grid'); requestOverlay(); }),
+          h('button', { class: 'mini-btn', onclick: () => { if (!pz.grid || pz.grid === 'off') { pz.grid = 'floor'; } run('obj.perspPlane'); } }, 'Onto plane'));
+        kids.splice(Math.min(1, kids.length), 0, el);
+      }
       if (which) {
         const el = h('div', { class: 'mgroup', 'data-tip': which === 'perspAssist' ? 'Strokes lock to the perspective direction they start in (Ctrl as you start: free stroke)' : which === 'perspShapes' ? 'Draw on the perspective grid plane (Ctrl: flat)' : 'Line ends snap toward the vanishing points', 'data-key': which === 'perspAssist' ? shortcutFor('persp.assist') : '' },
           h('span', { class: 'micon', html: I.perspective }), checkbox((o as any)[which], which === 'perspAssist' ? 'Assist' : which === 'perspShapes' ? 'On grid' : 'Snap', v => set(which as any, v)));
