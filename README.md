@@ -421,7 +421,9 @@ Perspective Guides (Shift+P) helps with 1-, 2- and 3-point perspective. It works
   - SVG can't bend a repeating pattern, which is why it is made of real tiles.
 - **On grid:** rectangles, ellipses, polygons and stars are drawn on the grid plane, with their corners under the pointer. Hold Ctrl to draw flat.
 - **Selection onto plane:** lays the selected shapes onto the grid plane, with the bottom-left corner staying put. Curves are split so they bend correctly.
-  - With the guides shown, the Select tool's bar also has a Floor / wall picker and an **Onto plane** button. You don't need to switch tools to turn the selected objects into a floor or wall.
+  - Whenever the page has vanishing points (even with the guides hidden), the Select tool's bar starts with a Floor / wall picker and an **Onto plane** button. You don't need to switch tools to turn the selected objects into a floor or wall.
+  - Right-click a selection → **Perspective** → *Onto the floor*, *Onto the back wall* or *Onto the side wall*, or *Pattern in perspective*.
+  - Walls stand where the object is: the wall's base sits on the floor under the object's bottom-left corner and recedes toward the vanishing point, instead of running through the grid origin.
 - **Quick access:**
   - While the guides are shown, each drawing tool's mode bar has a small Assist, On grid or Snap switch.
   - Alt+Shift+P shows or hides the guides.

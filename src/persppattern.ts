@@ -7,7 +7,7 @@ import { store } from './store';
 import { Item, PathItem, GroupItem, PatternPaint, Mat, IDENTITY, newGroup, newPath, solid, NONE, cloneItem, SubPath, Paint } from './model';
 import { itemSub, transformSub, mul, inv, paper, fromPaper, Pt } from './geom';
 import { builtinBody } from './effects';
-import { plane, pageToPlane, planeToPage, mapSub, Plane } from './perspective';
+import { plane, planeAt, pageToPlane, planeToPage, mapSub, Plane } from './perspective';
 import { toast } from './ops';
 
 const MAX_CELLS = 2500;
@@ -159,8 +159,8 @@ const isPatternPath = (it: Item | undefined): it is PathItem => !!it && it.type 
  * get the bent pattern as a clipped layer on top (the object keeps its shape), and their pattern layers are
  * replaced by bent ones. Returns how many patterns were converted.
  */
-export function patternOntoPlane(ids: string[] = store.selection, quiet = false): number {
-  const pl = plane();
+export function patternOntoPlane(ids: string[] = store.selection, quiet = false, on: Plane | null = null): number {
+  const pl = on || plane();
   if (!pl) { if (!quiet) toast('Choose a grid plane (floor or wall) in the Perspective tool first: the pattern is laid on it'); return 0; }
   const targets: { layer: PathItem; base: PathItem | null }[] = [];
   const seen = new Set<string>();
@@ -182,7 +182,15 @@ export function patternOntoPlane(ids: string[] = store.selection, quiet = false)
     const world = transformSub(itemSub(layer), Wm);
     const paint = layer.fill as PatternPaint;
     // the pattern's own coordinates are measured on the plane from the object's first point, so it starts there
-    const r = buildTiles(paint, world, pl);
+    // a wall is the one standing on the floor at the object's lowest-left corner (where it meets the floor)
+    let tpl = pl;
+    if (!on && store.page.persp?.grid && store.page.persp.grid !== 'floor') {
+      let x0 = Infinity, y1 = -Infinity; for (const sb of world) for (const q of sb.pts) { x0 = Math.min(x0, q.x); y1 = Math.max(y1, q.y); }
+      let best: Pt | null = null, bd = Infinity;
+      for (const sb of world) for (const q of sb.pts) { const d = Math.hypot(q.x - x0, q.y - y1); if (d < bd) { bd = d; best = q; } }
+      if (best) tpl = planeAt(store.page.persp.grid, best) || pl;
+    }
+    const r = buildTiles(paint, world, tpl);
     if (typeof r === 'string') { why = r; continue; }
     skipped += r.skipped;
     const Pi = inv(store.parentMatrix(layer.id));

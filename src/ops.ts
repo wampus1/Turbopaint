@@ -1,5 +1,5 @@
 import { store } from './store';
-import { plane as perspPlane, pageToPlane, planeToPage, mapSub } from './perspective';
+import { plane as perspPlane, planeAt, pageToPlane, planeToPage, mapSub } from './perspective';
 import { patternOntoPlane } from './persppattern';
 import { Item, PathItem, Mat, Effect, IDENTITY, SubPath, GroupItem, newGroup, cloneItem, newPath, solid, NONE, Paint, newLayer, Layer, uid, newImage, TextItem, newPage, EffectType } from './model';
 import { mul, inv, translate, scaleM, rotateM, decompose, transformSub, itemSub, toPaper, fromPaper, paper, apv, Rect, shapeToSub, subBounds, simplifyTo } from './geom';
@@ -1804,10 +1804,16 @@ export function onPerspectivePlane() {
   const b = store.selectionBounds();
   if (!vps.length) { toast('Add a vanishing point with the Perspective Guides tool first'); return; }
   if (!b) return;
-  const pl = perspPlane();
+  const grid = store.page.persp?.grid || 'off';
+  const corner = { x: b.x, y: b.y + b.h };
+  // a wall stands on the floor line under the selection's bottom-left corner (not through the grid origin)
+  const pl = grid === 'off' ? null : (planeAt(grid, corner) || perspPlane());
   if (pl) {
-    const a = pageToPlane(pl, { x: b.x, y: b.y + b.h }) || { x: 0, y: 0 };
-    const f = (x: number, y: number) => planeToPage(pl, a.x + (x - b.x), a.y + (y - b.y - b.h));
+    const a = pageToPlane(pl, corner) || { x: 0, y: 0 };
+    // keep the corner's edges their size on the page: plane units measured right at the corner
+    const p0 = planeToPage(pl, a.x, a.y), pu = planeToPage(pl, a.x + 1, a.y), pv = planeToPage(pl, a.x, a.y - 1);
+    const ku = p0 && pu ? 1 / (Math.hypot(pu.x - p0.x, pu.y - p0.y) || 1) : 1, kv = p0 && pv ? 1 / (Math.hypot(pv.x - p0.x, pv.y - p0.y) || 1) : 1;
+    const f = (x: number, y: number) => planeToPage(pl, a.x + (x - b.x) * ku, a.y + (y - b.y - b.h) * kv);
     let n = 0, failed = false;
     const visit = (it: Item) => {
       if (it.locked) return;
@@ -1821,7 +1827,7 @@ export function onPerspectivePlane() {
     store.selection.forEach(id => { const it = store.get(id); if (it) visit(it); });
     if (!n) { toast(failed ? 'That part of the plane is past the horizon: move the grid origin (◆) or the selection' : 'Perspective bends shapes: convert text to shapes first'); return; }
     // patterns on the shapes follow them onto the plane (as tiles in perspective)
-    patternOntoPlane(store.selection, true);
+    patternOntoPlane(store.selection, true, pl);
     store.commit('Onto perspective plane');
     return;
   }

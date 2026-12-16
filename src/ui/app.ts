@@ -886,8 +886,7 @@ export function buildApp(root: HTMLElement) {
     }
     // drawing with perspective guides shown: a compact switch for the tool's perspective help, next to its options
     const pz = store.page.persp, cam = camera();
-    if (pz?.on && pz.vps.length && t !== 'perspective') {
-      const which = ['brush', 'pencil', 'eraser', 'shade', 'patternBrush'].includes(t) ? 'perspAssist' : ['rect', 'ellipse', 'polygon', 'star'].includes(t) && pz.grid && pz.grid !== 'off' ? 'perspShapes' : t === 'line' ? 'perspSnap' : null;
+    if (pz?.vps.length && t === 'select' && cam) {
       // with the Select tool: pick the floor or a wall and lay the selection onto it, without switching tools
       if (t === 'select' && cam) {
         const one = cam.kind === 1;
@@ -895,8 +894,11 @@ export function buildApp(root: HTMLElement) {
           h('span', { class: 'micon', html: I.perspective }),
           select(pz.grid && pz.grid !== 'off' ? pz.grid : 'floor', [{ v: 'floor', l: 'Floor' }, { v: 'left', l: one ? 'Back wall' : 'Left wall' }, { v: 'right', l: one ? 'Side wall' : 'Right wall' }], v => { pz.grid = v as any; store.commit('Perspective grid'); requestOverlay(); }),
           h('button', { class: 'mini-btn', onclick: () => { if (!pz.grid || pz.grid === 'off') { pz.grid = 'floor'; } run('obj.perspPlane'); } }, 'Onto plane'));
-        kids.splice(Math.min(1, kids.length), 0, el);
+        kids.unshift(el);
       }
+    }
+    if (pz?.on && pz.vps.length && t !== 'perspective') {
+      const which = ['brush', 'pencil', 'eraser', 'shade', 'patternBrush'].includes(t) ? 'perspAssist' : ['rect', 'ellipse', 'polygon', 'star'].includes(t) && pz.grid && pz.grid !== 'off' ? 'perspShapes' : t === 'line' ? 'perspSnap' : null;
       if (which) {
         const el = h('div', { class: 'mgroup', 'data-tip': which === 'perspAssist' ? 'Strokes lock to the perspective direction they start in (Ctrl as you start: free stroke)' : which === 'perspShapes' ? 'Draw on the perspective grid plane (Ctrl: flat)' : 'Line ends snap toward the vanishing points', 'data-key': which === 'perspAssist' ? shortcutFor('persp.assist') : '' },
           h('span', { class: 'micon', html: I.perspective }), checkbox((o as any)[which], which === 'perspAssist' ? 'Assist' : which === 'perspShapes' ? 'On grid' : 'Snap', v => set(which as any, v)));
@@ -964,15 +966,32 @@ export function buildApp(root: HTMLElement) {
     renderModeBar();
     cursorUpdate();
   };
-  let prevTool = store.tool;
+  let prevTool = store.tool, perspSig = '';
   store.on(w => {
     if (w === 'tool') { tools[prevTool]?.deactivate?.(); finishText(); tools[store.tool]?.activate?.(); prevTool = store.tool; syncTool(); }
     if (w === 'opts') renderModeBar();
+    // the bar shows perspective controls while the page has guides: rebuild it when they come or go (opening a
+    // file, switching pages, undo, toggling them), not only when the tool changes
+    else if (w === 'pages' || w === 'history' || (w === 'doc' && !isPressed())) {
+      const pz = store.page.persp, sig = pz ? `${pz.vps.length}|${pz.on}|${pz.grid}` : '';
+      if (sig !== perspSig) { perspSig = sig; renderModeBar(); }
+    }
     // toolbar enable states: skipped during drags (live 'doc' updates), coalesced to one per frame
     if (w === 'history' || w === 'selection' || (w === 'doc' && !isPressed())) { if (!row1Queued) { row1Queued = true; requestAnimationFrame(() => { row1Queued = false; refreshRow1(); }); } }
   });
 
   // ---------------- context menu ----------------
+  /** Lay the selection onto the floor or a wall of the page's perspective (with its patterns). */
+  const perspSub = (): MenuItem => {
+    const one = camera()?.kind === 1;
+    const onto = (g: 'floor' | 'left' | 'right') => () => { const p = store.page.persp; if (!p) return; p.grid = g; run('obj.perspPlane'); };
+    return { label: 'Perspective', sub: [
+      { label: 'Onto the floor', run: onto('floor') },
+      { label: one ? 'Onto the back wall' : 'Onto the left wall', run: onto('left') },
+      { label: one ? 'Onto the side wall' : 'Onto the right wall', run: onto('right') },
+      sep(), c('obj.patternPersp'),
+    ] };
+  };
   const contextMenu = (e: MouseEvent) => {
     const layersSub: MenuItem[] = [...store.page.layers].reverse().map(l => ({ label: l.name, run: () => ops.moveToLayer(l.id), checked: l.id === store.layer.id }));
     const items: MenuItem[] = store.selection.length ? [
@@ -981,7 +1000,8 @@ export function buildApp(root: HTMLElement) {
       { label: 'Combine shapes', sub: [c('path.unite'), c('path.subtract'), c('path.intersect'), c('path.exclude'), c('path.divide'), sep(), c('path.compound'), c('path.break')] },
       { label: 'Shading', sub: [c('shade.auto'), c('shade.gradient'), c('shade.cast'), c('shade.darker'), c('shade.lighter')] },
       { label: 'Add effect', sub: EFFECTS.map(x => c('fx.' + x.type, x.label)) },
-      { label: 'Move to layer', sub: layersSub }, sep(),
+      { label: 'Move to layer', sub: layersSub },
+      ...(store.page.persp?.vps.length ? [perspSub()] : []), sep(),
       c('obj.clip'), c('obj.lock'), c('obj.hide'), c('fx.copy'), c('fx.paste'), c('obj.rasterize'),
     ] : [c('edit.paste'), c('edit.pasteInPlace'), c('edit.selectAll'), sep(), c('file.import'), c('page.size'), sep(), c('view.fit'), c('view.grid')];
     menu({ x: e.clientX, y: e.clientY }, items);

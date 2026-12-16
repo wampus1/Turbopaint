@@ -147,6 +147,25 @@ export function plane(which: PerspGrid = persp()?.grid || 'off'): Plane | null {
   return { O, U, V, g, gs, cam, origin };
 }
 
+/**
+ * The plane `which` standing where page point `at` touches the floor: a wall is put up along the floor line
+ * through that point (instead of through the grid origin), so an object becomes a wall where it is drawn.
+ */
+export function planeAt(which: PerspGrid, at: Pt): Plane | null {
+  const base = plane(which); if (!base) return null;
+  if (which === 'floor') return base;
+  const floor = plane('floor'); if (!floor) return base;
+  const r = ray(base.cam, at), den = dot(r, base.cam.N);
+  if (den <= 1e-9) return base; // above the horizon: no floor under it
+  const O = scl(r, dot(floor.O, base.cam.N) / den);
+  const g = (base.gs * O[2]) / base.cam.d;
+  // u runs to the right on the page from here (re-checked at this spot: at the grid origin a side wall can face
+  // straight on, which left the direction to chance)
+  let U = base.U;
+  const a = project(base.cam, O), b = project(base.cam, add(O, scl(U, g * 0.01)));
+  if (b.x - a.x < 0) U = scl(U, -1);
+  return { ...base, O, U, g, origin: at };
+}
 /** Plane coordinates (about one page unit each near the grid origin) → page point. */
 export function planeToPage(pl: Plane, u: number, v: number): Pt | null {
   const k = pl.g / pl.gs;
