@@ -3,7 +3,7 @@ import { store } from '../store';
 import { I } from '../ui/icons';
 import { hitTest, requestOverlay } from '../canvas';
 import { scaleM, rotateM } from '../geom';
-import { LiveEdit, TransformPreview, sp, setCursor, label, fmt, backToSelect, traditional, angleStep } from './helpers';
+import { LiveEdit, TransformPreview, sp, setCursor, label, fmt, backToSelect, traditional, angleStep, nudgeStep } from './helpers';
 import { Pt, ptsBounds, ap, inv, apv, toPaper, transformSub, shapeToSub, dist, snapAngle, paper, inPoly, lassoD, translate, mul, itemSub } from '../geom';
 import { PathItem, PNode, IDENTITY, Mat, SubPath, cloneItem } from '../model';
 import type { Rect } from '../geom';
@@ -172,6 +172,31 @@ export function setSelectedPoint(x: number, y: number, final: boolean) {
 }
 
 let snapMark: Pt | null = null;
+/** Shift-drag alignment: the dragged point and the points of the same object it lines up with (for guides). */
+let alignMarks: { at: Pt; to: Pt[] } | null = null;
+/** The other points of the dragged point's object (page space), plus where it started: Shift lines up with these. */
+function alignTargets(primary: NodeRef, origin: Pt): Pt[] {
+  const it = store.get(primary.id) as PathItem; if (!it) return [origin];
+  const selKeys = new Set(sel.map(key)), W = world(it), out: Pt[] = [origin];
+  it.sub.forEach((sb, si) => sb.pts.forEach((n, i) => { if (!selKeys.has(key({ id: it.id, s: si, i }))) out.push(ap(W, n.x, n.y)); }));
+  return out;
+}
+/**
+ * Lines the point at `t` up with the given points: its x and its y each snap separately to the nearest matching
+ * x / y within a few screen pixels (like smart guides, but for the points of one shape).
+ */
+function alignTo(t: Pt, pts: Pt[]): { p: Pt; to: Pt[] } {
+  const thr = 8 / store.view.zoom;
+  let bx: number | null = null, by: number | null = null, dx = thr, dy = thr;
+  for (const q of pts) {
+    const ex = Math.abs(q.x - t.x), ey = Math.abs(q.y - t.y);
+    if (ex < dx) { dx = ex; bx = q.x; }
+    if (ey < dy) { dy = ey; by = q.y; }
+  }
+  const p = { x: bx ?? t.x, y: by ?? t.y }, e = 1e-6;
+  const to = pts.filter(q => (bx !== null && Math.abs(q.x - p.x) < e) || (by !== null && Math.abs(q.y - p.y) < e));
+  return { p, to };
+}
 let boxInfo = '';
 let lastPointerPos: { sx: number; sy: number } | null = null;
 /** A point's position on the page. */
@@ -383,7 +408,7 @@ export const directTool: Tool = {
   get hint() { return 'Drag points/handles (they snap to other points; Ctrl: no snap) · Press on a side to add a point and drag it (Alt: a corner) · Ctrl+drag a side to bend it · Drag the dot inside a selected corner to round it · Alt+X splits at points, Ctrl+J joins two ends · ' + (traditional() ? 'Double-click a point to delete it · Alt+click toggles smooth/corner' : 'Double-click a point to toggle smooth · Del removes points') + ' · Alt+drag a handle breaks it'; },
   cursor: 'default',
   activate() { sel = []; },
-  cancel() { drag = null; snapMark = null; },
+  cancel() { drag = null; snapMark = null; alignMarks = null; },
   deactivate() { sel = []; },
   down(e) {
     const bh = hitBox(e);
@@ -454,10 +479,17 @@ export const directTool: Tool = {
       // points follow the pointer exactly: no grid / object snapping while reshaping
       let dx = e.x - drag.start.x, dy = e.y - drag.start.y;
       // Shift: 45° directions with traditional controls, horizontal/vertical otherwise
-      if (e.shift && traditional()) { const q = snapAngle({ x: 0, y: 0 }, { x: dx, y: dy }, Math.PI / 4); dx = q.x; dy = q.y; }
-      else if (e.shift) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }
+      // Shift: the point lines up (horizontally and/or vertically) with the other points of its shape, or with
+      // where it started; away from those, 45° directions (traditional controls) or horizontal/vertical
+      snapMark = null; alignMarks = null;
+      if (e.shift) {
+        // first choice: line up with the shape's other points; away from them, the usual direction lock
+        const a = drag.origin && drag.primary ? alignTo({ x: drag.origin.x + dx, y: drag.origin.y + dy }, alignTargets(drag.primary, drag.origin)) : null;
+        if (a && a.to.length) { dx = a.p.x - drag.origin!.x; dy = a.p.y - drag.origin!.y; alignMarks = { at: a.p, to: a.to }; }
+        else if (traditional()) { const q = snapAngle({ x: 0, y: 0 }, { x: dx, y: dy }, Math.PI / 4); dx = q.x; dy = q.y; }
+        else if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0;
+      }
       // the point being dragged snaps onto other points nearby (Ctrl: no snapping)
-      snapMark = null;
       if (!e.ctrl && !e.shift && drag.origin && drag.snaps?.length) {
         const tx = drag.origin.x + dx, ty = drag.origin.y + dy, thr = 7 / store.view.zoom;
         let best: Pt | null = null, bd = thr;
@@ -545,7 +577,7 @@ export const directTool: Tool = {
       if (!d.moved) { d.prev.reset(); sel = []; requestOverlay(); return; }
       d.prev.commit('Move'); store.emit('selection'); return;
     }
-    snapMark = null;
+    snapMark = null; alignMarks = null;
     if (d.k === 'box') { boxInfo = ''; if (d.moved) store.commit(d.mode === 'rotate' ? 'Rotate points' : 'Scale points'); return; }
     if (d.k === 'round') { sel = []; store.commit('Round corner'); return; }
     if (d.k === 'nodes' && !d.moved) { if (d.added) store.commit('Add point'); return; }
@@ -588,7 +620,7 @@ export const directTool: Tool = {
     if ((e.key === 'Delete' || e.key === 'Backspace') && sel.length) return deleteSelectedNodes();
     if (e.key === 'Escape') { if (drag && drag.k === 'object') { drag.prev.reset(); drag = null; requestOverlay(); return true; } if (drag && drag.k !== 'marquee') { drag.live.reset(); drag = null; store.live(); return true; } if (sel.length) { sel = []; requestOverlay(); return true; } }
     if (sel.length && e.key.startsWith('Arrow')) {
-      const s = e.shift ? 10 : e.alt ? 0.1 : 1;
+      const s = nudgeStep(e);
       moveSelected(e.key === 'ArrowLeft' ? -s : e.key === 'ArrowRight' ? s : 0, e.key === 'ArrowUp' ? -s : e.key === 'ArrowDown' ? s : 0);
       store.commit('Nudge points'); return true;
     }
@@ -632,6 +664,10 @@ export const directTool: Tool = {
     const rd = drag ? null : roundDot();
     if (rd) { const q = sp(rd.dot); s += `<circle cx="${q.x}" cy="${q.y}" r="4" class="ov-radius"/>`; }
     if (snapMark) { const q = sp(snapMark); s += `<circle cx="${q.x}" cy="${q.y}" r="7" class="ov-snap"/>`; }
+    if (alignMarks && drag?.k === 'nodes') {
+      const a = sp(alignMarks.at);
+      for (const t of alignMarks.to) { const b = sp(t); s += `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" class="ov-guide" stroke-dasharray="4 3"/><circle cx="${b.x}" cy="${b.y}" r="3" class="ov-snap"/>`; }
+    }
     if (drag?.k === 'marquee' && drag.lasso) s += `<path d="${lassoD(drag.lasso, sp)}" class="ov-marquee"/>`;
     else if (drag?.k === 'marquee') {
       const a = sp(drag.start), b = sp(drag.cur);

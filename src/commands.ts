@@ -10,6 +10,7 @@ import * as sym from './ui/symbols';
 import * as anim from './ui/anim';
 import { fit, zoomAt, zoomTo, zoomToRect, isTyping, requestOverlay, setViewRotation, viewRotation } from './canvas';
 import { tools, KEvt } from './tools/tool';
+import { nudgeStep } from './tools/helpers';
 import { drawSub } from './modifiers';
 import * as fxb from './ui/fxbuilder';
 import { EFFECTS, newEffect } from './effects';
@@ -330,10 +331,13 @@ add('brush.symmetry', 'Cycle symmetry mode', 'Tools', ['alt+m'], () => { const m
 add('tool.prev', 'Previous tool', 'Tools', ['alt+`'], () => { if (store.prevTool) store.setTool(store.prevTool); });
 
 // ---------- nudge ----------
+// one step is about a screen pixel at the current zoom (1 px when zoomed out), so close-up edits move by what you see;
+// Shift ×10, Ctrl or Alt ×0.1
+const nudge = (dx: number, dy: number, m: { shift?: boolean; ctrl?: boolean; alt?: boolean }) => { const s = nudgeStep(m); ops.moveSelection(dx * s, dy * s, 'Nudge'); };
 for (const [k, dx, dy] of [['arrowleft', -1, 0], ['arrowright', 1, 0], ['arrowup', 0, -1], ['arrowdown', 0, 1]] as const) {
-  add('nudge.' + k, 'Nudge ' + k.slice(5), 'Edit', [k], () => ops.moveSelection(dx, dy, 'Nudge'), has);
-  add('nudgeFine.' + k, 'Nudge ' + k.slice(5) + ' ×0.1', 'Edit', ['alt+' + k], () => ops.moveSelection(dx * 0.1, dy * 0.1, 'Nudge'), has);
-  add('nudgeBig.' + k, 'Nudge ' + k.slice(5) + ' ×10', 'Edit', ['shift+' + k], () => ops.moveSelection(dx * 10, dy * 10, 'Nudge'), has);
+  add('nudge.' + k, 'Nudge ' + k.slice(5), 'Edit', [k], () => nudge(dx, dy, {}), has);
+  add('nudgeFine.' + k, 'Nudge ' + k.slice(5) + ' ×0.1', 'Edit', ['mod+' + k, 'alt+' + k], () => nudge(dx, dy, { ctrl: true }), has);
+  add('nudgeBig.' + k, 'Nudge ' + k.slice(5) + ' ×10', 'Edit', ['shift+' + k], () => nudge(dx, dy, { shift: true }), has);
 }
 
 // ---------- help ----------

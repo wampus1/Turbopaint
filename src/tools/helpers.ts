@@ -163,3 +163,16 @@ export class TransformPreview {
   /** Applies the previewed transform to the document. */
   commit(label: string) { const W = this.W; this.reset(); this.W = W; transformSelection(W, this.ids); store.commit(label); }
 }
+
+/** One arrow-key nudge (page units): about one screen pixel at the current zoom, on a tidy step, and never more than 1. */
+export function nudgeBase(): number {
+  const z = store.view.zoom; if (z <= 1) return 1;
+  const raw = 1 / z;
+  for (let m = 1; m > 1e-5; m /= 10) for (const k of [1, 0.5, 0.25, 0.2]) if (k * m <= raw + 1e-9) return k * m;
+  return 1e-5;
+}
+/** The nudge for these modifiers: Shift ×10, Ctrl (or Alt) ×0.1. */
+export function nudgeStep(m: { shift?: boolean; alt?: boolean; ctrl?: boolean }): number {
+  const b = nudgeBase();
+  return m.shift ? b * 10 : m.ctrl || m.alt ? b * 0.1 : b;
+}

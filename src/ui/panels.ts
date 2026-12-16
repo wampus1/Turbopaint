@@ -100,7 +100,7 @@ function pointSection() {
       numInput(p.x, (v, f) => quiet(() => setSelectedPoint(v, selectedPoint()!.y, f)), { label: 'X', step: 0.1, precision: 2 }),
       numInput(p.y, (v, f) => quiet(() => setSelectedPoint(selectedPoint()!.x, v, f)), { label: 'Y', step: 0.1, precision: 2 })),
     h('div', { class: 'row' }, segmented(p.smooth ? 'smooth' : 'corner', [{ v: 'corner', l: 'Corner' }, { v: 'smooth', l: 'Smooth' }], v => setNodeType(v)),
-      h('span', { class: 'hint' }, 'Alt+arrows nudge 0.1 px')),
+      h('span', { class: 'hint' }, 'Arrows nudge about 1 screen px · Ctrl+arrows: finer · Shift: ×10')),
   ]);
 }
 function transformSection() {
