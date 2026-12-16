@@ -243,7 +243,7 @@ function toolItems(t: string): WheelItem[] {
         { label: 'Italic', on: () => selText().some(t => t.italic), off: () => !selText().length, run: () => { const v = !selText().some(t => t.italic); setSel(t => (t.italic = v), 'Italic'); } });
     }
     case 'line': return W8(flip('lineArrowEnd', 'Arrow end'), cycle('arrowStyle', [['open', 'Open head'], ['triangle', 'Triangle head'], ['dot', 'Dot head'], ['bar', 'Bar head']]), width(1, 'Thicker'), cycle('lineDash', [['solid', 'Solid'], ['dash', 'Dashed'], ['dot', 'Dotted']]),
-      pickColour('stroke'), flip('lineConnect', 'Connect'), width(-1, 'Thinner'), flip('lineArrowStart', 'Arrow start'));
+      pickColour('stroke'), flip('lineAttach', 'Attach'), width(-1, 'Thinner'), flip('lineArrowStart', 'Arrow start'));
     case 'pen': return W8(cycle('penCurve', [[false, 'Corners'], [true, 'Curve']]), cycle('lineDash', [['solid', 'Solid'], ['dash', 'Dashed'], ['dot', 'Dotted']]), width(1, 'Thicker'), filledToggle,
       pickColour('stroke'), symm, width(-1, 'Thinner'), toTool('direct', 'Reshape'));
     case 'rect': case 'ellipse': case 'polygon': case 'star': {
@@ -341,12 +341,12 @@ export function wheelItems(key: string): WheelItem[] {
 }
 
 /** The current tool's wheel (left button held still). */
-export function openToolWheel(x: number, y: number) {
+export function openToolWheel(x: number, y: number, button = 0) {
   const t = store.tool;
-  openWheel(x, y, wheelItems(t), tools[t]?.label || 'Tools', 0);
+  openWheel(x, y, wheelItems(t), tools[t]?.label || 'Tools', button);
 }
 /** The project wheel (right button). "Menu…" opens the full right-click menu. */
-export function openProjectWheel(x: number, y: number, classicMenu: (x: number, y: number) => void) {
+export function openProjectWheel(x: number, y: number, classicMenu: (x: number, y: number) => void, button = 2) {
   classicMenuCb = classicMenu; projectAt = { x, y };
-  openWheel(x, y, wheelItems('project'), store.selection.length ? `${store.selection.length} selected` : 'Project', 2);
+  openWheel(x, y, wheelItems('project'), store.selection.length ? `${store.selection.length} selected` : 'Project', button);
 }

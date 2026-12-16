@@ -1,5 +1,5 @@
 import { LIGHT_PRESETS } from '../lightpresets';
-import { h, iconBtn, menu, MenuItem, numInput, slider, select, segmented, checkbox, popover, closePopover } from './dom';
+import { h, iconBtn, menu, MenuItem, numInput, slider, select, segmented, checkbox, popover, closePopover, menuPins } from './dom';
 import { fastJSON } from '../fastjson';
 import { store } from '../store';
 import { I } from './icons';
@@ -70,6 +70,18 @@ function toolboxDialog(onChange: () => void) {
   modal('Customize toolbox', h('div', null, h('p', { class: 'para dim' }, 'Tick the tools you want in the toolbox and order them. Menu tools (Measure, Stamp, Puppet warp, Rotation centre, Hand…) can be added too. Hidden tools still work from their shortcuts, menus and the quick wheels.'), list,
     h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => { delete P.toolbox; store.savePrefs(); onChange(); order = [...new Set([...TOOL_ORDER, ...toolOrder])].filter(id => tools[id] && tools[id].label); shown.clear(); TOOL_ORDER.forEach(x => shown.add(x)); render(); } }, 'Reset'))), [{ label: 'Done', primary: true }]);
 }
+/** Menu commands that belong with a tool: shown as buttons in its bar. */
+const TOOL_ACTIONS: Record<string, string[]> = {
+  spine: ['path.body', 'path.bodyMerge', 'path.bodyScales'],
+  shade: ['shade.auto', 'shade.gradient', 'shade.cast', 'shade.darker', 'shade.lighter'],
+  brush: ['path.smooth', 'path.simplify'], pencil: ['path.smooth', 'path.simplify'], smooth: ['path.smooth', 'path.simplify'],
+  pen: ['path.convert', 'path.compound', 'path.break'], direct: ['path.convert', 'path.compound', 'path.break', 'path.simplify'],
+  knife: ['path.divide', 'path.break'], eraser: ['path.divide', 'path.break'],
+  shapeBuilder: ['path.unite', 'path.subtract', 'path.divide'],
+  gradient: ['obj.spanGradient', 'shade.gradient'], width: ['path.outline'], blend: ['shade.blend', 'obj.blendPath'],
+  blot: ['shade.darker', 'shade.lighter'], spray: ['shade.darker', 'shade.lighter'],
+};
+const TOOL_ACTION_NAMES: Record<string, string> = { 'path.body': 'Make body', 'path.bodyMerge': 'Merge bodies', 'path.bodyScales': 'Scales…', 'shade.auto': 'Auto shade…', 'shade.darker': 'Darker', 'shade.lighter': 'Lighter', 'path.convert': 'To path', 'path.compound': 'Compound', 'path.break': 'Break apart', 'path.divide': 'Divide', 'path.unite': 'Union', 'path.subtract': 'Subtract', 'obj.spanGradient': 'Span gradient', 'path.outline': 'Outline stroke', 'shade.blend': 'Blend shapes…', 'obj.blendPath': 'Blend along path', 'shade.cast': 'Cast shadow…', 'shade.gradient': 'Gradient shade' };
 /** The settings a tool preset remembers, per tool (colours and outline width are always included). */
 const PRESET_KEYS: Record<string, string[]> = {
   brush: ['brushSize', 'brushSmoothing', 'brushTaper', 'brushSoft', 'brushPressure', 'brushTip', 'brushNib', 'nibAngle', 'nibThin', 'brushMerge', 'brushInside', 'brushBehind', 'paintInside', 'stabilizers', 'pressureCurve', 'pressureGamma', 'pressureMin', 'pressureMax', 'symmetry', 'symmetryN'],
@@ -127,7 +139,7 @@ export function buildApp(root: HTMLElement) {
   };
   function c(id: string, label?: string): MenuItem {
     const cmd = cmdMap.get(id)!;
-    return { label: label || cmd.label, key: shortcutFor(id), run: () => run(id), disabled: cmd.when ? !cmd.when() : false };
+    return { label: label || cmd.label, key: shortcutFor(id), run: () => run(id), disabled: cmd.when ? !cmd.when() : false, cmd: id };
   }
   const sep = (): MenuItem => ({ sep: true });
   const setTheme = (t: 'dark' | 'light') => { store.prefs.theme = t; store.savePrefs(); applyTheme(); };
@@ -167,12 +179,27 @@ export function buildApp(root: HTMLElement) {
   const undoBtn = h('button', { class: 'round-btn left', 'data-tip': 'Undo', 'data-key': shortcutFor('edit.undo'), html: I.undo, onclick: () => store.undo() });
   const redoBtn = h('button', { class: 'round-btn right', 'data-tip': 'Redo', 'data-key': shortcutFor('edit.redo'), html: I.redo, onclick: () => store.redo() });
   const pageName = h('input', { class: 'costume-name', spellcheck: 'false', 'aria-label': 'Page name', onkeydown: (e: KeyboardEvent) => { e.stopPropagation(); if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }, onchange: (e: Event) => { store.page.name = (e.target as HTMLInputElement).value || store.page.name; store.commit('Rename page'); store.emit('pages'); } }) as HTMLInputElement;
+  // commands pinned from the menus (the pin on each menu item): one click away in the top row
+  const pinBox = h('div', { class: 'pin-box' });
+  const pins = (): string[] => ((store.prefs as any).pins ||= []);
+  const shortName = (id: string) => (cmdMap.get(id)?.label || id).replace(/\s*\(.*\)\s*/g, ' ').replace(/…$/, '').trim();
+  const renderPins = () => {
+    pinBox.replaceChildren(...(pins().length ? [h('div', { class: 'edivider' })] : []), ...pins().filter(id => cmdMap.has(id)).map(id => {
+      const b = h('button', { class: 'pin-btn', 'data-tip': cmdMap.get(id)!.label + ' · right-click to unpin', 'data-key': shortcutFor(id), onclick: () => run(id),
+        oncontextmenu: (e: MouseEvent) => { e.preventDefault(); menuPins.toggle!(id); } }, shortName(id));
+      return b;
+    }));
+  };
+  menuPins.has = id => pins().includes(id);
+  menuPins.toggle = id => { const P = pins(), i = P.indexOf(id); if (i >= 0) P.splice(i, 1); else P.push(id); store.savePrefs(); renderPins(); };
+  renderPins();
   const row1 = h('div', { class: 'erow erow1' },
     h('div', { class: 'egroup' }, h('span', { class: 'elabel' }, 'Page'), pageName),
     h('div', { class: 'egroup undo-group' }, undoBtn, redoBtn),
     ...row1Btns.map(b => b || h('div', { class: 'edivider' })),
+    pinBox,
     h('div', { class: 'grow' }),
-    h('button', { class: 'lbtn', html: I.more + '<span>More</span>', onclick: (e: MouseEvent) => menu(e.currentTarget as HTMLElement, [c('obj.flipH'), c('obj.flipV'), c('obj.rotCW'), sep(), c('path.outline'), c('path.offset'), c('path.compound'), c('path.break'), sep(), c('shade.auto'), c('obj.repeat'), c('obj.clip'), c('obj.rasterize')]) }));
+    h('button', { class: 'lbtn', html: I.more + '<span>More</span>', onclick: (e: MouseEvent) => menu(e.currentTarget as HTMLElement, [...(pins().length ? [...pins().filter(id => cmdMap.has(id)).map(id => c(id)), sep()] : []), c('obj.flipH'), c('obj.flipV'), c('obj.rotCW'), sep(), c('path.outline'), c('path.offset'), c('path.compound'), c('path.break'), sep(), c('shade.auto'), c('obj.repeat'), c('obj.clip'), c('obj.rasterize')]) }));
   let row1Queued = false;
   const refreshRow1 = () => {
     row1Btns.forEach(b => { if (b) { const cmd = cmdMap.get((b as any).cmd)!; (b as HTMLButtonElement).disabled = !!cmd.when && !cmd.when(); } });
@@ -217,7 +244,19 @@ export function buildApp(root: HTMLElement) {
       b.classList.toggle('on', id === store.tool);
       toolBtns.set(id, b); toolbox.append(b);
     }
+    requestAnimationFrame(() => fitToolbox());
   };
+  // every tool stays on screen: the buttons shrink (down to a compact size) when the window is too short for them all
+  const fitToolbox = () => {
+    const H = toolbox.clientHeight; if (!H) return;
+    const n = toolbox.querySelectorAll('.tool').length, seps = toolbox.querySelectorAll('.tool-sep').length;
+    const rows = Math.ceil(n / 2), rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    const avail = H - 0.9 * rem - seps * (0.3 * rem + 1 + 0.3 * rem);
+    const gap = 0.3 * rem, size = Math.max(1.75 * rem, Math.min(2.75 * rem, (avail - (rows - 1 + seps) * gap) / rows));
+    toolbox.style.setProperty('--tb', size.toFixed(1) + 'px');
+    toolbox.style.setProperty('--tb-gap', (size < 2.3 * rem ? 0.15 * rem : gap).toFixed(1) + 'px');
+  };
+  new ResizeObserver(() => fitToolbox()).observe(toolbox);
   renderToolbox();
   (window as any).tpToolboxDialog = () => toolboxDialog(renderToolbox);
   toolbox.addEventListener('contextmenu', e => { e.preventDefault(); menu({ x: e.clientX, y: e.clientY }, [{ label: 'Customize toolbox…', run: () => toolboxDialog(renderToolbox) }, { label: 'Reset toolbox', run: () => { delete (store.prefs as any).toolbox; store.savePrefs(); renderToolbox(); } }]); });
@@ -759,7 +798,8 @@ export function buildApp(root: HTMLElement) {
         (!o.polyKind || o.polyKind === 'polygon') ? h('div', { class: 'mgroup' }, lbl('Sides'), numInput(o.polySides, v => set('polySides', Math.round(v)), { min: 3, max: 64, width: '2.8rem', precision: 0 }), slider(o.polySides, 3, 16, 1, v => set('polySides', v), 'short')) : hintEl('Shift: keep proportions · Alt: from centre · adjust it in Properties'), symm()]; break;
       case 'star': kids = [h('div', { class: 'mgroup' }, lbl('Points'), numInput(o.starPoints, v => set('starPoints', Math.round(v)), { min: 3, max: 64, width: '2.8rem', precision: 0 })),
         h('div', { class: 'mgroup' }, lbl('Inner'), slider(o.starInner, 0.1, 0.95, 0.01, v => set('starInner', v), 'short')), symm()]; break;
-      case 'line': kids = [h('div', { class: 'mgroup', 'data-tip': 'Ends join onto other lines\' ends, and hold on to shapes they start or finish on (the line follows when the shape moves)' }, checkbox(o.lineConnect, 'Connect', v => set('lineConnect', v))),
+      case 'line': kids = [h('div', { class: 'mgroup', 'data-tip': 'Ends join onto other lines\' ends (one object)' }, checkbox(o.lineConnect, 'Join ends', v => set('lineConnect', v))),
+        h('div', { class: 'mgroup', 'data-tip': 'Ends that start or finish on a shape hold on to it: the line follows when the shape moves (moving the line itself lets go)' }, checkbox(!!(o as any).lineAttach, 'Attach to shapes', v => set('lineAttach' as any, v))),
         h('div', { class: 'mgroup' }, checkbox(o.lineArrowStart, 'Arrow start', v => { set('lineArrowStart', v); renderModeBar(); }), checkbox(o.lineArrowEnd, 'Arrow end', v => { set('lineArrowEnd', v); renderModeBar(); })),
         o.lineArrowStart || o.lineArrowEnd ? h('div', { class: 'mgroup', 'data-tip': 'Arrowhead style and size' }, select((o as any).arrowStyle || 'open', [{ v: 'open', l: 'Open' }, { v: 'triangle', l: 'Triangle' }, { v: 'dot', l: 'Dot' }, { v: 'bar', l: 'Bar' }], v => { (o as any).arrowStyle = v; store.savePrefs(); }), numInput(((o as any).arrowSize ?? 1) * 100, v => { (o as any).arrowSize = Math.max(0.2, v / 100); store.savePrefs(); }, { min: 20, max: 500, width: '3.4rem', unit: '%', precision: 0 })) : null,
         dashSel(), symm(), hintEl('Shift snaps the angle · Alt: from the centre')]; break;
@@ -801,10 +841,32 @@ export function buildApp(root: HTMLElement) {
       case 'zoom': case 'hand': kids = [iconBtn(I.zoomOut, 'Zoom out', () => zoomAt(0.8), { cls: 'lbtn', label: 'Out' }), iconBtn(I.zoomReset, 'Fit', () => fit(), { cls: 'lbtn', label: 'Fit' }), iconBtn(I.zoomIn, 'Zoom in', () => zoomAt(1.25), { cls: 'lbtn', label: 'In' }), iconBtn(I.zoomReset, '100%', () => zoomTo(1), { cls: 'lbtn', label: '100%' })]; break;
       default: kids = [hintEl(tools[t]?.hint || '')];
     }
+    // the menu commands that go with this tool, right here instead of in the menus
+    const acts = (TOOL_ACTIONS[t] || []).filter(id => cmdMap.has(id));
+    if (acts.length) kids.push(h('div', { class: 'edivider' }), ...acts.map(id => { const cm = cmdMap.get(id)!; const b = h('button', { class: 'mini-btn opt-btn tool-act', 'data-tip': cm.label, 'data-key': shortcutFor(id), onclick: () => run(id) }, TOOL_ACTION_NAMES[id] || shortName(id)); return b; }));
     // saved setups for this tool (size, tip, smoothing… and the colours), one compact button
     if (PRESET_KEYS[t]) kids.push(presetsCtl(t));
     modeBar.append(...kids.filter(Boolean) as HTMLElement[]);
+    fitModeBar();
   };
+  // one row only: what doesn't fit goes behind a » button at the end (the hint text goes first)
+  const fitModeBar = () => {
+    const over = () => modeBar.scrollWidth > modeBar.clientWidth + 1;
+    if (!modeBar.clientWidth || !over()) return;
+    modeBar.querySelectorAll(':scope > .mhint').forEach(x => x.remove());
+    if (!over()) return;
+    const hold = h('div', { class: 'mb-overflow-pop' });
+    const more = h('button', { class: 'mini-btn opt-btn mb-more', 'data-tip': 'More settings for this tool', onclick: () => popover(more, hold) }, '»');
+    modeBar.append(more);
+    const kids = [...modeBar.children].filter(c => c !== more);
+    for (let i = kids.length - 1; i > 0 && over(); i--) {
+      const k = kids[i];
+      if (k.classList.contains('edivider')) { k.remove(); continue; }
+      hold.prepend(k);
+    }
+  };
+  let mbW = 0;
+  new ResizeObserver(() => { const w = Math.round(modeBar.clientWidth); if (Math.abs(w - mbW) > 2) { mbW = w; renderModeBar(); } }).observe(modeBar);
   const presetsCtl = (t: string) => {
     const o = store.opts as any;
     const all = (o.toolPresets ||= {}) as Record<string, { name: string; opts: Record<string, unknown>; fill: unknown; stroke: unknown; sw: number }[]>;
@@ -832,7 +894,7 @@ export function buildApp(root: HTMLElement) {
     });
     return h('div', { class: 'mgroup' }, btn);
   };
-  const hintEl = (s: string) => h('span', { class: 'mhint' }, s);
+  const hintEl = (s: string) => h('span', { class: 'mhint', 'data-tip': s }, s);
   const syncTool = () => {
     toolBtns.forEach((b, id) => b.classList.toggle('on', id === store.tool));
     hint.textContent = tools[store.tool]?.hint || '';
@@ -869,12 +931,12 @@ export function buildApp(root: HTMLElement) {
     if (id && !store.selection.includes(id)) store.select([id]);
     contextMenu({ clientX: x, clientY: y } as MouseEvent);
   };
-  wheelHooks.tool = (x, y) => openToolWheel(x, y);
-  wheelHooks.project = (x, y) => {
+  wheelHooks.tool = (x, y, b) => openToolWheel(x, y, b);
+  wheelHooks.project = (x, y, _e, b) => {
     // right-clicking an object selects it first, so the wheel's and the menu's actions apply to it
     const q = stageLocal(x, y); const id = hitTest(q.x, q.y, { near: true });
     if (id && !store.selection.includes(id)) store.select([id]);
-    openProjectWheel(x, y, classicMenu);
+    openProjectWheel(x, y, classicMenu, b);
   };
   stage.addEventListener('contextmenu', e => {
     e.preventDefault();

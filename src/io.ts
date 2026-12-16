@@ -265,8 +265,13 @@ function convertPaper(it: paper.Item, root = false): Item | null {
 }
 export function importSVG(text: string, name = 'Imported SVG') {
   let root: paper.Item;
+  // paper.js reads its view's size while importing (for sizes given in %); the view is removed at start-up for
+  // speed, so a stand-in is lent for the import (without it every SVG import failed)
+  const pj = paper.project as any, hadView = pj._view;
+  if (!hadView) pj._view = { getSize: () => new paper.Size(store.page.w, store.page.h), getViewSize: () => new paper.Size(store.page.w, store.page.h) };
   try { root = paper.project.importSVG(text, { insert: false, expandShapes: true, applyMatrix: true } as any) as paper.Item; }
-  catch { toast('Could not read that SVG'); return; }
+  catch (e) { console.warn('SVG import failed', e); toast('Could not read that SVG'); return; }
+  finally { if (!hadView) pj._view = hadView; }
   if (!root) { toast('Empty SVG'); return; }
   // strip the background clip that paper adds for the svg viewport
   const it = convertPaper(root, true);

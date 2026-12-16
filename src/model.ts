@@ -80,7 +80,7 @@ export interface PathItem extends BaseItem {
   /** arrowheads drawn on this line (so they can be rebuilt when a connector end moves) */
   heads?: { start: boolean; end: boolean; style: string; size: number };
   /** connector ends: attached to a shape at a point in that shape's own coordinates; they follow it */
-  conn?: { a?: { id: string; x: number; y: number }; b?: { id: string; x: number; y: number } };
+  conn?: { a?: { id: string; x: number; y: number; wx?: number; wy?: number }; b?: { id: string; x: number; y: number; wx?: number; wy?: number } };
 }
 export interface TextItem extends BaseItem {
   type: 'text';

@@ -30,8 +30,20 @@ export function unitsOf(root: Element): Element[] {
   return out;
 }
 const filtered = (el: Element) => el.hasAttribute('filter') || !!el.querySelector('[filter]');
+/**
+ * Chunks hidden under the tiles aren't rendered at all (display: none), so they can't be measured. This shows
+ * the chunk holding `el` until the end of the current task (a microtask hides it again, before any paint).
+ */
+const opened = new Set<SVGElement>();
+export function measurable(el: Element) {
+  const c = el.closest('svg.chunk') as SVGElement | null;
+  if (!c || opened.has(c) || getComputedStyle(c).display !== 'none') return;
+  if (!opened.size) queueMicrotask(() => { for (const o of opened) o.style.removeProperty('display'); opened.clear(); });
+  opened.add(c); c.style.display = 'block';
+}
 export function measure(el: Element): Rect | null {
   if (boxes.has(el)) return boxes.get(el)!;
+  measurable(el);
   let r: Rect | null = null;
   try {
     const g = el as SVGGraphicsElement;

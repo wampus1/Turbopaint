@@ -6,7 +6,7 @@ import { withClipRuns, clipBaseId } from './ops';
 import { splitForDrag, Split } from './split';
 import { whenIdle, settleAfter, cancelSettle } from './idle';
 import { perfOn, noteRepaint, noteAction, setStageSize, noteBackgroundWork } from './perfmodel';
-import { initReveal, planReveal, revealAll, hiddenBoundsIn, revealId, panStarting, panEnded, measure as unitBox } from './reveal';
+import { initReveal, planReveal, revealAll, hiddenBoundsIn, revealId, panStarting, panEnded, measure as unitBox, measurable } from './reveal';
 import { initTiles, tilesParkedHere, tilesParkedDirty, tilesAppend, tilesPaintOver, tilesOverlay, tilesActive, tilesWanted, enterTiles, exitTiles, tilesDirty, update as tilesUpdate, tilesBackdrop, tilesPageChanged, tilesAfterPageSwitch, previewDecimateFor } from './tiles';
 import { nearestAt } from './hit';
 import { patchBlocks, Slot } from './patch';
@@ -262,6 +262,7 @@ function layoutChunk(c: Chunk, mode: 'edit' | 'view'): boolean {
   const pad = 90 * (store.doc.res || 1);
   if (mode === 'edit' || !c.box) {
     let b: { x: number; y: number; width: number; height: number };
+    measurable(c.g); // (a chunk hidden under the tiles isn't rendered: shown just to measure)
     try { b = c.g.getBBox(); } catch { b = { x: 0, y: 0, width: 0, height: 0 }; }
     // objects not drawn yet (progressive drawing) still need room in the layer
     const hb = hiddenBoundsIn(c.g);
@@ -671,7 +672,7 @@ initTiles({
   },
   onBackdropEnd: () => { chunks.forEach(c => { c.lay = undefined; layoutChunk(c, 'view'); }); },
 });
-store.beforeMeasure = revealId;
+store.beforeMeasure = id => { revealId(id); const el = document.getElementById('el-' + id); if (el) measurable(el); };
 function sizeArt() {
   placeInner();
   const r = stageRect();
@@ -802,7 +803,7 @@ export function zoomToRect(b: { x: number; y: number; w: number; h: number }, pa
 // ---------- hit testing ----------
 /** Returns the id of the topmost item at a screen point, resolved to the current scope. */
 /** `near`: if nothing is exactly under the point, pick the closest object within a few screen pixels (for selecting). */
-(window as any).tpHitTest = (sx: number, sy: number) => hitTest(sx, sy);
+(window as any).tpHitTest = (sx: number, sy: number, o?: any) => hitTest(sx, sy, o);
 export function hitTest(sx: number, sy: number, opts: { deep?: boolean; includeLocked?: boolean; near?: boolean } = {}): string | null {
   // tiles showing: the live layers are hidden, so pick by geometry (the same shapes the tiles show)
   if (tilesActive()) return nearestAt(store.screenToWorld({ x: sx, y: sy }), opts.near ? (lastPointer?.pointerType === 'mouse' || !lastPointer ? 5 : 10) : 0.75, opts);
@@ -874,6 +875,16 @@ stage.addEventListener('pointerdown', pinStageRect((e: PointerEvent) => {
     cursorUpdate();
     return;
   }
+  if (e.button === 3 || e.button === 4) {
+    // the side buttons (back / forward): the tool wheel and the project wheel, never a click
+    e.preventDefault(); stage.releasePointerCapture?.(e.pointerId);
+    const which = (store.prefs as any).sideButtons || 'wheels';
+    if (which === 'wheels') {
+      if (e.button === 3) wheelHooks.tool?.(e.clientX, e.clientY, 3);
+      else wheelHooks.project?.(e.clientX, e.clientY, ev, 4);
+    } else if (which === 'undo') { if (e.button === 3) store.undo(); else store.redo(); }
+    return;
+  }
   if (e.button === 2 && preRight.some(f => f(ev))) { e.preventDefault(); stage.releasePointerCapture?.(e.pointerId); rightClaimedAt = performance.now(); return; }
   if (e.button === 2) {
     // right button: the project wheel (the classic menu is one of its slices); off in Preferences: the menu
@@ -891,7 +902,9 @@ stage.addEventListener('pointerdown', pinStageRect((e: PointerEvent) => {
 
 // ---------- hold the left button still: the current tool's wheel ----------
 /** Set by the UI: open the tool wheel / the project wheel at a screen point. */
-export const wheelHooks: { tool?: (x: number, y: number) => void; project?: (x: number, y: number, e: PEvt) => void } = {};
+export const wheelHooks: { tool?: (x: number, y: number, button?: number) => void; project?: (x: number, y: number, e: PEvt, button?: number) => void } = {};
+// the side buttons would otherwise go back / forward (or click) once released
+for (const t of ['mouseup', 'auxclick'] as const) window.addEventListener(t, e => { if (e.button === 3 || e.button === 4) e.preventDefault(); });
 let hold: { timer: number; x: number; y: number; tool: string; undo: number; pointerId: number } | null = null;
 // drawing tools: holding still anywhere opens the wheel; the others only on empty canvas, so pressing on an
 // object, pausing and then dragging it still works. Spray builds up while held, so it never opens there.
@@ -929,6 +942,7 @@ function fireHold() {
   wheelHooks.tool!(h.x, h.y);
 }
 stage.addEventListener('pointermove', pinStageRect((e: PointerEvent) => {
+  lastClient = { x: e.clientX, y: e.clientY };
   if (hold && Math.hypot(e.clientX - hold.x, e.clientY - hold.y) > 6) disarmHold();
   const ev = mkEvt(e);
   lastPointer = ev;
@@ -996,6 +1010,9 @@ let rightClaimedAt = -1e9;
 /** True just after a right-click was claimed by a handle (the context menu that follows should not open). */
 export const rightClaimed = () => performance.now() - rightClaimedAt < 600;
 export const isPressed = () => !!pressed;
+let lastClient: { x: number; y: number } | null = null;
+/** Where the pointer last was over the canvas, in window coordinates. */
+export const lastPointerScreen = () => lastClient;
 
 window.addEventListener('keydown', e => {
   if (e.code === 'Space' && !isTyping(e)) {

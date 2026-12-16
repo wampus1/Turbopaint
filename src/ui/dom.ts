@@ -51,11 +51,13 @@ document.addEventListener('pointerdown', () => { clearTimeout(tipTimer); tip.cla
 // ---------- popovers ----------
 let openPop: { el: HTMLElement; anchor: HTMLElement | null; close: () => void } | null = null;
 export function popover(anchor: HTMLElement | { x: number; y: number }, content: HTMLElement, opts: { side?: 'bottom' | 'right'; cls?: string; onClose?: () => void } = {}) {
+  // measured before the open popover closes: the anchor may be inside it (a setting moved behind a » button)
+  const r0 = anchor instanceof HTMLElement ? anchor.getBoundingClientRect() : new DOMRect(anchor.x, anchor.y, 0, 0);
   closePopover();
   const el = h('div', { class: 'popover ' + (opts.cls || '') }, content);
   document.body.appendChild(el);
   const place = () => {
-    const r = anchor instanceof HTMLElement ? anchor.getBoundingClientRect() : new DOMRect(anchor.x, anchor.y, 0, 0);
+    const r = anchor instanceof HTMLElement && anchor.isConnected ? anchor.getBoundingClientRect() : r0;
     const pr = el.getBoundingClientRect();
     let x = opts.side === 'right' ? r.right + 8 : r.left + r.width / 2 - pr.width / 2;
     let y = opts.side === 'right' ? r.top : r.bottom + 10;
@@ -80,7 +82,9 @@ export const popoverOpen = () => !!openPop;
 export const popoverAnchor = () => openPop?.anchor || null;
 
 // ---------- menus ----------
-export interface MenuItem { label?: string; key?: string; run?: () => void; disabled?: boolean; checked?: boolean; sep?: boolean; sub?: MenuItem[]; icon?: string }
+export interface MenuItem { label?: string; key?: string; run?: () => void; disabled?: boolean; checked?: boolean; sep?: boolean; sub?: MenuItem[]; icon?: string; /** a command id: the item can be pinned to the top bar */ cmd?: string }
+/** Set by the UI: pins commands to the top bar (a pin on each menu item that runs a command). */
+export const menuPins: { has?: (id: string) => boolean; toggle?: (id: string) => void } = {};
 export function menu(at: HTMLElement | { x: number; y: number }, items: MenuItem[], side: 'bottom' | 'right' = 'bottom') {
   const list = buildMenu(items);
   const p = popover(at, list, { cls: 'menu-pop', side });
@@ -99,6 +103,7 @@ export function menu(at: HTMLElement | { x: number; y: number }, items: MenuItem
   }
   return p;
 }
+const PIN_SVG = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4h6l-1 6 3 3H7l3-3z"/><path d="M12 16v5"/></svg>';
 function buildMenu(items: MenuItem[]): HTMLElement {
   const ul = h('div', { class: 'menu' });
   for (const it of items) {
@@ -108,6 +113,8 @@ function buildMenu(items: MenuItem[]): HTMLElement {
       it.icon ? h('span', { class: 'menu-icon', html: it.icon }) : null,
       h('span', { class: 'menu-label' }, it.label || ''),
       it.key ? h('span', { class: 'menu-key' }, it.key) : null,
+      it.cmd && menuPins.toggle ? h('button', { class: 'menu-pin' + (menuPins.has!(it.cmd) ? ' on' : ''), 'data-tip': menuPins.has!(it.cmd) ? 'Unpin from the top bar' : 'Pin to the top bar (one click from then on)', html: PIN_SVG,
+        onclick: (e: MouseEvent) => { e.stopPropagation(); menuPins.toggle!(it.cmd!); (e.currentTarget as HTMLElement).classList.toggle('on', menuPins.has!(it.cmd!)); } }) : null,
       it.sub ? h('span', { class: 'menu-arrow' }, '▸') : null);
     if (it.sub) {
       let subEl: HTMLElement | null = null;

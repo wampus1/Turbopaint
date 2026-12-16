@@ -6,9 +6,9 @@ import { hitTest, requestOverlay, lastPointer } from '../canvas';
 import { brushCursor, sp, traditional } from './helpers';
 import { paper, fromPaper, toPaper, itemSub, mul, inv, Pt, subBounds, rectsIntersect, transformSub, subToD, simplifyTo, translate as translateM, rotateM, scaleM } from '../geom';
 import type { Mat, PNode, Effect } from '../model';
-import { PathItem, Item, newPath, solid, NONE, uid, newGroup, SubPath, cloneItem } from '../model';
+import { PathItem, Item, GroupItem, newPath, solid, NONE, uid, newGroup, SubPath, cloneItem } from '../model';
 import { shade, normHex } from '../color';
-import { autoShadeDefaults, basePaintColor, addShadePiece, styleEffects, unifiedLight, unifiedShadow, ShadeStyle, clipRun, fuseGeoms, mergedStyle, applyTransform } from '../ops';
+import { autoShadeDefaults, basePaintColor, addShadePiece, styleEffects, unifiedLight, unifiedShadow, ShadeStyle, clipRun, fuseGeoms, mergedStyle, applyTransform, uniteAll } from '../ops';
 import { newEffect } from '../effects';
 import { currentPattern } from '../ui/patterns';
 import { PaperOffset } from 'paperjs-offset';
@@ -594,7 +594,7 @@ export const pencilTool: Tool = {
 };
 
 // ---------- smooth brush (relax jagged points on existing paths) ----------
-let smoothTargets: string[] = [];
+let smoothTargets: string[] = [], smoothPick = false;
 let smoothMoved = false;
 let smoothLast: Pt | null = null;
 /** The smooth brush is always sized on screen, so it behaves the same on tiny and huge shapes. */
@@ -645,6 +645,26 @@ function simplifyStep(c: Pt) {
     }
   }
 }
+/** Splits the segments near a point (de Casteljau halves) until they are shorter than about half the radius. */
+function refineNear(sub: { closed: boolean; pts: PNode[] }, c: Pt, rr: number) {
+  const maxLen = Math.max(rr * 0.45, 0.5);
+  let guard = 400;
+  for (let i = 0; i < sub.pts.length && guard > 0; i++) {
+    const n = sub.pts.length; if (!sub.closed && i === n - 1) break;
+    const a = sub.pts[i], b = sub.pts[(i + 1) % n];
+    const p1 = { x: a.x + a.ox, y: a.y + a.oy }, p2 = { x: b.x + b.ix, y: b.y + b.iy };
+    const len = Math.hypot(p1.x - a.x, p1.y - a.y) + Math.hypot(p2.x - p1.x, p2.y - p1.y) + Math.hypot(b.x - p2.x, b.y - p2.y);
+    if (len <= maxLen) continue;
+    // only where the segment comes within the brush (its control polygon bounds it)
+    const minX = Math.min(a.x, p1.x, p2.x, b.x), maxX = Math.max(a.x, p1.x, p2.x, b.x), minY = Math.min(a.y, p1.y, p2.y, b.y), maxY = Math.max(a.y, p1.y, p2.y, b.y);
+    if (c.x < minX - rr || c.x > maxX + rr || c.y < minY - rr || c.y > maxY + rr) continue;
+    const m = (u: Pt, v: Pt) => ({ x: (u.x + v.x) / 2, y: (u.y + v.y) / 2 });
+    const q0 = m(a, p1), q1 = m(p1, p2), q2 = m(p2, b), r0 = m(q0, q1), r1 = m(q1, q2), mid = m(r0, r1);
+    a.ox = q0.x - a.x; a.oy = q0.y - a.y; b.ix = q2.x - b.x; b.iy = q2.y - b.y;
+    sub.pts.splice(i + 1, 0, { x: mid.x, y: mid.y, ix: r0.x - mid.x, iy: r0.y - mid.y, ox: r1.x - mid.x, oy: r1.y - mid.y, k: 'smooth' } as PNode);
+    i--; guard--; // look at the first half again
+  }
+}
 function smoothStep(c: Pt, amount: number) {
   if ((store.opts as any).smoothMode === 'simplify') return simplifyStep(c);
   const r = smoothRadius();
@@ -654,6 +674,9 @@ function smoothStep(c: Pt, amount: number) {
     const cl = { x: Pi[0] * c.x + Pi[2] * c.y + Pi[4], y: Pi[1] * c.x + Pi[3] * c.y + Pi[5] };
     const rr = r * Math.sqrt(Math.abs(Pi[0] * Pi[3] - Pi[1] * Pi[2]));
     for (const sub of it.sub) {
+      // long curves under the brush get extra points first (exact splits, the shape doesn't change), so a corner
+      // between two long edges is rounded off where the brush is instead of the edges bowing out
+      refineNear(sub, cl, rr);
       const n = sub.pts.length; if (n < 3) continue;
       const keep = (store.opts as any).smoothKeepCorners;
       const w = sub.pts.map((q, i) => {
@@ -663,28 +686,27 @@ function smoothStep(c: Pt, amount: number) {
         const u = 1 - d / rr; return amount * u * u * (3 - 2 * u); // smoothstep falloff
       });
       if (!w.some(v => v > 0)) continue;
-      // relax each point toward the midpoint of its neighbours (weighted by brush falloff)
-      const relax = (lambda: number) => {
-        const P = sub.pts.map(q => ({ x: q.x, y: q.y }));
-        for (let i = 0; i < n; i++) {
-          if (!w[i]) continue;
-          const a = P[(i - 1 + n) % n], b = P[(i + 1) % n];
-          const f = lambda * w[i];
-          sub.pts[i].x += ((a.x + b.x) / 2 - P[i].x) * f; sub.pts[i].y += ((a.y + b.y) / 2 - P[i].y) * f;
-        }
+      // Each point under the brush moves toward the average of the outline a little way either side of it
+      // (half the brush radius along the path). On a straight edge that average is the point itself, so flat
+      // parts stay put and the shape never swells; a corner, bump or jag is cut in, at the brush's own scale
+      // (not the spacing of the points, which after refining is tiny)
+      const P = sub.pts.map(q => ({ x: q.x, y: q.y }));
+      const cum = [0];
+      for (let i = 1; i < n; i++) cum.push(cum[i - 1] + Math.hypot(P[i].x - P[i - 1].x, P[i].y - P[i - 1].y));
+      const total = sub.closed ? cum[n - 1] + Math.hypot(P[0].x - P[n - 1].x, P[0].y - P[n - 1].y) : cum[n - 1];
+      const at = (d: number): Pt => {
+        if (sub.closed) d = ((d % total) + total) % total; else d = Math.max(0, Math.min(total, d));
+        let lo = 0, hi = n - 1; // last point with cum <= d
+        while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (cum[mid] <= d) lo = mid; else hi = mid - 1; }
+        const a = P[lo], b = P[(lo + 1) % n], segEnd = lo + 1 < n ? cum[lo + 1] : total;
+        const t = segEnd > cum[lo] ? (d - cum[lo]) / (segEnd - cum[lo]) : 0;
+        return lo + 1 >= n && !sub.closed ? a : { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
       };
-      const areaOf = () => { let A = 0; for (let i = 0; i < n; i++) { const p = sub.pts[i], q = sub.pts[(i + 1) % n]; A += p.x * q.y - q.x * p.y; } return A / 2; };
-      const A0 = sub.closed ? areaOf() : 0;
-      relax(1);
-      if (sub.closed && Math.abs(A0) > 1e-6) {
-        // keep the enclosed area: push the relaxed points back out from the shape's centre
-        const A1 = areaOf();
-        if (A1 / A0 > 0.2) {
-          const k = Math.sqrt(A0 / A1);
-          let cx = 0, cy = 0; sub.pts.forEach(q => { cx += q.x; cy += q.y; }); cx /= n; cy /= n;
-          const tw = w.reduce((x, y) => x + y, 0) || 1;
-          sub.pts.forEach((q, i) => { if (!w[i]) return; const f = 1 + (k - 1) * (n * w[i] / tw); q.x = cx + (q.x - cx) * f; q.y = cy + (q.y - cy) * f; });
-        }
+      const h = rr * 0.5;
+      for (let i = 0; i < n; i++) {
+        if (!w[i]) continue;
+        const a = at(cum[i] - h), b = at(cum[i] + h), f = Math.min(0.9, w[i] * 0.8);
+        sub.pts[i].x += ((a.x + b.x) / 2 - P[i].x) * f; sub.pts[i].y += ((a.y + b.y) / 2 - P[i].y) * f;
       }
       // ease the handles toward smooth tangents (Catmull-Rom style, sized to the neighbouring segments)
       for (let i = 0; i < n; i++) {
@@ -713,7 +735,9 @@ export const smoothTool: Tool = {
       it.sub = transformSub(itemSub(it), it.m);
       delete it.shape; it.m = [1, 0, 0, 1, 0, 0];
     }
-    drawing = smoothTargets.length > 0; smoothMoved = false; smoothLast = { x: e.x, y: e.y };
+    // nothing selected or under the press: every path the brush passes over gets smoothed
+    smoothPick = smoothTargets.length === 0;
+    drawing = smoothPick || smoothTargets.length > 0; smoothMoved = false; smoothLast = { x: e.x, y: e.y };
     if (drawing) { smoothStep(e, store.opts.smoothStrength * 0.45); store.live(smoothTargets); }
   },
   move(e) {
@@ -723,6 +747,13 @@ export const smoothTool: Tool = {
     let d = Math.hypot(e.x - smoothLast.x, e.y - smoothLast.y);
     if (d < step) { requestOverlay(); return; }
     const k = store.opts.smoothStrength * 0.45;
+    if (smoothPick) {
+      const hit = hitTest(e.sx, e.sy, { deep: true }); const hi = hit ? store.get(hit) : null;
+      if (hi && hi.type === 'path' && !hi.locked && !smoothTargets.includes(hi.id)) {
+        hi.sub = transformSub(itemSub(hi), hi.m); delete hi.shape; hi.m = [1, 0, 0, 1, 0, 0];
+        smoothTargets.push(hi.id);
+      }
+    }
     while (d >= step) {
       const t = step / d;
       smoothLast = { x: smoothLast.x + (e.x - smoothLast.x) * t, y: smoothLast.y + (e.y - smoothLast.y) * t };
@@ -731,7 +762,7 @@ export const smoothTool: Tool = {
     }
     store.live(smoothTargets);
   },
-  up() { drawing = false; smoothLast = null; if (smoothMoved) store.commit('Smooth'); },
+  up() { drawing = false; smoothLast = null; smoothPick = false; if (smoothMoved) store.commit('Smooth'); },
   hover() { requestOverlay(); },
   overlay() {
     let s = '';
@@ -768,6 +799,9 @@ export const eraserTool: Tool = {
     if (pts.length === 1) pts.push([pts[0][0] + 0.1, pts[0][1], 0.5]);
     let g: paper.PathItem | null = null;
     for (const m of mirrored(pts)) { const sg = strokeGeom(m, sz(store.opts.eraserSize), { smoothing: 0.3 }); if (sg) g = g ? g.unite(sg) : sg; }
+    // its centreline tells the sides apart when it cuts a group in two (one stroke, no symmetry copies)
+    const eraseLine = mirrored(pts).length === 1 && pts.length > 1 ? new paper.Path({ segments: pts.map(q => [q[0], q[1]]), insert: false } as any) : undefined;
+    if (eraseLine && pts.length > 3) eraseLine.simplify(1);
     pts = [];
     if (!g) return;
     const gb = g.bounds, gr = { x: gb.x, y: gb.y, w: gb.width, h: gb.height };
@@ -801,25 +835,39 @@ export const eraserTool: Tool = {
         try { r = (wg as any).subtract(g, { trace: !open }); } catch { continue; }
         const subs = fromPaper(r);
         if (!subs.length || (!open && area(r) < 0.5)) { items.splice(i, 1); changed = true; continue; }
-        // pieces cut apart become separate objects (each with a copy of the shading clipped to it)
+        // pieces cut apart become separate objects (each with a copy of the shading clipped to it); gradients stay
+        // where they were and a tapered line keeps its share of the taper
         const parts = islands(r, open);
-        setFromWorld(it, parts[0]);
+        const snap = snapOf(it), wp0 = open && it.wp?.length ? it.wp : undefined;
+        const finish = (c: PathItem, part: paper.PathItem) => {
+          if (wp0) { const w = cutWidthProfile(wp0, wg, part); if (w) c.wp = w; else delete c.wp; }
+          setFromWorld(c, part); keepGradients(snap, c);
+        };
+        const pieces: PathItem[] = [it];
         if (parts.length > 1) {
           const run = clipRun(items, i);
           let at = i + 1 + run.length;
-          for (const part of parts.slice(1)) {
+          for (const _part of parts.slice(1)) {
             const c = cloneItem(it) as PathItem;
-            items.splice(at++, 0, c);
-            setFromWorld(c, part);
+            items.splice(at++, 0, c); pieces.push(c);
             for (const sh of run) items.splice(at++, 0, cloneItem(sh));
           }
         }
+        pieces.forEach((c, k) => finish(c, parts[k]));
         changed = true;
       }
     };
+    const lists = store.opts.eraserMode === 'all' ? store.page.layers.filter(l => !l.locked).map(l => l.items) : store.layer.locked ? [] : [container()];
+    const groupsBefore = snapGroups(lists, gr);
     if (store.opts.eraserMode === 'all') store.page.layers.forEach(l => visit(l.items, l.locked));
     else visit(container(), store.layer.locked);
-    if (changed) { store.selection = store.selection.filter(id => store.get(id)); store.commit('Erase'); store.emit('selection'); }
+    if (changed) {
+      // a group the eraser cut in two becomes two groups
+      const groups = splitCutGroups(groupsBefore, g, Math.max(1.5 / store.view.zoom, 0.5), undefined, eraseLine);
+      store.selection = store.selection.filter(id => store.get(id));
+      if (groups.length && store.selection.some(id => groups.includes(id))) store.selection = [...new Set([...store.selection, ...groups])];
+      store.commit('Erase'); store.emit('selection');
+    }
   },
   overlay() {
     let s = symmetryOverlay();
@@ -1036,7 +1084,7 @@ export const sprayTool: Tool = {
   down(e) {
     const o = store.opts;
     dots = []; sprayTarget = null; sprayLight = e.alt;
-    if (o.sprayClip) { const id = hitTest(e.sx, e.sy, { deep: true }); const it = id ? store.get(id) : null; sprayTarget = it ? baseOf(it) : null; if (!sprayTarget) return; }
+    if (o.sprayClip) { const id = hitTest(e.sx, e.sy, { deep: true }); const it = id ? store.get(id) : null; sprayTarget = it ? baseOf(it) : null; } // off any shape it sprays freely
     drawing = true; sprayPos = e; sprayAt(e.x, e.y, e.pressure);
     clearInterval(sprayTimer);
     sprayTimer = window.setInterval(() => { if (drawing && sprayPos) { sprayAt(sprayPos.x, sprayPos.y, sprayPos.pressure); requestOverlay(); } }, 45);
@@ -1102,7 +1150,8 @@ export const knifeTool: Tool = {
     try { blade = PaperOffset.offsetStroke(line as any, 0.3 / Math.max(0.5, store.view.zoom), { cap: 'butt', insert: false } as any) as any; } catch { return; }
     const lb = line.bounds; const lr = { x: lb.x, y: lb.y, w: lb.width, h: lb.height };
     let changed = false; const newIds: string[] = [];
-    // shapes inside groups are cut too (the pieces stay in their group)
+    const groupsBefore = snapGroups([container()], lr);
+    // shapes inside groups are cut too (and then each side of the cut becomes its own group)
     const cutIn = (cont: Item[]) => {
     for (let i = cont.length - 1; i >= 0; i--) {
       const it = cont[i];
@@ -1138,11 +1187,14 @@ export const knifeTool: Tool = {
       if (geoms.length < 2) continue;
       const run = clipRun(cont, i);
       const out: Item[] = [];
+      const snap = snapOf(it);
       geoms.forEach((g, k) => {
         const c = cloneItem(it) as PathItem; // fresh ids for the piece and its effects
         c.name = `${it.name} ${k + 1}`; c.clip = false;
+        // a tapered line keeps its share of the taper; on a filled shape the profile no longer fits
+        if (open && it.wp?.length) { const w = cutWidthProfile(it.wp, wg, g); if (w) c.wp = w; else delete c.wp; } else delete c.wp;
         c.sub = fromPaper(intoParent(g, P)); delete c.shape; c.m = [1, 0, 0, 1, 0, 0];
-        delete c.wp; // a width profile no longer fits the new outline
+        keepGradients(snap, c);
         out.push(c, ...run.map(r => cloneItem(r))); // shading / pattern layers stay clipped to every piece
         newIds.push(c.id);
       });
@@ -1151,7 +1203,12 @@ export const knifeTool: Tool = {
     }
     };
     cutIn(container());
-    if (changed) { store.selection = newIds; store.commit('Knife'); store.emit('selection'); }
+    if (changed) {
+      const near = Math.max(2 / store.view.zoom, ((store.opts as any).knifeGap || 0) / 2 + 1 / store.view.zoom);
+      const groups = splitCutGroups(groupsBefore, blade, near, undefined, line);
+      store.selection = groups.length ? [...groups, ...newIds.filter(id => container().some(x => x.id === id))] : newIds;
+      store.commit('Knife'); store.emit('selection');
+    }
   },
   overlay() {
     if (!drawing || pts.length < 1) return '';
@@ -1175,9 +1232,11 @@ function cookieCut(loop: paper.Path) {
     if (area(inside) < 0.5 || area(outside) < 0.5) continue;
     const P = store.parentMatrix(it.id);
     const run = clipRun(cont, i);
+    const snap = snapOf(it);
     const piece = (g: paper.PathItem, name: string) => {
       const c = cloneItem(it) as PathItem; c.name = name; c.clip = false;
       c.sub = fromPaper(intoParent(g, P)); delete c.shape; delete c.wp; c.m = [1, 0, 0, 1, 0, 0];
+      keepGradients(snap, c);
       return c;
     };
     const out = piece(outside, it.name), cut = piece(inside, it.name + ' cut-out');
@@ -1185,8 +1244,174 @@ function cookieCut(loop: paper.Path) {
     newIds.push(cut.id);
   }
   };
+  const groupsBefore = snapGroups([container()], lr);
   cutIn(container());
-  if (newIds.length) { store.selection = newIds; store.commit('Cut out'); store.emit('selection'); }
+  if (newIds.length) {
+    const groups = splitCutGroups(groupsBefore, loop, 1, p => (loop.contains(new paper.Point(p.x, p.y)) ? 1 : 0));
+    store.selection = groups.length ? groups : newIds; store.commit('Cut out'); store.emit('selection');
+  }
+}
+
+
+// ---------- cutting: gradients stay put, groups come apart ----------
+interface CutSnap { m: Mat; sub: SubPath[]; fill: PathItem['fill']; stroke: PathItem['stroke']; sw: number }
+const snapOf = (it: PathItem): CutSnap => ({ m: it.m, sub: itemSub(it), fill: it.fill, stroke: it.stroke, sw: it.sw });
+/**
+ * A piece cut from a shape or line keeps its share of the original's gradients: they stay pinned to where they lay
+ * across the whole object, instead of each piece stretching the full gradient over itself. (The piece's points are
+ * in the original's parent space.)
+ */
+function keepGradients(o: CutSnap, piece: PathItem) {
+  const fix = (p: PathItem['fill'], stroke: boolean): PathItem['fill'] => {
+    if (p.t !== 'linear' && p.t !== 'radial') return p;
+    let gt = p.gt;
+    if (!gt) {
+      const b = subBounds(o.sub); if (!b) return p;
+      let { x, y, w, h } = b; const t = stroke ? Math.max(o.sw, 0.5) : 0;
+      if (w < 0.01 && t) { x -= (t - w) / 2; w = t; }
+      if (h < 0.01 && t) { y -= (t - h) / 2; h = t; }
+      if (w < 1e-6 || h < 1e-6) return p;
+      gt = [w, 0, 0, h, x, y];
+    }
+    return { ...JSON.parse(JSON.stringify(p)), gt: mul(o.m, gt as Mat).map(v => +v.toFixed(6)) };
+  };
+  piece.fill = fix(o.fill, false); piece.stroke = fix(o.stroke, true);
+}
+/** Which part of a line a piece is (0..1 of the original's length), so a tapered line keeps its taper. */
+function cutWidthProfile(wp: { t: number; w: number }[], orig: paper.PathItem, piece: paper.PathItem): { t: number; w: number }[] | undefined {
+  try {
+    const op = (orig instanceof paper.CompoundPath ? orig.children[0] : orig) as paper.Path, pp = (piece instanceof paper.CompoundPath ? piece.children[0] : piece) as paper.Path;
+    const L = op.length; if (!(L > 0) || !pp.firstSegment) return undefined;
+    let t0 = op.getOffsetOf(op.getNearestPoint(pp.firstSegment.point)) / L, t1 = op.getOffsetOf(op.getNearestPoint(pp.lastSegment.point)) / L;
+    if (!isFinite(t0) || !isFinite(t1) || Math.abs(t1 - t0) < 1e-4) return undefined;
+    const at = (t: number) => { const q = [...wp].sort((a, b) => a.t - b.t); if (t <= q[0].t) return q[0].w; for (let i = 1; i < q.length; i++) if (t <= q[i].t) { const u = (t - q[i - 1].t) / ((q[i].t - q[i - 1].t) || 1); return q[i - 1].w + (q[i].w - q[i - 1].w) * u; } return q[q.length - 1].w; };
+    const out: { t: number; w: number }[] = [];
+    for (let k = 0; k <= 8; k++) out.push({ t: k / 8, w: +at(t0 + (t1 - t0) * k / 8).toFixed(3) });
+    return out;
+  } catch { return undefined; }
+}
+function leafIds(it: Item, out = new Set<string>()): Set<string> { if (it.type === 'group') it.children.forEach(c => leafIds(c, out)); else out.add(it.id); return out; }
+/** The area a part covers (a line: its outline's width). */
+function leafArea(it: Item): paper.PathItem | null {
+  if (it.type !== 'path' || it.clip || !it.visible) return null;
+  try {
+    const wg = worldGeom(it);
+    if (it.fill.t === 'none' || itemSub(it).every(sb => !sb.closed)) {
+      if (it.stroke.t === 'none' || !it.sw) return null;
+      return PaperOffset.offsetStroke(wg as any, Math.max(0.5, it.sw / 2), { cap: 'round', join: 'round', insert: false } as any) as any;
+    }
+    return wg;
+  } catch { return null; }
+}
+interface GroupSnap { id: string; U: paper.PathItem; leaves: Set<string> }
+/** Before a cut: the groups it may reach, each with the area its parts cover. */
+function snapGroups(lists: Item[][], r: { x: number; y: number; w: number; h: number }): GroupSnap[] {
+  const out: GroupSnap[] = [];
+  for (const cont of lists) for (const it of cont) {
+    if (it.type !== 'group' || it.locked || !it.visible) continue;
+    const b = store.bounds(it.id); if (!b || !rectsIntersect(b, r)) continue;
+    const leaves = leafIds(it); if (leaves.size > 300) continue;
+    const gs: paper.PathItem[] = [];
+    for (const id of leaves) { const x = store.get(id); const a = x ? leafArea(x) : null; if (a) gs.push(a); }
+    if (!gs.length) continue;
+    try { out.push({ id: it.id, U: uniteAll(gs), leaves }); } catch { /* too tangled to tell: leave the group whole */ }
+  }
+  return out;
+}
+/** A point on a part (inside a shape, halfway along a line), in page space. */
+function leafPoint(it: Item): Pt | null {
+  if (it.type === 'path') {
+    try {
+      const wg = worldGeom(it);
+      if (it.fill.t !== 'none' && itemSub(it).some(sb => sb.closed)) { const q = wg.interiorPoint; return { x: q.x, y: q.y }; }
+      const p0 = (wg instanceof paper.CompoundPath ? wg.children[0] : wg) as paper.Path; const q = p0.getPointAt(p0.length / 2); if (q) return { x: q.x, y: q.y };
+    } catch { /* fall back to its box */ }
+  }
+  const b = store.bounds(it.id); return b ? { x: b.x + b.w / 2, y: b.y + b.h / 2 } : null;
+}
+/** Does a region's edge run along the cut? (A region away from the cut was already apart from the rest.) */
+function alongCut(r: paper.PathItem, cutter: paper.PathItem, near: number): boolean {
+  const paths = (r instanceof paper.CompoundPath ? r.children : [r]) as paper.Path[];
+  for (const p of paths) {
+    const L = p.length; if (!(L > 0)) continue;
+    const n = Math.min(160, Math.max(24, Math.ceil(L / near)));
+    for (let k = 0; k < n; k++) { const q = p.getPointAt((k / n) * L); if (!q) continue; const c = cutter.getNearestPoint(q); if (c && c.getDistance(q) < near) return true; }
+  }
+  return false;
+}
+/**
+ * After a cut through a group: each side of the cut becomes its own group (with the group's effects and settings),
+ * so the halves can be moved apart. Parts that were already apart from the rest stay with the nearest side.
+ * `side` can tell the sides directly (inside / outside a cookie-cutter loop).
+ */
+/** The sides of a cut line, carried on straight past its ends so it divides the whole box. */
+function lineSides(line: paper.Path, box: paper.Rectangle): paper.PathItem[] {
+  try {
+    const ext = line.clone({ insert: false } as any) as paper.Path, D = box.width + box.height + 10;
+    const a = ext.firstSegment.point, b = ext.lastSegment.point;
+    const ta = ext.getTangentAt(0), tb = ext.getTangentAt(ext.length);
+    if (!ta || !tb) return [];
+    ext.insert(0, a.subtract(ta.normalize(D))); ext.add(b.add(tb.normalize(D)));
+    const blade = PaperOffset.offsetStroke(ext as any, 0.05, { cap: 'butt', insert: false } as any) as any as paper.PathItem;
+    const rect = new paper.Path.Rectangle({ rectangle: box.expand(20), insert: false } as any);
+    return splitIslands(rect.subtract(blade));
+  } catch { return []; }
+}
+function splitCutGroups(snaps: GroupSnap[], cutter: paper.PathItem, near: number, side?: (p: Pt) => number, line?: paper.Path): string[] {
+  const made: string[] = [];
+  for (const sn of snaps) {
+    const G = store.get(sn.id) as GroupItem | null; if (!G || G.type !== 'group') continue;
+    const now = leafIds(G);
+    if (now.size === sn.leaves.size && [...now].every(id => sn.leaves.has(id))) continue; // nothing in it was cut
+    let regions: paper.PathItem[] = [], centre: Pt[] = [], touched: boolean[] = [];
+    if (!side) {
+      try { regions = splitIslands(sn.U.subtract(cutter)); } catch { continue; }
+      if (regions.length < 2) continue;
+      touched = regions.map(r => alongCut(r, cutter, near));
+      centre = regions.map(r => ({ x: r.bounds.center.x, y: r.bounds.center.y }));
+    }
+    // with a cut line: the pieces on the same side of it go in one group (a cut through two separate parts of the
+    // group makes two groups, not four)
+    const sides = line && !side ? lineSides(line, sn.U.bounds) : [];
+    const sideOf = (r: paper.PathItem) => { try { const q = r.interiorPoint; const k = sides.findIndex(x => x.contains(q)); return k < 0 ? 0 : k; } catch { return 0; } };
+    const regionKey = sides.length >= 2 ? regions.map(sideOf) : null;
+    const which = (pt: Pt): number => {
+      if (side) return side(pt);
+      const P = new paper.Point(pt.x, pt.y);
+      let k = regions.findIndex(r => r.contains(P));
+      if (k < 0) { let bd = Infinity; regions.forEach((r, i) => { const c = r.getNearestPoint(P); const d = c ? c.getDistance(P) : Infinity; if (d < bd) { bd = d; k = i; } }); }
+      // a region the cut doesn't run along joins the nearest one it does
+      if (k >= 0 && !touched[k]) { let bd = Infinity, best = k; regions.forEach((_, i) => { if (!touched[i]) return; const d = Math.hypot(centre[i].x - centre[k].x, centre[i].y - centre[k].y); if (d < bd) { bd = d; best = i; } }); k = best; }
+      return regionKey && k >= 0 ? regionKey[k] : k;
+    };
+    const assign = new Map<string, number>();
+    const walk = (list: Item[]) => {
+      let base = -1;
+      for (const it of list) {
+        if (it.type === 'group') { walk(it.children); continue; }
+        if (it.clip && base >= 0) { assign.set(it.id, base); continue; } // shading clipped to a part goes with it
+        const pt = leafPoint(it); const k = pt ? which(pt) : 0;
+        assign.set(it.id, k); base = k;
+      }
+    };
+    walk(G.children);
+    const order: number[] = []; for (const k of assign.values()) if (!order.includes(k)) order.push(k);
+    if (order.length < 2) continue;
+    // copies first (from the intact group), then the group itself keeps the first side
+    const prune = (o: GroupItem, c: GroupItem, keep: (id: string) => boolean) => {
+      for (let i = o.children.length - 1; i >= 0; i--) {
+        const oc = o.children[i], cc = c.children[i];
+        if (oc.type === 'group') { prune(oc, cc as GroupItem, keep); if (!(cc as GroupItem).children.length) c.children.splice(i, 1); }
+        else if (!keep(oc.id)) c.children.splice(i, 1);
+      }
+    };
+    const copies = order.slice(1).map((k, n) => { const c = cloneItem(G) as GroupItem; prune(G, c, id => assign.get(id) === k); c.name = `${G.name} ${n + 2}`; return c; });
+    prune(G, G, id => assign.get(id) === order[0]);
+    const f = store.find(G.id); if (!f) continue;
+    f.parent.splice(f.index + 1, 0, ...copies);
+    made.push(G.id, ...copies.map(c => c.id));
+  }
+  return made;
 }
 
 /** Splits open (stroke-only) paths wherever the cut line crosses them. */

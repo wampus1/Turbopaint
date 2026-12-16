@@ -394,7 +394,6 @@ function modifiersSection(sel: PathItem[]) {
     menu(addBtn, MODIFIERS.map(d => ({ label: d.label, run: () => { const nm = newModifier(d.type); modOpen.add(nm.id); sel.forEach(i => { i.mods = [...(i.mods || []), { ...nm, p: { ...nm.p } }]; }); commit('Add ' + d.label); renderProps(); } })));
   });
   const list = h('div', { class: 'fx-list' });
-  if (!mods.length) list.append(h('div', { class: 'fx-empty' }, 'Live outline changes that stay editable: grow, round, roughen, zig-zag, twist, mirror, radial copies…'));
   mods.forEach((m, idx) => {
     const def = modDef(m.type);
     const each = (fn: (x: Modifier) => void) => sel.forEach(i => { const x = (i.mods || [])[idx] as Modifier | undefined; if (x && x.type === m.type) fn(x); });
@@ -452,8 +451,6 @@ function effectsSection(sel: Item[]) {
     ]);
   });
   const list = h('div', { class: 'fx-list' });
-  if (!it.fx.length) list.append(h('div', { class: 'fx-empty' }, 'No effects. Add shadows, glows, bevels, grain, blur…', h('div', { class: 'fx-quick' },
-    ...(['dropShadow', 'innerShadow', 'bevel', 'outerGlow', 'pattern', 'texture', 'noise'] as const).map(t => h('button', { class: 'chip-btn', onclick: () => { const ne = newEffect(t); fxOpen.add(ne.id); sel.forEach(i => i.fx.push({ ...ne, p: { ...ne.p } })); commit('Add effect'); renderProps(); } }, effectDef(t).label)))));
   it.fx.forEach((fx, idx) => list.append(effectRow(sel, fx, idx)));
   return section(`Effects${it.fx.length ? ` (${it.fx.length})` : ''}`, [list], h('span', { class: 'sec-btns' }, stylesBtn, addBtn));
 }
@@ -552,14 +549,15 @@ function costBadge(it: Item, fx: Effect) {
 function actionsSection(sel: Item[]) {
   const paths = sel.filter(i => i.type === 'path').length;
   const b = (icon: string, tipText: string, cmd: string, dis = false) => iconBtn(icon, tipText, () => run(cmd), { key: shortcutFor(cmd), cls: 'mini', disabled: dis });
+  // the rest of the shape commands, one click on + away (they used to fill the panel as a block of buttons)
+  const more = [['Auto shade…', 'shade.auto'], ['Gradient shade', 'shade.gradient'], ['Cast shadow…', 'shade.cast'], ['Offset…', 'path.offset'], ['Outline stroke', 'path.outline'], ['Simplify…', 'path.simplify'], ['Smooth', 'path.smooth'], ['Roughen…', 'path.roughen'], ['Step & repeat…', 'obj.repeat'], ['Radial repeat…', 'obj.radial'], ['Clip group', 'obj.clipGroup'], ['To bitmap', 'obj.rasterize']] as [string, string][];
+  const addBtn = h('button', { class: 'mini-btn add', 'data-tip': 'More shape tools', html: I.plus });
+  addBtn.addEventListener('click', e => { e.stopPropagation(); menu(addBtn, more.map(([l, c]) => ({ label: l, key: shortcutFor(c), run: () => run(c), cmd: c }))); });
   return section('Shape tools', [
     h('div', { class: 'action-grid' },
       b(I.unite, 'Union', 'path.unite', paths < 2), b(I.subtract, 'Subtract front', 'path.subtract', paths < 2), b(I.intersect, 'Intersect', 'path.intersect', paths < 2),
       b(I.exclude, 'Exclude', 'path.exclude', paths < 2), b(I.divide, 'Divide', 'path.divide', paths < 2)),
-    h('div', { class: 'chip-row' },
-      ...[['Auto shade…', 'shade.auto'], ['Gradient shade', 'shade.gradient'], ['Cast shadow…', 'shade.cast'], ['Offset…', 'path.offset'], ['Outline stroke', 'path.outline'], ['Simplify…', 'path.simplify'], ['Smooth', 'path.smooth'], ['Roughen…', 'path.roughen'], ['Step & repeat…', 'obj.repeat'], ['Radial repeat…', 'obj.radial'], ['Clip group', 'obj.clipGroup'], ['To bitmap', 'obj.rasterize']]
-        .map(([l, c]) => h('button', { class: 'chip-btn', 'data-tip': l, 'data-key': shortcutFor(c), onclick: () => run(c) }, l))),
-  ], undefined, true);
+  ], addBtn, true);
 }
 
 function pageProps(): HTMLElement[] {

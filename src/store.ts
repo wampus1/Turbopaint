@@ -203,6 +203,7 @@ class Store {
   localBox(id: string): Rect | null {
     const el = document.getElementById('el-' + id) as unknown as SVGGraphicsElement | null;
     if (!el || !el.getBBox) return null;
+    this.beforeMeasure?.(id);
     try { const b = el.getBBox(); return { x: b.x, y: b.y, w: b.width, h: b.height }; } catch { return null; }
   }
   selectionBounds(ids = this.selection): Rect | null {

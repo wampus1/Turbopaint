@@ -145,7 +145,8 @@ export function rebuildHeads(it: PathItem) {
 // ---------- connectors: line ends attached to shapes follow them ----------
 /** The shape under a point that a line end can attach to (not the line being drawn, not other lines). */
 function attachTarget(e: Pt & { sx: number; sy: number }): { id: string; x: number; y: number } | null {
-  if (!store.opts.lineConnect) return null;
+  // off unless asked for (mode bar: "Attach to shapes"): a line drawn over a drawing shouldn't get tied to it
+  if (!(store.opts as any).lineAttach) return null;
   const id = hitTest(e.sx, e.sy, { deep: true }); const it = id ? store.get(id) : null;
   if (!it || it.locked || (it.type === 'path' && (it.conn || itemSub(it).every(sb => !sb.closed)))) return null;
   const l = ap(inv(store.worldMatrix(it.id)), e.x, e.y);
@@ -158,12 +159,18 @@ store.commitHooks.push(() => {
     const it = item as PathItem, main = it.sub[0]; if (!main || main.pts.length < 2 || it.shape) continue;
     const Wi = inv(store.worldMatrix(it.id));
     let moved = false;
+    const W = store.worldMatrix(it.id);
     for (const end of ['a', 'b'] as const) {
-      const c = it.conn![end]; if (!c) continue;
+      const c = it.conn![end] as { id: string; x: number; y: number; wx?: number; wy?: number } | undefined; if (!c) continue;
       const tgt = store.get(c.id); if (!tgt) { delete it.conn![end]; continue; }
       const w = ap(store.worldMatrix(c.id), c.x, c.y), l = ap(Wi, w.x, w.y);
       const n = end === 'a' ? main.pts[0] : main.pts[main.pts.length - 1];
-      if (Math.abs(n.x - l.x) > 1e-6 || Math.abs(n.y - l.y) > 1e-6) { n.x = l.x; n.y = l.y; moved = true; }
+      const e = ap(W, n.x, n.y), tol = 0.01;
+      const shapeMoved = c.wx === undefined || Math.abs(w.x - c.wx) > tol || Math.abs(w.y - c.wy!) > tol;
+      const endAway = Math.abs(e.x - w.x) > tol || Math.abs(e.y - w.y) > tol;
+      if (shapeMoved && endAway) { n.x = l.x; n.y = l.y; moved = true; } // the shape moved: the end follows it
+      else if (endAway) { delete it.conn![end]; continue; } // the line itself was moved or reshaped: it lets go
+      c.wx = +w.x.toFixed(4); c.wy = +w.y.toFixed(4);
     }
     if (!it.conn!.a && !it.conn!.b) delete it.conn;
     if (moved) rebuildHeads(it);

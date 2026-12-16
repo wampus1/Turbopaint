@@ -273,7 +273,9 @@ export function effectBody(e: Effect, cur: string, r: string, origin = { x: 0, y
           + `<feColorMatrix in="${t('bt0')}" type="matrix" values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 0 1" result="${t('bt')}"/>`;
         let field = t('bt');
         if (fol > 0) {
-          s += `<feGaussianBlur in="${t('a')}" stdDeviation="${(bs * 0.18).toFixed(2)}" result="${t('fb')}"/>`
+          // the wide blur reads the plain shape (not the wobbled one): zoomed in, the engine then only works out the
+          // wobble and noise near the area being drawn, and the blur itself is cheap on a plain shape
+          s += aOnly(cur, t('a0')) + `<feGaussianBlur in="${t('a0')}" stdDeviation="${(bs * 0.18).toFixed(2)}" result="${t('fb')}"/>`
             + `<feComposite in="${t('a')}" in2="${t('fb')}" operator="arithmetic" k1="0" k2="1" k3="-1" k4="0" result="${t('fe0')}"/>`
             + `<feColorMatrix in="${t('fe0')}" type="matrix" values="0 0 0 1 0  0 0 0 0 0  0 0 0 0 0  0 0 0 0 1" result="${t('fe')}"/>`
             + `<feComposite in="${t('bt')}" in2="${t('fe')}" operator="arithmetic" k1="0" k2="1" k3="${(0.35 * fol).toFixed(3)}" k4="${(-0.06 * fol).toFixed(3)}" result="${t('bf')}"/>`;

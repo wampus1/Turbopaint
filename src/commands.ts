@@ -19,6 +19,7 @@ import { newLight } from './lightsrc';
 export const viewChecks = { grey: false };
 import { newPage, cloneItem, uid } from './model';
 import { shade } from './color';
+import { dialStep } from './ui/dial';
 import { setNodeType, deleteSelectedNodes, directSelectionCount, splitAtSelectedPoints, joinSelectedEnds } from './tools/direct';
 
 export interface Command { id: string; label: string; cat: string; keys: string[]; run: () => void; when?: () => boolean }
@@ -312,6 +313,8 @@ add('color.noFill', 'No fill', 'Colour', ['/'], () => { store.fill = { t: 'none'
 // ---------- tool options ----------
 add('brush.bigger', 'Increase brush size', 'Tools', [']'], () => sizeStep(1));
 add('brush.smaller', 'Decrease brush size', 'Tools', ['['], () => sizeStep(-1));
+add('tool.stronger', 'Increase tool strength', 'Tools', ['.'], () => { if (!dialStep('strength', 1)) (window as any).tpToast?.('This tool has no strength to change'); });
+add('tool.weaker', 'Decrease tool strength', 'Tools', [','], () => { if (!dialStep('strength', -1)) (window as any).tpToast?.('This tool has no strength to change'); });
 add('brush.symmetry', 'Cycle symmetry mode', 'Tools', ['alt+m'], () => { const m = ['off', 'x', 'y', 'xy', 'radial'] as const; store.opts.symmetry = m[(m.indexOf(store.opts.symmetry) + 1) % m.length]; store.savePrefs(); store.emit('opts'); requestOverlay(); (window as any).tpToast?.('Symmetry: ' + store.opts.symmetry); });
 add('tool.prev', 'Previous tool', 'Tools', ['alt+`'], () => { if (store.prevTool) store.setTool(store.prevTool); });
 
@@ -382,11 +385,8 @@ function togglePref(k: 'showGrid' | 'snapGrid' | 'snapObjects' | 'snapPixel' | '
   (store.prefs as any)[k] = !store.prefs[k]; store.savePrefs(); store.emit('prefs'); store.live();
 }
 function sizeStep(dir: number) {
-  const o = store.opts;
-  const k = store.tool === 'eraser' ? 'eraserSize' : store.tool === 'shade' ? 'shadeSize' : store.tool === 'spray' ? 'spraySize' : store.tool === 'pencil' ? 'pencilWidth' : 'brushSize';
-  const v = o[k]; const step = v < 2 ? 0.25 : v < 10 ? 1 : v < 40 ? 2 : v < 100 ? 5 : 10;
-  o[k] = Math.max(0.25, Math.min(500, Math.round((v + dir * step) * 100) / 100));
-  store.savePrefs(); store.emit('opts'); requestOverlay();
+  if (dialStep('size', dir)) return;
+  (window as any).tpToast?.('This tool has no size to change');
 }
 export function applyPaintsToSelection() {
   const sel = store.selected(); if (!sel.length) return;

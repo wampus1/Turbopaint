@@ -20,6 +20,7 @@ import { unitsOf, measure, revealAll } from './reveal';
 import type { Item, PathItem, Layer } from './model';
 import { subToD, subBounds, itemSub } from './geom';
 import { fxReadReach } from './effects';
+import { fxPlan, fxSubstitute, onFxBitmap } from './fxbitmap';
 import type { Rect } from './geom';
 
 /*
@@ -146,6 +147,22 @@ let pageId = '';
 let ewma = { 1: 2, 2: 6 } as Record<1 | 2, number>; // measured ms to draw a tile of each stage (per 128² css px)
 
 export function initTiles(h: Host) { host = h; }
+// every object (at any depth) with effects, per drawing version
+let fxList: Item[] = [], fxVer = -1;
+function fxItems(): Item[] {
+  if (fxVer === ver) return fxList;
+  fxVer = ver; fxList = [];
+  const visit = (list: Item[]) => { for (const it of list) { if (!it.visible) continue; if (it.fx.some(e => e.on)) fxList.push(it); if (it.type === 'group') visit(it.children); } };
+  store.page.layers.forEach(l => l.visible && visit(l.items));
+  return fxList;
+}
+// a costly effect's bitmap is ready: tiles keep showing what they have and are redrawn with it
+onFxBitmap(() => {
+  if (!active) return;
+  ver++;
+  for (const L of levels) for (const t of L.tiles.values()) if (t.stage === 2) t.stage = 1;
+  kick();
+});
 // a sharper pattern bitmap arrived: tiles keep showing what they have and are redrawn with it
 store.on(w => {
   if (w !== 'patternbitmap' || !active) return;
@@ -253,6 +270,8 @@ export function exitTiles(park = false) {
   }
   for (const [el] of live) unLive(el);
   live.clear();
+  for (const c of liveIn.keys()) c.classList.remove('has-live');
+  liveIn.clear(); chunkOfLive.clear();
   const wasBackdrop = backdrop;
   backdrop = false;
   for (const c of host.chunks()) { delete c.svg.dataset.ownTransform; c.svg.style.clipPath = ''; c.svg.style.transform = ''; }
@@ -792,7 +811,10 @@ function load(L: Level, t: Tile, stage: 1 | 2) {
   const box = tileBox(L, t.i, t.j);
   // the quick pass is drawn at a fraction of the resolution (much cheaper) and scaled up; full detail replaces it
   const px = stage === 1 ? quickPx(t.px, L.z) : t.px;
-  const svg = clipFilters(tileSVG(store.doc, store.page, box, px, px, { lite: stage === 1, cull: (it: Item) => { const b = ibox.get(it.id); return !b || hits(b, box); }, cacheKey: ctxKey, outline: store.prefs.outlineView, hidden: host!.hidden(), decimate: decimateFor(L.z), clipTo: (it: Item) => clipRectFor(it, box) }), box);
+  // far zoomed in, objects with costly far-reaching effects are drawn from a bitmap of them (see fxbitmap.ts)
+  const plan = stage === 2 ? fxPlan(fxItems(), px / box.w, box) : null;
+  const svg = clipFilters(tileSVG(store.doc, store.page, box, px, px, { lite: stage === 1, cull: (it: Item) => { const b = ibox.get(it.id); return !b || hits(b, box); }, cacheKey: ctxKey, outline: store.prefs.outlineView, hidden: host!.hidden(), decimate: decimateFor(L.z), clipTo: (it: Item) => clipRectFor(it, box),
+    substitute: plan?.sub.size ? (it: Item) => { const e = plan.sub.get(it.id); return e ? fxSubstitute(it, e, box, px / box.w) : null; } : undefined, noFx: plan?.noFx.size ? plan.noFx : undefined }), box);
   const v0 = ver;
   const img = new Image();
   const myLoad = t.loadAt;
@@ -809,11 +831,24 @@ function load(L: Level, t: Tile, stage: 1 | 2) {
 }
 
 // ---------- edits while tiles are showing ----------
-function setLive(el: Element) { const n = live.get(el) || 0; live.set(el, n + 1); if (!n) (el as SVGElement).style.visibility = 'visible'; }
+// Hidden chunks are taken out of rendering altogether (display: none) while tiled: visibility: hidden still
+// runs their filters (noise is drawn whatever the source is), over regions that grow with the zoom. A chunk
+// holding objects shown live is rendered (hidden apart from those objects) until they're done.
+const liveIn = new Map<Element, number>(), chunkOfLive = new Map<Element, Element>();
+function chunkLive(el: Element, d: number) {
+  // (by the time it's done, the element may have been replaced and taken out of its chunk)
+  const c = d > 0 ? el.closest('svg.chunk') : chunkOfLive.get(el);
+  if (d > 0 && c) chunkOfLive.set(el, c); else chunkOfLive.delete(el);
+  if (!c) return;
+  const n = (liveIn.get(c) || 0) + d;
+  if (n > 0) { liveIn.set(c, n); c.classList.add('has-live'); } else { liveIn.delete(c); c.classList.remove('has-live'); }
+}
+function setLive(el: Element) { const n = live.get(el) || 0; live.set(el, n + 1); if (!n) { (el as SVGElement).style.visibility = 'visible'; chunkLive(el, 1); } }
 function unLive(el: Element) {
   const n = (live.get(el) || 0) - 1;
   if (n > 0) { live.set(el, n); return; }
   live.delete(el);
+  chunkLive(el, -1);
   const e = el as SVGElement; e.style.removeProperty('visibility');
   if (!e.getAttribute('style')) e.removeAttribute('style');
 }
@@ -1083,6 +1118,6 @@ function progressChanged() {
   lastProgress = now; lastProgressKey = k; store.emit('tiles');
 }
 (window as any).tpTiles = () => { const L = cur(); return { levelZ: levels.map(l => +l.z.toFixed(3)), cachedZ: cached.map(c => +c.z.toFixed(3) + ':' + c.tiles.size), sharpUnder: !!sharpUnder, active, backdrop, levels: levels.length, cachedLevels: cached.length, cachedTiles: cached.reduce((a, c) => a + c.tiles.size, 0), T: tileT, tiles: L ? L.tiles.size : 0, blocks: L ? L.blocks.size : 0, progress: tileProgress(), ewma, gain: +gain.toFixed(2), live: live.size }; };
-(window as any).tpTileSVG = (lite: boolean, k = 0, px = 64) => { const L = cur(); if (!L) return ''; itemBoxes(); const t = [...L.tiles.values()].sort((a, b) => a.d - b.d)[k]; const box = tileBox(L, t.i, t.j); return clipFilters(tileSVG(store.doc, store.page, box, px, px, { lite, cull: (it: Item) => { const b = ibox.get(it.id); return !b || hits(b, box); }, cacheKey: ctxKey, outline: store.prefs.outlineView, hidden: host!.hidden(), clipTo: (it: Item) => clipRectFor(it, box) }), box); };
+(window as any).tpTileSVG = (lite: boolean, k = 0, px = 64) => { const L = cur(); if (!L) return ''; itemBoxes(); const t = [...L.tiles.values()].sort((a, b) => a.d - b.d)[k]; const box = tileBox(L, t.i, t.j); const pxr = px * (t.px / px); const plan = lite ? null : fxPlan(fxItems(), pxr / box.w, box); return clipFilters(tileSVG(store.doc, store.page, box, px, px, { lite, cull: (it: Item) => { const b = ibox.get(it.id); return !b || hits(b, box); }, cacheKey: ctxKey, outline: store.prefs.outlineView, hidden: host!.hidden(), clipTo: (it: Item) => clipRectFor(it, box), substitute: plan?.sub.size ? (it: Item) => { const e = plan.sub.get(it.id); return e ? fxSubstitute(it, e, box, pxr / box.w) : null; } : undefined, noFx: plan?.noFx.size ? plan.noFx : undefined }), box); };
 (window as any).tpTilesStuck = () => { const L = cur(); if (!L) return null; const v = [...L.tiles.values()].filter(t => t.vis && !(t.stage === 2 && t.shown)); return { n: v.length, running, inflight, gain, cool, credit, ver, sample: v.slice(0, 6).map(t => ({ i: t.i, j: t.j, stage: t.stage, loading: t.loading, ver: t.ver, shown: t.shown, dirty: t.dirty, covered: t.covered, near: t.near, img: !!t.img })) }; };
 (window as any).tpTilesPending = () => { const L = cur(); if (!L) return null; const pend = [...L.tiles.values()].filter(t => t.near && (t.stage < 2 || t.ver !== ver || t.loading)); return { running, ver, n: pend.length, levels: levels.length, backdrop, sample: pend.slice(0, 5).map(t => ({ i: t.i, j: t.j, stage: t.stage, ver: t.ver, loading: t.loading, vis: t.vis, dirty: t.dirty, covered: t.covered, shown: t.shown })) }; };

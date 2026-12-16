@@ -1,6 +1,6 @@
 import { Doc, Item, Layer, Page, Paint, fontCss, Effect, PatternPaint, CustomPattern, PathItem, SubPath, Mat, TextItem } from './model';
 import { itemSig } from './fastjson';
-import { itemSub, matStr, subToD as subToDRaw, isIdentity, subBounds, decimateSub, clipSubToRect, mul, inv, transformSub } from './geom';
+import { itemSub, matStr, subToD as subToDRaw, isIdentity, subBounds, cachedSubBounds, decimateSub, clipSubToRect, mul, inv, transformSub } from './geom';
 import { subJSONKey } from './fastjson';
 import { drawSub, bodyExtras } from './modifiers';
 import { docSyncHooks, buildFilter, syncPatterns, customPatterns, builtinBody, bakeCtx } from './effects';
@@ -17,7 +17,7 @@ import { resolveLinks, pageLights, lightsSig, treeLinked } from './lightsrc';
 export const viewState = { sil: false, solo: '' };
 const viewSig = () => (viewState.sil ? 'S' : '') + (viewState.solo ? 'X' + viewState.solo : '');
 
-export interface RenderOpts { /** ids that may have changed in a hinted live update; other cached objects are reused without checking */ check?: Set<string> | null; /** canvas only: reuse each object's markup while its data and this context key are unchanged */ cache?: string; /** previews (thumbnails, navigator): skip filter effects, which are invisible at that size and costly */ lite?: boolean; exportMode?: boolean; outline?: boolean; only?: Set<string> | null; hidden?: Set<string>; noSync?: boolean; /** thumbnails: drop path points closer than this (world units) */ decimate?: number; /** tiles: the rectangle (in an item's own coordinates) its geometry can be clipped to, or null */ clipTo?: (it: Item) => { x: number; y: number; w: number; h: number; tol?: number } | null; /** tiles: draw only the objects (with their shading runs) this returns true for */ cull?: (it: Item) => boolean; /** thumbnails/navigator: draw heavy patterns from their bitmaps even in export markup */ preview?: boolean }
+export interface RenderOpts { /** ids that may have changed in a hinted live update; other cached objects are reused without checking */ check?: Set<string> | null; /** canvas only: reuse each object's markup while its data and this context key are unchanged */ cache?: string; /** previews (thumbnails, navigator): skip filter effects, which are invisible at that size and costly */ lite?: boolean; exportMode?: boolean; outline?: boolean; only?: Set<string> | null; hidden?: Set<string>; noSync?: boolean; /** thumbnails: drop path points closer than this (world units) */ decimate?: number; /** tiles: the rectangle (in an item's own coordinates) its geometry can be clipped to, or null */ clipTo?: (it: Item) => { x: number; y: number; w: number; h: number; tol?: number } | null; /** tiles: draw only the objects (with their shading runs) this returns true for */ cull?: (it: Item) => boolean; /** thumbnails/navigator: draw heavy patterns from their bitmaps even in export markup */ preview?: boolean; /** tiles: markup to draw instead of an object (a ready bitmap of a costly effect), or null to draw it */ substitute?: (it: Item) => string | null; /** tiles: objects drawn without their effects for now (their bitmap is being made) */ noFx?: Set<string> }
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
@@ -122,6 +122,18 @@ function uniq(defs: string[], exportMode = false): string[] {
     const bm = exportMode ? null : patternBitmap(h.pid, h.key, h.vb, h.src, h.worldW);
     return bm ? `<image id="${sid}" href="${bm.url}" x="${h.vb[0]}" y="${h.vb[1]}" width="${h.vb[2]}" height="${h.vb[3]}" preserveAspectRatio="none"/>` : `<g id="${sid}">${h.body}</g>`;
   });
+}
+/**
+ * A gradient outline on a perfectly straight horizontal or vertical line: its box has no height (or width), and SVG
+ * draws nothing for a gradient sized to such a box. It gets a box as thick as the outline instead.
+ */
+function flatSafe(it: { stroke: Paint; sw: number }): Paint {
+  const p = it.stroke;
+  if ((p.t !== 'linear' && p.t !== 'radial') || p.gt) return p;
+  const sub = (it as any).sub as SubPath[] | undefined; if (!sub?.length) return p;
+  const b = cachedSubBounds(sub); if (!b || (b.w > 0.01 && b.h > 0.01)) return p;
+  const t = Math.max(it.sw, 0.5), w = Math.max(b.w, t), h = Math.max(b.h, t);
+  return { ...p, gt: [w, 0, 0, h, b.x + b.w / 2 - w / 2, b.y + b.h / 2 - h / 2] };
 }
 class Ctx {
   defs: string[] = [];
@@ -250,6 +262,7 @@ class Ctx {
     if (it.opacity < 1) a += ` opacity="${it.opacity}"`;
     if (it.blend && it.blend !== 'normal') a += ` style="mix-blend-mode:${it.blend}${extra}"`;
     else if (extra) a += ` style="${extra.slice(1)}"`;
+    if (it.fx.length && this.o.noFx?.has(it.id)) it = { ...it, fx: [] };
     if (it.fx.length && !this.o.lite) it = { ...it, fx: this.liveFx(it.fx, it as any, place) };
     const f = it.fx.length && !this.o.lite ? buildFilter('fx-' + it.id, it.fx, it.fx.some(e => e.on && (e.type === 'pattern' || e.type === 'pixelate' || e.type === 'halftone' || e.type === 'custom')) ? localOrigin(it as any) : undefined, fxBox(it as any), place ?? (it.fx.some(e => e.on && PLACED.has(e.type)) ? placeBox(it as Item) : null)) : '';
     if (f) { this.defs.push(f); a += ` filter="url(#fx-${it.id})"`; }
@@ -289,7 +302,7 @@ class Ctx {
   }
   strokeAttrs(it: { stroke: Paint; sw: number; id: string }, extra?: { cap?: string; join?: string; dash?: number[] }) {
     if (this.o.outline) return ` fill="none" stroke="var(--outline-view, #888)" stroke-width="1" vector-effect="non-scaling-stroke"`;
-    const s = this.paint(it.stroke, 'gs-' + it.id);
+    const s = this.paint(flatSafe(it), 'gs-' + it.id);
     if (s.v === 'none' || !it.sw) return ' stroke="none"';
     let a = ` stroke="${s.v}" stroke-width="${it.sw}"`;
     if (s.op !== undefined && s.op < 1) a += ` stroke-opacity="${s.op.toFixed(3)}"`;
@@ -358,6 +371,7 @@ class Ctx {
   }
   private itemRaw(it: Item): string {
     if (!it.visible || this.o.hidden?.has(it.id)) return '';
+    if (this.o.substitute) { const r = this.o.substitute(it); if (r !== null) return r; }
     const tr = isIdentity(it.m) ? '' : ` transform="${matStr(it.m)}"`;
     const idA = ` id="el-${it.id}" data-id="${it.id}"`;
     switch (it.type) {
@@ -689,12 +703,12 @@ function cullRuns(items: Item[], keep: (it: Item) => boolean): Item[] {
  * One tile of the canvas as a standalone SVG: the objects that touch `box` (world units), drawn with the
  * canvas's own cached markup, `px` device pixels square. `lite` leaves out effects (a quick first pass).
  */
-export function tileSVG(doc: Doc, page: Page, box: { x: number; y: number; w: number; h: number }, pxW: number, pxH: number, o: { lite: boolean; cull: (it: Item) => boolean; cacheKey: string; outline: boolean; hidden?: Set<string>; decimate?: number; clipTo?: RenderOpts['clipTo'] }): string {
+export function tileSVG(doc: Doc, page: Page, box: { x: number; y: number; w: number; h: number }, pxW: number, pxH: number, o: { lite: boolean; cull: (it: Item) => boolean; cacheKey: string; outline: boolean; hidden?: Set<string>; decimate?: number; clipTo?: RenderOpts['clipTo']; substitute?: RenderOpts['substitute']; noFx?: Set<string> }): string {
   // zoomed out, long paths are thinned to well under a device pixel (looks the same, much less to parse
   // and draw); that markup has its own cache entries, checked against each object's data
   const c = o.decimate
-    ? new Ctx(doc, { cache: o.cacheKey + '|D' + o.decimate, outline: o.outline, hidden: o.hidden, noSync: true, cull: o.cull, decimate: o.decimate, clipTo: o.clipTo })
-    : new Ctx(doc, { cache: o.cacheKey, check: new Set(), outline: o.outline, hidden: o.hidden, noSync: true, cull: o.cull, clipTo: o.clipTo });
+    ? new Ctx(doc, { cache: o.cacheKey + '|D' + o.decimate, outline: o.outline, hidden: o.hidden, noSync: true, cull: o.cull, decimate: o.decimate, clipTo: o.clipTo, substitute: o.substitute, noFx: o.noFx })
+    : new Ctx(doc, { cache: o.cacheKey, check: new Set(), outline: o.outline, hidden: o.hidden, noSync: true, cull: o.cull, clipTo: o.clipTo, substitute: o.substitute, noFx: o.noFx });
   let body = c.page(page);
   let defs = uniq(c.defs).join('');
   if (o.lite) {
