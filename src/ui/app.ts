@@ -21,7 +21,8 @@ import { whenIdle } from '../idle';
 import { perfOn, activePerf, PERF_FEATURES, perceived, ACTION_LABEL, noteBackgroundWork } from '../perfmodel';
 import { gpu } from '../gpu';
 import { tileProgress } from '../tiles';
-import { vpSel, setVpSel, removeVanishingPoint } from '../tools/detail';
+import { vpSel, setVpSel, removeVanishingPoint, perspectivePreset } from '../tools/detail';
+import { camera, VP_COLS } from '../perspective';
 import { EFFECTS } from '../effects';
 import { fontSelect } from './fonts';
 import * as ops from '../ops';
@@ -843,16 +844,28 @@ export function buildApp(root: HTMLElement) {
         h('div', { class: 'mgroup' }, lbl('Blend'), select(o.spotBlend, ['normal', 'multiply', 'screen', 'overlay', 'soft-light', 'color'].map(v => ({ v, l: v[0].toUpperCase() + v.slice(1) })), v => set('spotBlend', v))),
         hintEl('Drag to size a soft spot of the Fill colour · Click for a spot sized to the shape')]; break;
       case 'perspective': {
-        const pp = store.page.persp;
-        kids = [h('div', { class: 'mgroup' }, checkbox(!!pp?.on, 'Show guides', v => { if (store.page.persp) { store.page.persp.on = v; store.commit(v ? 'Show perspective' : 'Hide perspective'); } })),
-          h('div', { class: 'mgroup' }, checkbox(o.perspSnap, 'Lines snap to vanishing points', v => set('perspSnap', v))),
+        const pp = store.page.persp, n = pp?.vps.length || 0, cam = camera();
+        const one = cam?.kind === 1;
+        const grid = pp?.grid || 'off';
+        const setP = (f: (p: NonNullable<typeof pp>) => void, label: string) => { const q = store.page.persp; if (!q) return; f(q); store.commit(label); renderModeBar(); requestOverlay(); };
+        kids = [
+          // ready-made setups: points on an eye level, the 2/3-point ones just off the page (less distortion)
+          h('div', { class: 'mgroup', 'data-tip': 'Start from a 1-, 2- or 3-point setup (replaces the points; drag them after)' },
+            ...([1, 2, 3] as const).map(k => h('button', { class: 'mini-btn' + (n === k ? ' on' : ''), onclick: () => { perspectivePreset(k); renderModeBar(); } }, `${k}-pt`))),
+          pp ? h('div', { class: 'mgroup', 'data-tip': 'Perspective grid: a floor or wall in true perspective. Shapes and "Selection onto plane" go onto it' },
+            lbl('Grid'), select(grid, [{ v: 'off', l: 'Off' }, { v: 'floor', l: 'Floor' }, { v: 'left', l: one ? 'Back wall' : 'Left wall' }, { v: 'right', l: one ? 'Side wall' : 'Right wall' }], v => setP(q => { q.grid = v as any; q.on = true; }, 'Perspective grid')),
+            grid !== 'off' ? numInput(pp.gs || 40, v => setP(q => { q.gs = Math.max(4, v); }, 'Grid size'), { min: 4, max: 1000, width: '3rem', precision: 0 }) : null) : null,
+          pp ? h('div', { class: 'mgroup', 'data-key': shortcutFor('view.perspective') }, checkbox(!!pp.on, 'Show', v => setP(q => { q.on = v; }, v ? 'Show perspective' : 'Hide perspective'))) : null,
+          h('div', { class: 'mgroup', 'data-tip': 'Line tool ends snap toward the vanishing points (and upright or level)' }, checkbox(o.perspSnap, 'Snap', v => set('perspSnap', v))),
+          h('div', { class: 'mgroup', 'data-tip': 'Brush, Pencil and Eraser strokes lock to the perspective direction they start in (hold Ctrl as you start for a free stroke)', 'data-key': shortcutFor('persp.assist') }, checkbox(o.perspAssist, 'Assist', v => set('perspAssist', v))),
+          h('div', { class: 'mgroup', 'data-tip': 'Rectangles, ellipses, polygons and stars are drawn on the grid plane (Ctrl: flat)' }, checkbox(o.perspShapes, 'On grid', v => set('perspShapes', v))),
           // one chip per vanishing point: click selects it, × removes it
-          pp ? h('div', { class: 'mgroup vp-chips' }, ...pp.vps.map((_, i) => h('span', { class: 'vp-chip' + (i === vpSel ? ' on' : ''), style: { '--c': ['#ff4c4c', '#4c97ff', '#40bf4a'][i] } as any },
-            h('button', { class: 'vp-pick', 'data-tip': 'Select this point', onclick: () => { setVpSel(i); renderModeBar(); requestOverlay(); } }, `Point ${i + 1}`),
+          pp ? h('div', { class: 'mgroup vp-chips' }, ...pp.vps.map((_, i) => h('span', { class: 'vp-chip' + (i === vpSel ? ' on' : ''), style: { '--c': VP_COLS[i] } as any },
+            h('button', { class: 'vp-pick', 'data-tip': 'Select this point', onclick: () => { setVpSel(i); renderModeBar(); requestOverlay(); } }, `${i + 1}`),
             h('button', { class: 'vp-x', 'data-tip': 'Remove this point', html: I.close, onclick: () => { removeVanishingPoint(i); renderModeBar(); } })))) : null,
-          pp ? h('button', { class: 'mini-btn', onclick: () => { delete store.page.persp; store.commit('Clear perspective'); renderModeBar(); } }, 'Clear all') : null,
-          pp?.vps.length ? h('button', { class: 'mini-btn', 'data-tip': 'Lay the selected shapes onto the plane of point 1 (the side facing it recedes)', onclick: () => run('obj.perspPlane') }, 'Selection onto plane') : null,
-          hintEl(pp ? 'Select a point and press Delete, or double-click it, to remove it' : 'Click to place a vanishing point')];
+          n ? h('button', { class: 'mini-btn', 'data-tip': 'Lay the selected shapes onto the grid plane (or, with no grid, the plane of point 1)', onclick: () => run('obj.perspPlane') }, 'Selection onto plane') : null,
+          pp ? h('button', { class: 'mini-btn', onclick: () => { delete store.page.persp; store.commit('Clear perspective'); renderModeBar(); } }, 'Clear') : null,
+          hintEl(pp ? 'Drag points, the horizon (eye level) or the ◆ grid origin · Shift: keep points on the horizon' : 'Pick a preset or click to place a vanishing point')];
         break;
       }
       case 'gradient': kids = [h('div', { class: 'mgroup' }, segmented(o.gradientType, [{ v: 'linear', l: 'Linear' }, { v: 'radial', l: 'Radial' }], v => set('gradientType', v))), hintEl('Edit stops in the Fill colour picker')]; break;
@@ -867,6 +880,17 @@ export function buildApp(root: HTMLElement) {
         hintEl('Alt+click picks a new stamp')]; break; }
       case 'zoom': case 'hand': kids = [iconBtn(I.zoomOut, 'Zoom out', () => zoomAt(0.8), { cls: 'lbtn', label: 'Out' }), iconBtn(I.zoomReset, 'Fit', () => fit(), { cls: 'lbtn', label: 'Fit' }), iconBtn(I.zoomIn, 'Zoom in', () => zoomAt(1.25), { cls: 'lbtn', label: 'In' }), iconBtn(I.zoomReset, '100%', () => zoomTo(1), { cls: 'lbtn', label: '100%' })]; break;
       default: kids = [hintEl(tools[t]?.hint || '')];
+    }
+    // drawing with perspective guides shown: a compact switch for the tool's perspective help, next to its options
+    const pz = store.page.persp;
+    if (pz?.on && pz.vps.length && t !== 'perspective') {
+      const which = ['brush', 'pencil', 'eraser', 'shade', 'patternBrush'].includes(t) ? 'perspAssist' : ['rect', 'ellipse', 'polygon', 'star'].includes(t) && pz.grid && pz.grid !== 'off' ? 'perspShapes' : t === 'line' ? 'perspSnap' : null;
+      if (which) {
+        const el = h('div', { class: 'mgroup', 'data-tip': which === 'perspAssist' ? 'Strokes lock to the perspective direction they start in (Ctrl as you start: free stroke)' : which === 'perspShapes' ? 'Draw on the perspective grid plane (Ctrl: flat)' : 'Line ends snap toward the vanishing points', 'data-key': which === 'perspAssist' ? shortcutFor('persp.assist') : '' },
+          h('span', { class: 'micon', html: I.perspective }), checkbox((o as any)[which], which === 'perspAssist' ? 'Assist' : which === 'perspShapes' ? 'On grid' : 'Snap', v => set(which as any, v)));
+        // early in the row: with the guides shown it is what you reach for (later options fold into » first)
+        kids.splice(Math.min(1, kids.length), 0, el);
+      }
     }
     // the menu commands that go with this tool, right here instead of in the menus
     const acts = (TOOL_ACTIONS[t] || []).filter(id => cmdMap.has(id));

@@ -309,7 +309,7 @@ function toolItems(t: string): WheelItem[] {
       flip('smoothKeepCorners', 'Keep corners'), none, step('smoothSize', -4, 4, 400, 'Smaller'), step('smoothStrength', -0.1, 0.05, 1, 'Gentler'));
     case 'knife': return W4(cycle('knifeGap', [[0, 'No gap'], [2, 'Gap 2 px'], [6, 'Gap 6 px'], [12, 'Gap 12 px']]), toTool('shapeBuilder', 'Shape Builder'), backTool(), toTool('eraser', 'Eraser'));
     case 'shapeBuilder': return W4(cycle('sbPaint', [[false, 'Merge'], [true, 'Paint']]), toTool('knife', 'Knife'), pickColour(), backTool());
-    case 'perspective': return W4({ label: 'Show guides', on: () => !!store.page.persp?.on, run: () => { const p = store.page.persp; if (p) { p.on = !p.on; store.commit('Perspective guides'); } } }, flip('perspSnap', 'Snap lines'), { ...cmd('obj.perspPlane', 'Selection onto plane'), off: () => !hasSel() }, toTool('line', 'Line'));
+    case 'perspective': return W4({ label: 'Show guides', on: () => !!store.page.persp?.on, run: () => { const p = store.page.persp; if (p) { p.on = !p.on; store.commit('Perspective guides'); } } }, flip('perspSnap', 'Snap lines'), { ...cmd('obj.perspPlane', 'Selection onto plane'), off: () => !hasSel() }, flip('perspAssist', 'Assist strokes'));
     case 'stamp': return W4({ label: 'No variation', run: () => { o().stampSize = 0; o().stampAngle = 0; o().stampHue = 0; save(); } }, step('stampAngle', 15, 0, 180, 'Vary angle more'), step('stampHue', 15, 0, 180, 'Vary colour more'), step('stampSize', 0.1, 0, 0.9, 'Vary size more'));
     case 'zoom': case 'hand': return W4(cmd('view.fit', 'Fit', I.zoomReset), cmd('view.zoomIn', 'Zoom in', I.zoomIn, true), cmd('view.actual', '100%'), cmd('view.zoomOut', 'Zoom out', I.zoomOut, true));
   }

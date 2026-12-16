@@ -6,6 +6,7 @@ import { label, fmt, sp, setCursor, rectScreen, backToSelect, angleStep, addSymm
 import { blendShapes, blendPreview, basePaintColor, clipBaseId, svgToCanvas, toast } from '../ops';
 import { pageToSVG } from '../render';
 import { fillLineArt, perspectiveSnap } from './detail';
+import { shapesOnPlane, pageToPlane, onPlane } from '../perspective';
 import { Pt, P, snapAngle, ptsBounds, inv, ap, mul } from '../geom';
 import { newPath, PathItem, ShapeMeta, PNode, SubPath, NONE, Paint, solid, Item, uid } from '../model';
 import { snapPoint, guidesSvg, clearGuides } from '../snap';
@@ -22,8 +23,20 @@ function place(it: PathItem) {
 
 // ---------- rectangle / ellipse / polygon / star ----------
 function shapeTool(id: 'rect' | 'ellipse' | 'polygon' | 'star', lbl: string, key: string, icon: string): Tool {
-  let start: Pt | null = null, cur: Pt | null = null, alt = false, shift = false;
+  let start: Pt | null = null, cur: Pt | null = null, alt = false, shift = false, flat = false;
+  /** The shape as dragged; with a perspective grid shown it is drawn on the grid's plane (Ctrl: flat). */
   const build = (): PathItem | null => {
+    const pl = !flat && start && cur ? shapesOnPlane() : null;
+    const a = pl && pageToPlane(pl, start!), b = pl && pageToPlane(pl, cur!);
+    if (!pl || !a || !b) return buildFlat();
+    const s0 = start, c0 = cur;
+    start = a; cur = b;
+    const it = buildFlat();
+    start = s0; cur = c0;
+    if (it && !onPlane(it, pl)) return null;
+    return it;
+  };
+  const buildFlat = (): PathItem | null => {
     if (!start || !cur) return null;
     let x0 = start.x, y0 = start.y, x1 = cur.x, y1 = cur.y;
     let w = x1 - x0, h = y1 - y0;
@@ -71,9 +84,9 @@ function shapeTool(id: 'rect' | 'ellipse' | 'polygon' | 'star', lbl: string, key
       store.savePrefs(); store.emit('opts'); requestOverlay();
       return true;
     },
-    down(e) { start = snapPoint(e, [], e.ctrl); cur = start; alt = e.alt; shift = e.shift; },
+    down(e) { start = snapPoint(e, [], e.ctrl); cur = start; alt = e.alt; shift = e.shift; flat = e.ctrl; },
     cancel() { start = cur = null; clearGuides(); },
-    move(e) { cur = snapPoint(e, [], e.ctrl); alt = e.alt; shift = e.shift; },
+    move(e) { cur = snapPoint(e, [], e.ctrl); alt = e.alt; shift = e.shift; flat = e.ctrl; },
     up() {
       const it = build(); start = cur = null; clearGuides();
       if (!it) return;

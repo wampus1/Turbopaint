@@ -20,6 +20,7 @@ export const viewChecks = { grey: false };
 import { newPage, cloneItem, uid } from './model';
 import { shade } from './color';
 import { dialStep } from './ui/dial';
+import { perspectivePreset } from './tools/detail';
 import { setNodeType, deleteSelectedNodes, directSelectionCount, splitAtSelectedPoints, joinSelectedEnds } from './tools/direct';
 
 export interface Command { id: string; label: string; cat: string; keys: string[]; run: () => void; when?: () => boolean }
@@ -216,6 +217,16 @@ add('fx.newCostume', 'New effect costume…', 'Effects', [], () => fxb.newEffect
 add('fx.stackToCostume', 'Turn effects into an effect costume', 'Effects', [], () => fxb.stackToCostume(), () => store.selected().some(i => i.fx.length > 0));
 add('obj.blendPath', 'Blend along path', 'Object', [], () => ops.blendAlongPath(), () => store.selection.length === 2);
 add('obj.perspPlane', 'Onto perspective plane', 'Object', [], () => ops.onPerspectivePlane(), has);
+add('view.perspective', 'Show perspective guides', 'View', ['alt+shift+p'], () => {
+  const p = store.page.persp;
+  if (!p) { store.setTool('perspective'); ops.toast('Click to add a vanishing point, or pick a 1/2/3-point preset in the tool bar'); return; }
+  p.on = !p.on; store.commit(p.on ? 'Show perspective' : 'Hide perspective'); store.emit('opts'); requestOverlay();
+});
+add('persp.assist', 'Perspective assist (strokes follow the guides)', 'View', ['alt+shift+a'], () => {
+  store.opts.perspAssist = !store.opts.perspAssist; store.savePrefs(); store.emit('opts');
+  ops.toast(store.opts.perspAssist ? 'Perspective assist on: strokes follow the vanishing points' : 'Perspective assist off');
+});
+for (const n of [1, 2, 3] as const) add(`persp.p${n}`, `${n}-point perspective`, 'View', [], () => perspectivePreset(n));
 add('obj.alongPath', 'Repeat along path…', 'Object', [], () => dlg.alongPathDialog(), () => store.selection.length > 1);
 add('obj.stamp', 'Stamp selection', 'Object', [], () => store.setTool('stamp'), has);
 add('obj.puppet', 'Puppet warp', 'Object', [], () => store.setTool('puppet'), () => store.selectedPaths().length > 0 || store.selected().some(i => i.type === 'group'));

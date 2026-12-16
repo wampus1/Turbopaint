@@ -1,4 +1,5 @@
 import { store } from './store';
+import { plane as perspPlane, pageToPlane, planeToPage, mapSub } from './perspective';
 import { Item, PathItem, Mat, Effect, IDENTITY, SubPath, GroupItem, newGroup, cloneItem, newPath, solid, NONE, Paint, newLayer, Layer, uid, newImage, TextItem, newPage, EffectType } from './model';
 import { mul, inv, translate, scaleM, rotateM, decompose, transformSub, itemSub, toPaper, fromPaper, paper, apv, Rect, shapeToSub, subBounds, simplifyTo } from './geom';
 import { PaperOffset } from 'paperjs-offset';
@@ -1792,12 +1793,35 @@ export function quadDistort(ids: string[], b0: Rect, q: { x: number; y: number }
   ids.forEach(id => { const it = store.get(id); if (it) visit(it); });
   return n;
 }
-/** Lays the selection onto the perspective plane of the first vanishing point: the side facing it recedes. */
+/**
+ * Lays the selection onto the perspective grid's plane (floor or wall), its bottom-left corner staying where it
+ * is (or at the grid origin when that corner is past the horizon). Without a grid: onto the plane of the first
+ * vanishing point, the side facing it receding.
+ */
 export function onPerspectivePlane() {
   const vps = store.page.persp?.vps || [];
   const b = store.selectionBounds();
   if (!vps.length) { toast('Add a vanishing point with the Perspective Guides tool first'); return; }
   if (!b) return;
+  const pl = perspPlane();
+  if (pl) {
+    const a = pageToPlane(pl, { x: b.x, y: b.y + b.h }) || { x: 0, y: 0 };
+    const f = (x: number, y: number) => planeToPage(pl, a.x + (x - b.x), a.y + (y - b.y - b.h));
+    let n = 0, failed = false;
+    const visit = (it: Item) => {
+      if (it.locked) return;
+      if (it.type === 'group') { it.children.forEach(visit); return; }
+      if (it.type !== 'path') return;
+      const W = store.worldMatrix(it.id), Pi = inv(store.parentMatrix(it.id));
+      const s2 = mapSub(transformSub(itemSub(it), W), f);
+      if (!s2) { failed = true; return; }
+      it.sub = transformSub(s2, Pi); delete it.shape; it.m = [...IDENTITY] as Mat; n++;
+    };
+    store.selection.forEach(id => { const it = store.get(id); if (it) visit(it); });
+    if (!n) { toast(failed ? 'That part of the plane is past the horizon: move the grid origin (◆) or the selection' : 'Perspective bends shapes: convert text to shapes first'); return; }
+    store.commit('Onto perspective plane');
+    return;
+  }
   const v = vps[0], cx = b.x + b.w / 2, cy = b.y + b.h / 2;
   const TL = { x: b.x, y: b.y }, TR = { x: b.x + b.w, y: b.y }, BR = { x: b.x + b.w, y: b.y + b.h }, BL = { x: b.x, y: b.y + b.h };
   const toward = (P: { x: number; y: number }, t: number) => ({ x: P.x + (v.x - P.x) * t, y: P.y + (v.y - P.y) * t });

@@ -1,4 +1,5 @@
 import { getStroke } from 'perfect-freehand';
+import { assistStart, assistPoint, assistOverlay } from '../perspective';
 import { registerTool, PEvt, Tool } from './tool';
 import { store } from '../store';
 import { I } from '../ui/icons';
@@ -25,7 +26,7 @@ export const sz = (v: number) => (store.opts.sizeOnScreen ? v / store.view.zoom 
 // ---- stabilizer ("lazy brush"): the stroke trails the cursor on a string, which removes hand jitter ----
 let lazy: Pt | null = null;
 let penInput = false;
-function stabStart(e: PEvt) { lazy = { x: e.x, y: e.y }; penInput = e.pointerType === 'pen'; }
+function stabStart(e: PEvt) { lazy = { x: e.x, y: e.y }; penInput = e.pointerType === 'pen'; assistStart(e, e.ctrl); }
 /** The stabilizer is set per tool (a steady pencil for line art, a loose brush for colouring). */
 export function stabOf(tool = store.tool): number { const m = (store.opts as any).stabilizers as Record<string, number> | undefined; return m && m[tool] !== undefined ? m[tool] : store.opts.stabilizer; }
 /** Pen pressure through the chosen response (soft: light touches count more; firm: you need to press harder). */
@@ -56,7 +57,9 @@ function placeBehind(cont: Item[], it: Item) {
   if (b) for (let i = 0; i < cont.length; i++) { const ob = store.bounds(cont[i].id); if (ob && rectsIntersect(ob, b) && !cont[i].clip) { at = i; break; } }
   cont.splice(at, 0, it);
 }
-function stab(e: PEvt): Pt | null {
+/** The next stroke point: steadied by the stabilizer, then kept on a perspective line when Perspective assist is on. */
+function stab(e: PEvt): Pt | null { const q = stabRaw(e); return q ? assistPoint(q) : null; }
+function stabRaw(e: PEvt): Pt | null {
   const r = stabOf() / store.view.zoom;
   if (!lazy || r <= 0) return { x: e.x, y: e.y };
   const dx = e.x - lazy.x, dy = e.y - lazy.y, d = Math.hypot(dx, dy);
@@ -66,6 +69,9 @@ function stab(e: PEvt): Pt | null {
   return { ...lazy };
 }
 export function stabOverlay(): string {
+  return (drawing ? assistOverlay(sp) : '') + stabOverlayRaw();
+}
+function stabOverlayRaw(): string {
   if (!drawing || !lazy || !lastPointer || stabOf() <= 0) return '';
   const a = sp(lazy), b = sp(lastPointer);
   return `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" class="ov-lazy"/><circle cx="${b.x}" cy="${b.y}" r="${stabOf()}" class="ov-lazy-r"/>`;

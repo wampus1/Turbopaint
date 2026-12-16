@@ -1,6 +1,7 @@
 // Tools for refined, detailed artwork: Lasso Fill, Color Spot (soft freeform blending),
 // perspective guides, and line-art region filling with gap closing (used by the Fill tool).
 import { registerTool, Tool } from './tool';
+import { camera, gridOrigin, gridSvg, presetPoints, nearestDir, VP_COLS } from '../perspective';
 import { store } from '../store';
 import { I } from '../ui/icons';
 import { hitTest, requestOverlay, lastPointer, overlayExtras } from '../canvas';
@@ -225,12 +226,38 @@ function spotAt(e: { x: number; y: number }): { id: string; mode: 'move' | 'size
 
 // ======================= Perspective guides =======================
 const persp = () => store.page.persp;
-let vpDrag: number | null = null;
+/** What a drag in the Perspective tool is moving: a vanishing point, the eye level (horizon) or the grid origin. */
+let vpDrag: number | null = null, horizonDrag: { from: Pt; vps: Pt[] } | null = null, originDrag = false;
 /** The selected vanishing point (highlighted; Delete/Backspace removes it). */
 export let vpSel = -1;
 function vpAt(sx: number, sy: number): number {
   const p = persp(); if (!p) return -1;
   return p.vps.findIndex(v => { const s = sp(v); return Math.hypot(s.x - sx, s.y - sy) < 13; });
+}
+/** The horizon (eye level) as a page point and direction: through points 1 and 2, or level through point 1. */
+function horizon(): { a: Pt; d: Pt } | null {
+  const cam = camera(); if (!cam) return null;
+  return { a: cam.h0, d: cam.hd };
+}
+function nearHorizon(e: { x: number; y: number }): boolean {
+  const hz = horizon(); if (!hz) return false;
+  const dist = Math.abs((e.x - hz.a.x) * -hz.d.y + (e.y - hz.a.y) * hz.d.x) * store.view.zoom;
+  return dist < 6;
+}
+function nearOrigin(sx: number, sy: number): boolean {
+  const p = persp(); if (!p || !p.on) return false;
+  const o = gridOrigin(); if (!o) return false;
+  const q = sp(o); return Math.hypot(q.x - sx, q.y - sy) < 10;
+}
+/** Keeps a point on the horizon through the other point(s) (Shift while placing or dragging). */
+function onHorizon(e: Pt, skip: number): Pt {
+  const p = persp(); if (!p) return e;
+  const others = p.vps.filter((_, i) => i !== skip && i < 2);
+  if (!others.length) return e;
+  if (others.length === 1 || p.vps.length < 2) return { x: e.x, y: others[0].y };
+  const [a, b] = others, dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy || 1;
+  const t = ((e.x - a.x) * dx + (e.y - a.y) * dy) / l2;
+  return { x: a.x + dx * t, y: a.y + dy * t };
 }
 export function setVpSel(i: number) { vpSel = i; }
 /** Removes a vanishing point (and the guides when it was the last one). */
@@ -241,9 +268,17 @@ export function removeVanishingPoint(i: number) {
   vpSel = -1;
   store.commit('Remove vanishing point'); store.emit('opts'); requestOverlay();
 }
+/** Replaces the points with a ready-made 1-, 2- or 3-point view (keeps the grid settings). */
+export function perspectivePreset(n: 1 | 2 | 3) {
+  const pg = store.page;
+  const old = pg.persp;
+  pg.persp = { vps: presetPoints(n), on: true, grid: old?.grid && old.grid !== 'off' ? old.grid : 'floor', gs: old?.gs };
+  vpSel = -1;
+  store.commit(`${n}-point perspective`); store.emit('opts'); requestOverlay();
+}
 registerTool({
-  id: 'perspective', label: 'Perspective Guides', key: '', icon: I.perspective, cursor: 'crosshair',
-  hint: 'Click empty space to add a vanishing point (up to 3) · Click a point to select it, drag to move it · Delete, double-click or Alt+click removes it · Lines snap toward the points',
+  id: 'perspective', label: 'Perspective Guides', key: 'shift+p', icon: I.perspective, cursor: 'crosshair',
+  hint: 'Click to add a vanishing point (up to 3; Shift: on the horizon) · Drag a point to move it (Shift: along the horizon) · Drag the horizon to raise or lower the eye level · Drag the ◆ to move the grid · Delete or double-click removes a point',
   activate() { vpSel = -1; },
   down(e) {
     const pg = store.page;
@@ -252,64 +287,88 @@ registerTool({
       if (e.alt) { removeVanishingPoint(i); return; }
       vpSel = i; vpDrag = i; store.emit('opts'); requestOverlay(); return;
     }
+    if (nearOrigin(e.sx, e.sy)) { originDrag = true; return; }
+    if (nearHorizon(e) && pg.persp) { horizonDrag = { from: { x: e.x, y: e.y }, vps: pg.persp.vps.map(v => ({ ...v })) }; return; }
     if (!pg.persp) pg.persp = { vps: [], on: true };
     if (pg.persp.vps.length >= 3) { toast('Up to 3 vanishing points. Select one and press Delete to remove it'); return; }
-    pg.persp.vps.push({ x: e.x, y: e.y }); pg.persp.on = true;
+    pg.persp.vps.push(e.shift ? onHorizon(e, pg.persp.vps.length) : { x: e.x, y: e.y }); pg.persp.on = true;
     vpDrag = vpSel = pg.persp.vps.length - 1;
     store.live();
   },
-  move(e) { const p = persp(); if (vpDrag !== null && p) { p.vps[vpDrag] = { x: e.x, y: e.y }; requestOverlay(); } },
-  up() { if (vpDrag !== null) { vpDrag = null; store.commit('Vanishing point'); store.emit('opts'); } },
+  move(e) {
+    const p = persp(); if (!p) return;
+    if (vpDrag !== null) { p.vps[vpDrag] = e.shift ? onHorizon(e, vpDrag) : { x: e.x, y: e.y }; requestOverlay(); }
+    else if (originDrag) { p.origin = { x: e.x, y: e.y }; requestOverlay(); }
+    else if (horizonDrag) {
+      // the eye level moves square to the horizon; points on it go along, a third (upright) point stays
+      const hz = horizon(); if (!hz) return;
+      const n = { x: -hz.d.y, y: hz.d.x }, k = (e.x - horizonDrag.from.x) * n.x + (e.y - horizonDrag.from.y) * n.y;
+      p.vps = horizonDrag.vps.map((v, i) => (i < 2 ? { x: v.x + n.x * k, y: v.y + n.y * k } : v));
+      requestOverlay();
+    }
+  },
+  up() {
+    if (vpDrag !== null) { vpDrag = null; store.commit('Vanishing point'); store.emit('opts'); }
+    if (originDrag) { originDrag = false; store.commit('Move perspective grid'); }
+    if (horizonDrag) { horizonDrag = null; store.commit('Eye level'); }
+  },
   dblclick(e) { const i = vpAt(e.sx, e.sy); if (i >= 0) removeVanishingPoint(i); },
   keydown(e) {
     if ((e.key === 'Delete' || e.key === 'Backspace') && vpSel >= 0 && persp()?.vps[vpSel]) { removeVanishingPoint(vpSel); return true; }
     if (e.key === 'Escape' && vpSel >= 0) { vpSel = -1; requestOverlay(); store.emit('opts'); return true; }
     return false;
   },
-  hover(e) { setCursor(this as any, vpAt(e.sx, e.sy) >= 0 ? (e.alt ? 'not-allowed' : 'move') : 'crosshair'); },
+  hover(e) {
+    const c = vpAt(e.sx, e.sy) >= 0 ? (e.alt ? 'not-allowed' : 'move') : nearOrigin(e.sx, e.sy) ? 'move' : nearHorizon(e) ? 'ns-resize' : 'crosshair';
+    setCursor(this as any, c);
+  },
   overlay() {
+    const p = persp(); if (!p) return '';
+    let s = '';
+    // the grid origin handle (drag to move the grid)
+    const o = p.on ? gridOrigin() : null;
+    if (o) { const q = sp(o); s += `<path d="M${q.x} ${q.y - 7}L${q.x + 7} ${q.y}L${q.x} ${q.y + 7}L${q.x - 7} ${q.y}Z" fill="#ffbf00" stroke="#fff" stroke-width="1.5"/>`; }
     // selection ring around the chosen point
-    const p = persp(); if (!p || vpSel < 0 || !p.vps[vpSel]) return '';
-    const q = sp(p.vps[vpSel]);
-    return `<circle cx="${q.x}" cy="${q.y}" r="11" class="ov-vpsel"/>`;
+    if (vpSel >= 0 && p.vps[vpSel]) { const q = sp(p.vps[vpSel]); s += `<circle cx="${q.x}" cy="${q.y}" r="11" class="ov-vpsel"/>`; }
+    return s;
   },
 } as Tool);
-/** Perspective rays drawn over the canvas (for every tool) while guides are on. */
+/** Perspective guides drawn over the canvas (for every tool) while they are shown: rays, horizon, grid. */
 overlayExtras.push(() => {
   const p = persp(); if (!p || !p.on || !p.vps.length) return '';
   const pg = store.page, z = store.view.zoom;
   const corners = [{ x: 0, y: 0 }, { x: pg.w, y: 0 }, { x: pg.w, y: pg.h }, { x: 0, y: pg.h }];
+  const grid = p.grid && p.grid !== 'off';
   let s = '<g class="ov-persp">';
-  const cols = ['#ff4c4c', '#4c97ff', '#40bf4a'];
+  if (grid) s += gridSvg(sp, p.grid!);
   p.vps.forEach((v, i) => {
     const vs = sp(v);
-    const far = Math.max(...corners.map(c => Math.hypot(c.x - v.x, c.y - v.y))) * z + 40;
-    let d = '';
-    for (let k = 0; k < 36; k++) { const a = (k / 36) * Math.PI * 2; d += `M${vs.x} ${vs.y}L${vs.x + Math.cos(a) * far} ${vs.y + Math.sin(a) * far}`; }
-    s += `<path d="${d}" stroke="${cols[i]}" stroke-opacity=".22" stroke-width="1" fill="none"/>`;
-    s += `<circle cx="${vs.x}" cy="${vs.y}" r="6" fill="${cols[i]}" stroke="#fff" stroke-width="1.5"/>`;
+    if (!grid || store.tool === 'perspective') {
+      // with a grid the rays only show while setting up (the grid already shows the directions)
+      const far = Math.max(...corners.map(c => Math.hypot(c.x - v.x, c.y - v.y))) * z + 40;
+      let d = '';
+      for (let k = 0; k < 36; k++) { const a = (k / 36) * Math.PI * 2; d += `M${vs.x} ${vs.y}L${vs.x + Math.cos(a) * far} ${vs.y + Math.sin(a) * far}`; }
+      s += `<path d="${d}" stroke="${VP_COLS[i]}" stroke-opacity="${grid ? '.12' : '.22'}" stroke-width="1" fill="none"/>`;
+    }
+    s += `<circle cx="${vs.x}" cy="${vs.y}" r="6" fill="${VP_COLS[i]}" stroke="#fff" stroke-width="1.5"/>`;
   });
-  if (p.vps.length >= 2) {
-    // horizon through the first two vanishing points
-    const a = sp(p.vps[0]), b = sp(p.vps[1]);
-    const dx = b.x - a.x, dy = b.y - a.y, L = Math.hypot(dx, dy) || 1, ext = 5000;
-    s += `<line x1="${a.x - (dx / L) * ext}" y1="${a.y - (dy / L) * ext}" x2="${b.x + (dx / L) * ext}" y2="${b.y + (dy / L) * ext}" stroke="#ffbf00" stroke-opacity=".6" stroke-dasharray="6 4"/>`;
+  // the horizon (eye level): through points 1 and 2, or level through a single point
+  const hz = horizon();
+  if (hz) {
+    const a = sp(hz.a), b = sp({ x: hz.a.x + hz.d.x, y: hz.a.y + hz.d.y });
+    const dx = b.x - a.x, dy = b.y - a.y, L = Math.hypot(dx, dy) || 1, ext = 8000;
+    s += `<line x1="${a.x - (dx / L) * ext}" y1="${a.y - (dy / L) * ext}" x2="${a.x + (dx / L) * ext}" y2="${a.y + (dy / L) * ext}" stroke="#ffbf00" stroke-opacity=".7" stroke-dasharray="6 4"/>`;
   }
   return s + '</g>';
 });
-/** Snaps the end of a line from `a` toward the nearest vanishing-point direction (or horizontal/vertical). */
+/** Snaps the end of a line from `a` to the nearest perspective direction (toward a point, or upright/level). */
 export function perspectiveSnap(a: Pt, b: Pt): Pt {
   const p = persp();
   if (!p || !p.on || !p.vps.length || !store.opts.perspSnap) return b;
   const len = Math.hypot(b.x - a.x, b.y - a.y); if (len < 1e-6) return b;
   const ang = Math.atan2(b.y - a.y, b.x - a.x);
-  const dirs: number[] = [0, Math.PI / 2];
-  for (const v of p.vps) if (Math.hypot(v.x - a.x, v.y - a.y) > 1e-6) dirs.push(Math.atan2(v.y - a.y, v.x - a.x));
-  let best = ang, bd = (6 * Math.PI) / 180;
-  for (const d of dirs) for (const dd of [d, d + Math.PI]) {
-    let diff = Math.abs(((ang - dd + Math.PI * 3) % (Math.PI * 2)) - Math.PI);
-    if (diff < bd) { bd = diff; best = dd; }
-  }
+  const best = nearestDir(a, ang, (8 * Math.PI) / 180);
+  if (best === null) return b;
   const proj = len * Math.cos(ang - best);
   return { x: a.x + Math.cos(best) * proj, y: a.y + Math.sin(best) * proj };
 }

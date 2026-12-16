@@ -247,7 +247,7 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
   - **Blend:** Ease (in Properties), and Object → Blend along path.
   - **Ellipse:** pie, chord and arc slices (in Properties).
   - **Text:** drag with the Text tool to make a text box whose lines wrap (Box width in Properties).
-  - **Perspective:** Selection onto plane lays shapes onto a vanishing point's plane.
+  - **Perspective Guides (Shift+P):** a perspective drawing mode, modelled on a real eye and picture plane. See *Perspective drawing* below.
   - **Menu tools:**
     - Puppet warp bends limbs like a joint instead of stretching them.
     - Stamp varies size, angle and colour, and Alt+click picks a new stamp.
@@ -392,3 +392,34 @@ Drag the sun on the canvas (Select or Reshape tool) and every effect that follow
 - *SVG import fixed*: importing any SVG had stopped working ("Could not read that SVG").
 - *Sharp zoom-in*: once everything on screen is finished and nothing happens for a couple of seconds, the view at 2.5× the zoom is prepared in the background, tile by tile (it stops for any gesture, edit or view change). Zooming in then shows that level, scaled down and sharp, while the new zoom's tiles come in, instead of the current one blown up; on the reported costume the picture half a second after zooming in is about 8× closer to the final one.
 - *Union skips enclosed shapes*: shapes lying wholly inside another one (eyes, markings, details) are left out of the union geometry (they're still merged away); merging the whole reported costume went from about 8–10 s to under 5 s with the same result.
+
+### Perspective drawing
+
+Perspective Guides (Shift+P) helps with 1-, 2- and 3-point perspective. It works like the perspective rulers in Clip Studio Paint, Krita's assistants, Procreate's Drawing Assist and Illustrator's perspective grid, in TurboPaint's own form.
+
+- **Setups:** the 1-pt, 2-pt and 3-pt buttons place the points on an eye level.
+  - In 2-pt and 3-pt the points sit just off the page, which keeps distortion low.
+  - In 3-pt the third point sits far below the page, for a view looking down. Drag it above the horizon for a view looking up.
+  - You can also click to place up to 3 points yourself. Shift places a point on the horizon.
+- **Horizon (eye level):** drawn as a dashed line through points 1 and 2, or level through a single point.
+  - Drag it to raise or lower the eye level. The points on it move with it.
+  - Shift-drag a point to slide it along the horizon.
+- **Grid:** a floor, left wall or right wall in true perspective. In 1-point the walls are the back wall and the side wall.
+  - Set the grid step in the mode bar. Drag the ◆ to move the grid.
+  - Lines toward each point take that point's colour.
+  - The grid stops before its squares get too small to read, so it does not fill up at the horizon.
+- **Assist strokes (Alt+Shift+A):** Brush, Pencil, Eraser, Shade and Pattern brush strokes lock to the perspective direction they start in.
+  - That direction is toward a vanishing point, upright, or level (level only in 1-point).
+  - Hold Ctrl as you start a stroke to draw freely.
+  - In 3-point, upright lines run to the third point.
+- **Snap lines:** Line tool ends snap toward the points, within 8°.
+- **On grid:** rectangles, ellipses, polygons and stars are drawn on the grid plane, with their corners under the pointer. Hold Ctrl to draw flat.
+- **Selection onto plane:** lays the selected shapes onto the grid plane, with the bottom-left corner staying put. Curves are split so they bend correctly.
+- **Quick access:**
+  - While the guides are shown, each drawing tool's mode bar has a small Assist, On grid or Snap switch.
+  - Alt+Shift+P shows or hides the guides.
+  - The radial wheel has the same switches.
+- **How it works:** the vanishing points fix a viewing distance and a centre of vision.
+  - With 2 points, the eye sees both at 90° to each other.
+  - With 3 points, the centre of vision is the triangle's orthocentre.
+  - Every grid line and plane shape is projected through that model, so depth spacing is correct (as with the diagonal method), not just evenly spaced.
