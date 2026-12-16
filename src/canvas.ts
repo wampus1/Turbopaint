@@ -1,5 +1,5 @@
 import { store } from './store';
-import { renderPageBlocks, renderContextKey, RBlock, setDataEpoch, warmPage, forgetRenderKey as epochForget } from './render';
+import { renderPageBlocks, renderContextKey, RBlock, setDataEpoch, warmPage, forgetRenderKey as epochForget, assetSymbol } from './render';
 setDataEpoch(() => store.dataEpoch);
 store.forgetRender = it => { epochForget(it); };
 import { withClipRuns, clipBaseId } from './ops';
@@ -103,12 +103,12 @@ stage.innerHTML = `
     <rect id="artboard-shadow" fill="none"/>
     <rect id="artboard-bg"/>
     <g id="onion" pointer-events="none"></g>
+    <g id="tile-ghosts" pointer-events="none" opacity="0.5"></g>
   </g>
 </svg>
 <svg class="art art-top" id="art-top">
   <g class="vp">
     <path id="outside-dim" fill-rule="evenodd" pointer-events="none"/>
-    <g id="tile-ghosts" pointer-events="none" opacity="0.55"></g>
     <g id="grid" pointer-events="none"></g>
     <rect id="artboard-border" fill="none" pointer-events="none" vector-effect="non-scaling-stroke"/>
   </g>
@@ -552,7 +552,7 @@ function renderGhosts() {
     + `<rect width="${w}" height="${h}" fill="none" stroke="var(--accent)" stroke-width="1" vector-effect="non-scaling-stroke" stroke-dasharray="4 3"/>`;
 }
 export function renderAssets() {
-  assetDefs.innerHTML = Object.entries(store.doc.assets).filter(([, url]) => url.startsWith("data:image")).map(([id, url]) => `<image id="asset-${id}" href="${url}" width="100%" height="100%" preserveAspectRatio="none"/>`).join('');
+  assetDefs.innerHTML = Object.entries(store.doc.assets).filter(([, url]) => url.startsWith("data:image")).map(([id, url]) => assetSymbol(id, url)).join('');
   renderDoc();
 }
 function renderGrid() {

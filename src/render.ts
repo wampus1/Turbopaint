@@ -721,7 +721,7 @@ export function tileSVG(doc: Doc, page: Page, box: { x: number; y: number; w: nu
   const faces = (doc.fonts || []).filter(f => used.has(f.name)).map(f => `@font-face{font-family:"${f.name.replace(/"/g, '')}";src:url(${doc.assets[f.asset]});}`).join('');
   // uploaded images are referenced from the canvas's shared asset defs: inline the ones this tile uses
   let assets = '';
-  for (const m of (body + defs).matchAll(/href="#asset-([^"]+)"/g)) { const url = doc.assets[m[1]]; if (url && !assets.includes(`id="asset-${m[1]}"`)) assets += `<image id="asset-${m[1]}" href="${url}" width="100%" height="100%" preserveAspectRatio="none"/>`; }
+  for (const m of (body + defs).matchAll(/href="#asset-([^"]+)"/g)) { const url = doc.assets[m[1]]; if (url && !assets.includes(`id="asset-${m[1]}"`)) assets += assetSymbol(m[1], url); }
   return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${pxW}" height="${pxH}" viewBox="${box.x} ${box.y} ${box.w} ${box.h}" overflow="hidden"><defs>${faces ? `<style>${faces}</style>` : ''}${assets}${defs}</defs>${body}</svg>`;
 }
 function collectOnly(page: Page, ids: Set<string>): Item[] {
@@ -839,3 +839,12 @@ export function wrapText(it: TextItem): string[] {
 }
 
 (window as any).tpPageToSVG = () => { const st = (window as any).tpStore; return pageToSVG(st.doc, st.page, { bg: true }).length; };
+
+/**
+ * An image asset for `<use href="#asset-…" width height>`: a 1×1 symbol stretched to the use's box. (An <image>
+ * sized 100% took its size from whatever SVG viewport it ended up in, so pictures grew and shrank with the zoom
+ * and the tiles and stopped matching their own selection box.)
+ */
+export function assetSymbol(id: string, url: string): string {
+  return `<symbol id="asset-${id}" viewBox="0 0 1 1" preserveAspectRatio="none" overflow="visible"><image href="${url}" width="1" height="1" preserveAspectRatio="none"/></symbol>`;
+}

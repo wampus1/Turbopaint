@@ -598,7 +598,12 @@ kbd { font-family: inherit; font-size: 0.625rem; font-weight: bold; padding: 1px
 .pat-btns { display: flex; gap: 0.3rem; flex-wrap: wrap; }
 
 /* pattern pages */
-.pattern-bar { position: absolute; top: 0.5rem; left: 50%; transform: translateX(-50%); display: none; align-items: center; gap: 0.5rem; padding: 0.3rem 0.4rem 0.3rem 0.6rem; background: var(--ui-secondary); border: 1px solid var(--accent); border-radius: 0.5rem; box-shadow: 0 2px 10px #0006; z-index: 4; max-width: calc(100% - 1rem); white-space: nowrap; flex-wrap: wrap; row-gap: 0.3rem; justify-content: center; }
+.pattern-bar { display: none; align-items: center; gap: 0.4rem; min-width: 0; overflow: hidden; white-space: nowrap; flex: 0 1 auto; font-size: 0.72rem; color: var(--text-primary); }
+.pattern-bar .seg button { padding: 0 0.45rem; height: 1.45rem; font-size: 0.7rem; }
+.pattern-bar select { height: 1.5rem; font-size: 0.7rem; }
+.pattern-bar .mini-btn { height: 1.45rem; }
+.pattern-bar > .grow { display: none; }
+.pattern-bar .mhint { overflow: hidden; text-overflow: ellipsis; color: var(--text-dim); min-width: 0; }
 .pattern-bar.on { display: flex; }
 .pb-title { display: flex; align-items: center; gap: 0.35rem; font-weight: bold; font-size: 0.75rem; color: var(--accent); --ic-accent: var(--accent); }
 .pb-title .ic { width: 16px; height: 16px; }
@@ -883,3 +888,6 @@ body.recording .stage::after { content: '● REC'; position: absolute; top: 8px;
 .recent-strip { display: grid; grid-template-columns: repeat(3, 13px); grid-auto-rows: 13px; gap: 2px; margin-left: 6px; flex: none; align-content: center; }
 .recent-strip .rc { width: 13px; height: 13px; padding: 0; border: 1px solid var(--ui-border); border-radius: 3px; cursor: pointer; }
 .recent-strip .rc:hover { transform: scale(1.25); border-color: var(--text-primary); }
+
+.pat-chooser { display: flex; flex-direction: column; gap: 0.4rem; padding: 0.5rem; width: 15rem; }
+.pat-chooser .pc-head { font-size: 0.7rem; font-weight: bold; color: var(--text-dim); }

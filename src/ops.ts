@@ -1,5 +1,6 @@
 import { store } from './store';
 import { plane as perspPlane, pageToPlane, planeToPage, mapSub } from './perspective';
+import { patternOntoPlane } from './persppattern';
 import { Item, PathItem, Mat, Effect, IDENTITY, SubPath, GroupItem, newGroup, cloneItem, newPath, solid, NONE, Paint, newLayer, Layer, uid, newImage, TextItem, newPage, EffectType } from './model';
 import { mul, inv, translate, scaleM, rotateM, decompose, transformSub, itemSub, toPaper, fromPaper, paper, apv, Rect, shapeToSub, subBounds, simplifyTo } from './geom';
 import { PaperOffset } from 'paperjs-offset';
@@ -1819,6 +1820,8 @@ export function onPerspectivePlane() {
     };
     store.selection.forEach(id => { const it = store.get(id); if (it) visit(it); });
     if (!n) { toast(failed ? 'That part of the plane is past the horizon: move the grid origin (◆) or the selection' : 'Perspective bends shapes: convert text to shapes first'); return; }
+    // patterns on the shapes follow them onto the plane (as tiles in perspective)
+    patternOntoPlane(store.selection, true);
     store.commit('Onto perspective plane');
     return;
   }

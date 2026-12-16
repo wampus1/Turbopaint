@@ -22,6 +22,7 @@ import { newPage, cloneItem, uid } from './model';
 import { shade } from './color';
 import { dialStep } from './ui/dial';
 import { perspectivePreset } from './tools/detail';
+import { patternOntoPlane } from './persppattern';
 import { setNodeType, deleteSelectedNodes, directSelectionCount, splitAtSelectedPoints, joinSelectedEnds } from './tools/direct';
 
 export interface Command { id: string; label: string; cat: string; keys: string[]; run: () => void; when?: () => boolean }
@@ -227,6 +228,7 @@ add('persp.assist', 'Perspective assist (strokes follow the guides)', 'View', ['
   store.opts.perspAssist = !store.opts.perspAssist; store.savePrefs(); store.emit('opts');
   ops.toast(store.opts.perspAssist ? 'Perspective assist on: strokes follow the vanishing points' : 'Perspective assist off');
 });
+add('obj.patternPersp', 'Pattern in perspective (onto the grid plane)', 'Object', [], () => patternOntoPlane(), () => store.selected().length > 0);
 for (const n of [1, 2, 3] as const) add(`persp.p${n}`, `${n}-point perspective`, 'View', [], () => perspectivePreset(n));
 add('obj.alongPath', 'Repeat along path…', 'Object', [], () => dlg.alongPathDialog(), () => store.selection.length > 1);
 add('obj.stamp', 'Stamp selection', 'Object', [], () => store.setTool('stamp'), has);

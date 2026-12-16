@@ -112,7 +112,7 @@ export function buildApp(root: HTMLElement) {
     Object: () => [c('obj.group'), c('obj.ungroup'), sep(), { label: 'Arrange', sub: [c('obj.front'), c('obj.forward'), c('obj.backward'), c('obj.back')] },
       { label: 'Align', sub: ['left', 'hcenter', 'right', 'top', 'vcenter', 'bottom'].map(k => c('align.' + k)).concat([sep(), c('align.distH'), c('align.distV'), c('align.spacing'), c('align.center'), sep(),
         ...([['selection', 'Align to selection'], ['page', 'Align to page'], ['key', 'Align to key object (first selected)']] as const).map(([v, l]) => ({ label: l, checked: ((store.opts as any).alignTo || 'selection') === v, run: () => { (store.opts as any).alignTo = v; store.savePrefs(); } }))]) },
-      { label: 'Transform', sub: [c('obj.transformEach'), sep(), c('obj.flipH'), c('obj.flipV'), c('obj.rotCW'), c('obj.rotCCW'), c('obj.bake'), sep(), c('obj.puppet'), c('obj.perspPlane')] },
+      { label: 'Transform', sub: [c('obj.transformEach'), sep(), c('obj.flipH'), c('obj.flipV'), c('obj.rotCW'), c('obj.rotCCW'), c('obj.bake'), sep(), c('obj.puppet'), c('obj.perspPlane'), c('obj.patternPersp')] },
       sep(), c('obj.repeat'), c('obj.radial'), c('obj.alongPath'), c('obj.blendPath'), c('obj.stamp'), sep(), c('obj.spanGradient'), c('obj.membrane'), { label: 'Generate', sub: [c('gen.ridge'), c('gen.cloud')] }, sep(), c('obj.clip'), c('obj.clipGroup'), sep(), c('obj.lock'), c('obj.unlockAll'), c('obj.hide'), c('obj.showAll'), sep(), c('obj.rasterize'),
       { label: 'Layer', sub: [c('layer.new'), c('layer.newAdjust'), c('layer.duplicate'), c('layer.mergeDown'), c('layer.delete')] },
       sep(), { label: 'Symbols', sub: [c('symbol.make'), c('symbol.edit'), c('symbol.detach'), sep(), ...(symbolPages().length ? symbolPages().map(pg => ({ label: 'Insert “' + pg.name + '”', run: () => insertSymbol(pg.id) })) : [{ label: 'No symbols yet', disabled: true }])] },
@@ -324,8 +324,9 @@ export function buildApp(root: HTMLElement) {
   const canvasWrap = h('div', { class: 'canvas-wrap' }, stage, zoomCtl);
   mountRulers(canvasWrap);
   // ---------- pattern page bar ----------
+  // it sits in the status bar under the canvas (in place of the hint), so it never covers the tile being drawn
   const patBar = h('div', { class: 'pattern-bar' });
-  canvasWrap.append(patBar);
+  hint.after(patBar);
   const backBtn = (back: ReturnType<typeof patternReturnPage>) => back ? h('button', { class: 'mini-btn add', 'data-tip': 'Back to the costume you were working on', 'data-key': shortcutFor('pattern.back'), onclick: () => backFromPattern() }, `← Back to ${back.name}`) : '';
   const asCostumeBtn = () => h('button', { class: 'mini-btn', 'data-tip': 'Turn this back into a normal costume', onclick: () => run('page.makeCostume') }, 'Make costume');
   let patBarKey = '';
@@ -335,7 +336,8 @@ export function buildApp(root: HTMLElement) {
     const key = [p.id, p.w, p.h, JSON.stringify(p.pattern || null), !!p.symbol, !!p.brush, !!p.effect, p.name, store.opts.brushTip, patternReturnPage()?.id, p.symbol ? symbolUses(p.id) : ''].join('|');
     if (!force && key === patBarKey) return;
     patBarKey = key;
-    patBar.classList.toggle('on', !!p.pattern || !!p.symbol || !!p.brush || !!p.effect);
+    const on = !!p.pattern || !!p.symbol || !!p.brush || !!p.effect;
+    patBar.classList.toggle('on', on); hint.style.display = on ? 'none' : '';
     if (p.effect) {
       const back = patternReturnPage();
       const uses = store.doc.pages.reduce((n, pg) => n + pg.layers.reduce((m, l) => m + l.items.filter(i => i.fx.some(f => f.type === 'custom' && f.p.ref === p.id)).length, 0), 0);
@@ -366,7 +368,7 @@ export function buildApp(root: HTMLElement) {
       h('span', { class: 'pb-title', html: I.patterns + '<span>Pattern tile</span>' }),
       segmented(p.pattern.repeat, [{ v: 'grid', l: 'Grid' }, { v: 'brick', l: 'Brick' }, { v: 'halfdrop', l: 'Half-drop' }], v => { p.pattern!.repeat = v; store.commit('Pattern repeat'); }),
       select(String(p.w === p.h ? p.w : 'custom'), [16, 32, 48, 64, 96, 128, 256].map(v => ({ v: String(v), l: `${v} × ${v}` })).concat(p.w === p.h && [16, 32, 48, 64, 96, 128, 256].includes(p.w) ? [] : [{ v: 'custom', l: `${p.w} × ${p.h}` }]), v => { if (v === 'custom') return; p.w = p.h = +v; store.commit('Tile size'); store.emit('fit'); }),
-      checkbox(p.pattern.preview !== false, 'Show repeats', v => { p.pattern!.preview = v; store.commit(v ? 'Show repeats' : 'Hide repeats'); }),
+      checkbox(p.pattern.preview !== false, 'Repeats', v => { p.pattern!.preview = v; store.commit(v ? 'Show repeats' : 'Hide repeats'); }),
       h('span', { class: 'grow' }),
       h('button', { class: 'mini-btn', 'data-tip': 'Put this pattern on the selected objects (on the page you came from)', onclick: () => { const pat = (store.doc.patterns || []).find(x => x.page === p.id); if (!pat) return; store.fill = { ...currentPattern(), id: 'custom:' + pat.id, s: Math.max(32, Math.min(p.w, 128)) }; store.emit('paint'); toast('Fill set to this pattern'); } }, 'Use as fill'),
       asCostumeBtn(), backBtn(back));
@@ -863,7 +865,8 @@ export function buildApp(root: HTMLElement) {
           pp ? h('div', { class: 'mgroup vp-chips' }, ...pp.vps.map((_, i) => h('span', { class: 'vp-chip' + (i === vpSel ? ' on' : ''), style: { '--c': VP_COLS[i] } as any },
             h('button', { class: 'vp-pick', 'data-tip': 'Select this point', onclick: () => { setVpSel(i); renderModeBar(); requestOverlay(); } }, `${i + 1}`),
             h('button', { class: 'vp-x', 'data-tip': 'Remove this point', html: I.close, onclick: () => { removeVanishingPoint(i); renderModeBar(); } })))) : null,
-          n ? h('button', { class: 'mini-btn', 'data-tip': 'Lay the selected shapes onto the grid plane (or, with no grid, the plane of point 1)', onclick: () => run('obj.perspPlane') }, 'Selection onto plane') : null,
+          n ? h('button', { class: 'mini-btn', 'data-tip': 'Lay the selected shapes onto the grid plane (or, with no grid, the plane of point 1); their patterns follow', onclick: () => run('obj.perspPlane') }, 'Selection onto plane') : null,
+          n && grid !== 'off' ? h('button', { class: 'mini-btn', 'data-tip': 'Bend the pattern fill / pattern layers of the selected objects onto the grid plane, so patterned walls and floors recede correctly (the objects keep their shapes)', onclick: () => run('obj.patternPersp') }, 'Pattern in perspective') : null,
           pp ? h('button', { class: 'mini-btn', onclick: () => { delete store.page.persp; store.commit('Clear perspective'); renderModeBar(); } }, 'Clear') : null,
           hintEl(pp ? 'Drag points, the horizon (eye level) or the ◆ grid origin · Shift: keep points on the horizon' : 'Pick a preset or click to place a vanishing point')];
         break;

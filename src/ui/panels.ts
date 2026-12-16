@@ -4,7 +4,7 @@ import { store } from '../store';
 import { I } from './icons';
 import { Item, PathItem, TextItem, ImageItem, BLENDS, FONTS, Paint, Layer, Effect, NONE, PatternPaint, Page } from '../model';
 import { paintPicker, paintCss } from './colorpicker';
-import { EFFECTS, effectDef, newEffect, PATTERNS, patternTile, customFx, fxDef } from '../effects';
+import { EFFECTS, effectDef, newEffect, PATTERNS, patternTile, customFx, fxDef, patternThumb } from '../effects';
 import * as ops from '../ops';
 import { whenIdle, cancelIdle } from '../idle';
 import { perfOn, effectCostMs } from '../perfmodel';
@@ -15,7 +15,7 @@ import { renderItems, effectPlaceBox } from '../render';
 import { run, shortcutFor } from '../commands';
 import { promptDialog } from './dialogs';
 import { fontSelect } from './fonts';
-import { patternEditor, addPatternLayer, patternLayersOf } from './patterns';
+import { patternEditor, addPatternLayer, patternLayersOf, currentPattern } from './patterns';
 import { swapSymbol, editSymbol } from './symbols';
 import { isPressed } from '../canvas';
 import { WIDTH_PROFILES } from '../width';
@@ -282,7 +282,35 @@ function imageSection(im: ImageItem) {
 // ---------- pattern layers ----------
 function patternLayersSection(base: Item) {
   const layers = patternLayersOf(base.id) as PathItem[];
-  const add = h('button', { class: 'mini-btn add', 'data-tip': 'Add a pattern layer', html: I.plus, onclick: (e: MouseEvent) => { e.stopPropagation(); addPatternLayer(); store.select([base.id]); } });
+  // + opens a chooser: your own patterns first (with the costume each is drawn on), then the built-in ones
+  const add = h('button', { class: 'mini-btn add', 'data-tip': 'Add a pattern layer', html: I.plus, onclick: (e: MouseEvent) => {
+    e.stopPropagation();
+    const cur = currentPattern(), col = (cur.c || '#000000').slice(0, 7);
+    const pick = (id: string) => {
+      closePopover();
+      const cp = id.startsWith('custom:') ? (store.doc.patterns || []).find(x => x.id === id.slice(7)) : null;
+      const page = cp?.page ? store.doc.pages.find(pg => pg.id === cp.page) : null;
+      addPatternLayer({ ...cur, id, ...(cp ? { s: Math.max(32, Math.min(page?.w || 64, 128)) } : {}) });
+      store.select([base.id]);
+    };
+    const tile = (id: string, label: string) => {
+      const b = h('button', { class: 'pat-tile', 'data-tip': label, onclick: () => pick(id) });
+      b.style.backgroundImage = `url("${patternThumb(id, col)}")`;
+      return b;
+    };
+    const mine = store.doc.patterns || [];
+    const nameOf = (cp: { name: string; page?: string }) => (cp.page && store.doc.pages.find(pg => pg.id === cp.page)?.name) || cp.name;
+    const box = h('div', { class: 'pat-chooser' },
+      h('div', { class: 'pc-head' }, 'Your patterns'),
+      mine.length ? h('div', { class: 'pat-lib' }, ...mine.map(cp => tile('custom:' + cp.id, nameOf(cp))))
+        : h('div', { class: 'hint' }, 'None yet. Draw one with the button below, then pick it here.'),
+      h('div', { class: 'pc-head' }, 'Built in'),
+      h('div', { class: 'pat-lib' }, ...PATTERNS.map(k => tile(k, k[0].toUpperCase() + k.slice(1)))),
+      h('div', { class: 'row' },
+        h('button', { class: 'mini-btn', onclick: () => { closePopover(); run('pattern.newPage'); } }, 'Draw a new pattern'),
+        store.selection.length ? h('button', { class: 'mini-btn', onclick: () => { closePopover(); run('pattern.fromSelection'); } }, 'From selection') : null));
+    popover(add, box, { cls: 'picker-pop' });
+  } });
   const list = h('div', { class: 'pl-list' });
   if (!layers.length) list.append(h('div', { class: 'fx-empty' }, 'Stack patterns on this object. Each layer is clipped to it and can be moved, rotated, erased or painted with the Pattern Brush.'));
   [...layers].reverse().forEach(l => {

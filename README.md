@@ -413,6 +413,11 @@ Perspective Guides (Shift+P) helps with 1-, 2- and 3-point perspective. It works
   - Hold Ctrl as you start a stroke to draw freely.
   - In 3-point, upright lines run to the third point.
 - **Snap lines:** Line tool ends snap toward the points, within 8°.
+- **Pattern in perspective:** turns the pattern fill or pattern layers of the selected objects into real tiles on the grid plane. Use it from the Perspective tool bar or Object → Transform.
+  - A patterned wall or floor then recedes toward its vanishing points, clipped to the object.
+  - It works for built-in and custom patterns, and their outlines thin with distance.
+  - *Selection onto plane* does this automatically for shapes that have patterns.
+  - SVG can't bend a repeating pattern, which is why it is made of real tiles.
 - **On grid:** rectangles, ellipses, polygons and stars are drawn on the grid plane, with their corners under the pointer. Hold Ctrl to draw flat.
 - **Selection onto plane:** lays the selected shapes onto the grid plane, with the bottom-left corner staying put. Curves are split so they bend correctly.
 - **Quick access:**
@@ -423,3 +428,9 @@ Perspective Guides (Shift+P) helps with 1-, 2- and 3-point perspective. It works
   - With 2 points, the eye sees both at 90° to each other.
   - With 3 points, the centre of vision is the triangle's orthocentre.
   - Every grid line and plane shape is projected through that model, so depth spacing is correct (as with the diagonal method), not just evenly spaced.
+
+### Pattern pages and imported images
+- **Pattern controls:** while editing a pattern tile (or a brush tip, symbol or effect costume), its controls sit in the status bar under the canvas instead of floating over the art.
+- **Repeats:** the repeat preview is drawn faded *under* the tile, so it never covers what you're editing.
+- **Pattern layers:** **+** opens a chooser with your own patterns first (named after their costume), then the built-in ones, plus *Draw a new pattern* and *From selection*.
+- **Imported images:** pictures now keep their size at every zoom and their selection box matches them. Before, an image was sized as a percentage of whichever canvas chunk it was drawn in.
