@@ -193,16 +193,26 @@ function octaveNoise(n: number, k: number, seed: number, closed: boolean): numbe
   return out;
 }
 /** "t:w,t:w" width profile of a spine body (t 0..1 along the spine, w × the width). */
-export function parseProfile(s: string): { t: number; w: number }[] {
-  const pts = s.split(',').map(q => q.split(':').map(Number)).filter(q => q.length === 2 && isFinite(q[0]) && isFinite(q[1])).map(([t, w]) => ({ t: Math.max(0, Math.min(1, t)), w: Math.max(0, w) }));
+/** One point of a width profile: position along the spine (0-1), width (× the body width), and how the width
+ *  changes on the way to the next point: s smooth (default), l straight, r round (bulging out), h hollow (curving in). */
+export interface ProfPt { t: number; w: number; e?: string }
+export function parseProfile(s: string): ProfPt[] {
+  const pts = s.split(',').map(q => q.split(':')).filter(q => (q.length === 2 || q.length === 3) && isFinite(+q[0]) && isFinite(+q[1]) && q[0] !== '' && q[1] !== '')
+    .map(q => { const o: ProfPt = { t: Math.max(0, Math.min(1, +q[0])), w: Math.max(0, +q[1]) }; if (q[2] && /^[lrh]$/.test(q[2])) o.e = q[2]; return o; });
   return pts.length ? pts.sort((a, b) => a.t - b.t) : [{ t: 0, w: 1 }, { t: 1, w: 1 }];
 }
-export const profileStr = (pts: { t: number; w: number }[]) => [...pts].sort((a, b) => a.t - b.t).map(q => `${+q.t.toFixed(3)}:${+q.w.toFixed(3)}`).join(',');
-/** Width (× the body width) at t, eased between profile points. */
-export function profileAt(pts: { t: number; w: number }[], t: number): number {
+export const profileStr = (pts: ProfPt[]) => [...pts].sort((a, b) => a.t - b.t).map(q => `${+q.t.toFixed(3)}:${+q.w.toFixed(3)}${q.e && q.e !== 's' ? ':' + q.e : ''}`).join(',');
+/** Width (× the body width) at t, eased between profile points by each point's curve type. */
+export function profileAt(pts: ProfPt[], t: number): number {
   if (t <= pts[0].t) return pts[0].w;
   const last = pts[pts.length - 1]; if (t >= last.t) return last.w;
-  for (let i = 0; i < pts.length - 1; i++) { const a = pts[i], b = pts[i + 1]; if (t <= b.t) { const k = (t - a.t) / (b.t - a.t || 1), e = k * k * (3 - 2 * k); return a.w + (b.w - a.w) * e; } }
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i], b = pts[i + 1]; if (t > b.t) continue;
+    const k = (t - a.t) / (b.t - a.t || 1), up = b.w >= a.w;
+    const out = Math.sin((k * Math.PI) / 2), inn = 1 - Math.cos((k * Math.PI) / 2);
+    const e = a.e === 'l' ? k : a.e === 'r' ? (up ? out : inn) : a.e === 'h' ? (up ? inn : out) : k * k * (3 - 2 * k);
+    return a.w + (b.w - a.w) * e;
+  }
   return 1;
 }
 /**
@@ -229,15 +239,83 @@ export function bodyPart(p: Record<string, number | string>, k: number) {
   const bl = o.blend !== undefined && o.blend !== null && (o.blend as unknown) !== '' ? num(o.blend) : num(p.blend);
   return { w: Math.max(0.5, o.w ?? num(p.width)), prof: parseProfile(prof), prof2: prof2 ? parseProfile(prof2) : null, ends: o.ends || String(p.ends || 'round'), blend: Math.max(0, bl) };
 }
-/** Both sides of one centreline: points along the left (+normal) and right (−normal) edges. */
+/**
+ * Both sides of one centreline: points along the left (+normal) and right (−normal) edges.
+ * A wide body on a tight curve would fold over on the inside of the bend (the offset edge loops back on itself) and
+ * leave gaps on the outside (the offset points spread apart). So the outside of every bend gets a round corner
+ * swept around the spine, and the loops the inside folds into are cut away, which gives a clean outline at any
+ * width. Only nearby folds (within a few widths along the spine) are cut, so a coiled tail crossing itself stays.
+ */
 function bodySides(path: paper.Path, w: number, prof: { t: number; w: number }[], prof2: { t: number; w: number }[] | null) {
-  const L = path.length, N = Math.max(12, Math.min(260, Math.round(L / 3)));
-  const left: paper.Point[] = [], right: paper.Point[] = [];
+  const L = path.length, N = Math.max(12, Math.min(320, Math.round(L / 3)));
+  const C: paper.Point[] = [], Nm: paper.Point[] = [], S: number[] = [], HL: number[] = [], HR: number[] = [];
   for (let i = 0; i <= N; i++) {
     const o = (L * i) / N, pt = path.getPointAt(o), nm = path.getNormalAt(o); if (!pt || !nm) continue;
-    left.push(pt.add(nm.multiply((w * profileAt(prof, i / N)) / 2))); right.push(pt.subtract(nm.multiply((w * profileAt(prof2 || prof, i / N)) / 2)));
+    C.push(pt); Nm.push(nm); S.push(o); HL.push((w * profileAt(prof, i / N)) / 2); HR.push((w * profileAt(prof2 || prof, i / N)) / 2);
   }
-  return { left, right };
+  const maxHw = Math.max(1, ...HL, ...HR), win = 3 * maxHw + 4;
+  const side = (sign: 1 | -1, H: number[]) => {
+    const raw: { p: paper.Point; s: number; n: paper.Point }[] = [];
+    for (let i = 0; i < C.length; i++) {
+      // a round corner on the outside of a sharp bend (where the edge points spread apart; never on the inside,
+      // where it would cut teeth into the body)
+      if (i > 0 && H[i] > 0.5 && C[i - 1].add(Nm[i - 1].multiply(H[i - 1] * sign)).getDistance(C[i].add(Nm[i].multiply(H[i] * sign))) > C[i - 1].getDistance(C[i]) + Math.abs(H[i] - H[i - 1]) + 0.5) {
+        const a0 = Nm[i - 1], a1 = Nm[i], ang = Math.atan2(a0.x * a1.y - a0.y * a1.x, a0.x * a1.x + a0.y * a1.y);
+        const k = Math.min(24, Math.floor(Math.abs(ang) / 0.12));
+        for (let q = 1; q < k; q++) {
+          const f = q / k, th = ang * f, cs = Math.cos(th), sn = Math.sin(th);
+          const nx = a0.x * cs - a0.y * sn, ny = a0.x * sn + a0.y * cs, r = H[i - 1] + (H[i] - H[i - 1]) * f;
+          raw.push({ p: new paper.Point(C[i].x + nx * r * sign, C[i].y + ny * r * sign), s: S[i], n: new paper.Point(nx, ny) });
+        }
+      }
+      raw.push({ p: C[i].add(Nm[i].multiply(H[i] * sign)), s: S[i], n: Nm[i] });
+    }
+    // an edge point that moves backwards along the spine is inside a fold (the bend is tighter than the body is
+    // wide there): leave it out, so the edge runs straight across the fold
+    const fwd: typeof raw = raw.length ? [raw[0]] : [];
+    for (let q = 1; q < raw.length; q++) {
+      const b = raw[q], a = fwd[fwd.length - 1], tg = b.n;
+      // the spine's direction there: its normal turned back a quarter
+      const prog = (b.p.x - a.p.x) * -tg.y + (b.p.y - a.p.y) * tg.x;
+      if (prog < -1e-6 && q < raw.length - 1) continue;
+      fwd.push(b);
+    }
+    // cut out the loops where the edge folds back over itself; forwards and backwards (a fold can start right at
+    // an end), repeated until nothing is left to cut (folds inside folds)
+    let pts: { p: paper.Point; s: number }[] = fwd;
+    for (let pass = 0; pass < 6; pass++) {
+      const before = pts.length;
+      const fwd = unloop(pts, win, 1); const back = unloop(fwd.slice().reverse(), win, -1).reverse();
+      pts = back;
+      if (pts.length === before && fwd.length === before) break;
+    }
+    return pts.map(q => q.p);
+  };
+  return { left: side(1, HL), right: side(-1, HR) };
+}
+/** One pass of fold removal along an edge (`dir`: which way its arc lengths run). */
+function unloop(raw: { p: paper.Point; s: number }[], win: number, dir: 1 | -1) {
+  const out: { p: paper.Point; s: number }[] = raw.length ? [raw[0]] : [];
+  for (let i = 1; i < raw.length; i++) {
+    const b = raw[i], a = out[out.length - 1];
+    let cutJ = -1, X: paper.Point | null = null;
+    for (let j = out.length - 3; j >= 0; j--) {
+      if ((b.s - out[j + 1].s) * dir > win) break;
+      const x = segX(a.p, b.p, out[j].p, out[j + 1].p);
+      if (x) { cutJ = j; X = x; }
+    }
+    if (cutJ >= 0 && X) { out.length = cutJ + 1; out.push({ p: X, s: out[cutJ].s }); }
+    if (b.p.getDistance(out[out.length - 1].p) > 1e-6) out.push(b);
+  }
+  return out;
+}
+/** Where segments ab and cd cross (strictly inside both), or null. */
+function segX(a: paper.Point, b: paper.Point, c: paper.Point, d: paper.Point): paper.Point | null {
+  const rx = b.x - a.x, ry = b.y - a.y, sx = d.x - c.x, sy = d.y - c.y, den = rx * sy - ry * sx;
+  if (Math.abs(den) < 1e-12) return null;
+  const qx = c.x - a.x, qy = c.y - a.y, t = (qx * sy - qy * sx) / den, u = (qx * ry - qy * rx) / den;
+  if (t <= 1e-9 || t >= 1 - 1e-9 || u <= 1e-9 || u >= 1 - 1e-9) return null;
+  return new paper.Point(a.x + rx * t, a.y + ry * t);
 }
 /**
  * One edge of a body (in the path's own coordinates): the left (+1) or right (−1) side of its k-th centreline,

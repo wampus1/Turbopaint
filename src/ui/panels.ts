@@ -335,6 +335,15 @@ function profileEditor(m: Modifier, each: (fn: (x: Modifier) => void) => void) {
     }
     void q;
   });
+  // right-click a point: how the width curves from it to the next one
+  svg.addEventListener('contextmenu', e => {
+    const tg = e.target as Element; if (!tg.classList.contains('prof-pt')) return;
+    e.preventDefault(); e.stopPropagation();
+    const side = +tg.getAttribute('data-s')!, i = +tg.getAttribute('data-i')!, pf = side > 0 ? L : R!, q = pf[i] as { t: number; w: number; e?: string }, last = i === pf.length - 1;
+    const c = (v: string, l: string) => ({ label: l, checked: (q.e || 's') === v, disabled: last, run: () => { if (v === 's') delete q.e; else q.e = v; draw(); save(true); } });
+    menu({ x: e.clientX, y: e.clientY }, [{ label: 'Curve to the next point', disabled: true }, c('s', 'Smooth'), c('l', 'Straight'), c('r', 'Round (bulging out)'), c('h', 'Hollow (curving in)'), { sep: true },
+      { label: 'Pinch to a point', run: () => { q.w = 0; draw(); save(true); } }, { label: 'Remove point', disabled: pf.length <= 2, run: () => { pf.splice(i, 1); draw(); save(true); } }]);
+  });
   svg.addEventListener('dblclick', e => {
     const q = local(e as unknown as PointerEvent), side = q.y <= mid || !R ? 1 : -1, pf = side > 0 ? L : R!, p = toTW(q, side);
     pf.push({ t: p.t, w: profileAt(pf, p.t) }); pf.sort((a, b) => a.t - b.t); draw(); save(true);
@@ -343,7 +352,7 @@ function profileEditor(m: Modifier, each: (fn: (x: Modifier) => void) => void) {
   const presets = select('', [{ v: '', l: 'Preset…' }, ...Object.keys(SPINE_PROFILES).map(k => ({ v: k, l: k }))], v => { if (!v) return; L = parseProfile(SPINE_PROFILES[v]); if (R) R = parseProfile(SPINE_PROFILES[v]); draw(); save(true); });
   const sides = checkbox(!!R, 'Shape each side separately', v => { R = v ? L.map(q => ({ ...q })) : null; draw(); save(true); });
   const nb = bodyParts(m.p).filter(o => o && o.prof !== undefined).length;
-  const kids: HTMLElement[] = [h('div', { class: 'field-label' }, 'Width along the spine (double-click: add point · Alt+click: remove)'), svg as unknown as HTMLElement, h('div', { class: 'row' }, presets, sides)];
+  const kids: HTMLElement[] = [h('div', { class: 'field-label' }, 'Width along the spine (double-click: add point · Alt+click: remove · right-click: curve type)'), svg as unknown as HTMLElement, h('div', { class: 'row' }, presets, sides)];
   if (nb) kids.push(h('div', { class: 'row' }, h('span', { class: 'fx-empty' }, `${nb} branch${nb > 1 ? 'es have' : ' has'} its own shape`), h('button', { class: 'mini-btn', onclick: () => { each(x => { const parts = bodyParts(x.p).map(o => { const { prof, prof2, ...rest } = o || {}; void prof; void prof2; return rest; }); x.p.subs = JSON.stringify(parts); }); commit('Branches follow the trunk'); renderProps(); } }, 'Use trunk shape')));
   return h('div', { class: 'prof-ed' }, ...kids);
 }

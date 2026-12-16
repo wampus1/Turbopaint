@@ -874,6 +874,7 @@ stage.addEventListener('pointerdown', pinStageRect((e: PointerEvent) => {
     cursorUpdate();
     return;
   }
+  if (e.button === 2 && preRight.some(f => f(ev))) { e.preventDefault(); stage.releasePointerCapture?.(e.pointerId); rightClaimedAt = performance.now(); return; }
   if (e.button === 2) {
     // right button: the project wheel (the classic menu is one of its slices); off in Preferences: the menu
     if (store.prefs.radialRight !== false && wheelHooks.project) { e.preventDefault(); stage.releasePointerCapture?.(e.pointerId); wheelHooks.project(e.clientX, e.clientY, ev); }
@@ -989,6 +990,11 @@ let onionProvider: (() => string) | null = null;
 export function setOnionProvider(fn: () => string) { onionProvider = fn; }
 /** Handlers that may claim a pointerdown before the active tool (e.g. dragging a guide). */
 export const preDown: ((e: PEvt) => boolean)[] = [];
+/** Handlers that may claim a right-click before the project wheel / context menu (e.g. a handle's own menu). */
+export const preRight: ((e: PEvt) => boolean)[] = [];
+let rightClaimedAt = -1e9;
+/** True just after a right-click was claimed by a handle (the context menu that follows should not open). */
+export const rightClaimed = () => performance.now() - rightClaimedAt < 600;
 export const isPressed = () => !!pressed;
 
 window.addEventListener('keydown', e => {

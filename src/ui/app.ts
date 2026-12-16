@@ -4,7 +4,7 @@ import { fastJSON } from '../fastjson';
 import { store } from '../store';
 import { I } from './icons';
 import { tools, toolOrder } from '../tools/tool';
-import { stage, fit, zoomAt, zoomTo, posListeners, overlayExtras, hitTest, isPressed, cursorUpdate, requestOverlay, renderDoc, stageRect, stageLocal, viewRotation, wheelHooks } from '../canvas';
+import { stage, fit, zoomAt, zoomTo, posListeners, overlayExtras, hitTest, isPressed, cursorUpdate, requestOverlay, renderDoc, stageRect, stageLocal, viewRotation, wheelHooks, rightClaimed } from '../canvas';
 import { isRecording, actionsList, commands, run, shortcutFor, keysFor, keyLabel, eventKey, cmdMap, rebuildKeyIndex, applyPaintsToSelection, registerToolCommands, KEYMAP_PRESETS, applyKeymapPreset } from '../commands';
 import { paintCss, paintPicker } from './colorpicker';
 import { toast } from '../ops';
@@ -709,8 +709,13 @@ export function buildApp(root: HTMLElement) {
           h('div', { class: 'mgroup', 'data-tip': 'Width along the spine (edit it later with the diamond handles)' }, lbl('Shape'), select(so.spineProfile || 'Tail', Object.keys(SPINE_PROFILES).map(k => ({ v: k, l: k })), v => { so.spineProfile = v; store.savePrefs(); })),
           h('div', { class: 'mgroup' }, lbl('Ends'), segmented(so.spineEnds || 'round', [{ v: 'round', l: 'Round' }, { v: 'pointed', l: 'Point' }, { v: 'flat', l: 'Flat' }], v => { so.spineEnds = v; store.savePrefs(); })),
           h('div', { class: 'mgroup' }, lbl('Smoothing'), slider(so.spineSmooth ?? 0.5, 0, 1, 0.05, v => { so.spineSmooth = v; store.savePrefs(); }, 'short')),
+          h('div', { class: 'mgroup', 'data-tip': 'Starting on or next to a body of a similar colour: carry on from the end of one of its centrelines, or grow a branch from its side' }, lbl('Join'),
+            select(so.spineJoin || 'auto', [{ v: 'auto', l: 'Extend or branch' }, { v: 'branch', l: 'Branch only' }, { v: 'off', l: 'Off (new body)' }], v => { so.spineJoin = v; store.savePrefs(); })),
+          h('div', { class: 'mgroup', 'data-tip': 'Join bodies of any colour, not only similar ones' }, checkbox(!!so.spineJoinAny, 'Any colour', v => { so.spineJoinAny = v; store.savePrefs(); })),
+          h('div', { class: 'mgroup', 'data-tip': 'A branch is never wider than the body where it comes out' }, checkbox(so.spineFit !== false, 'Fit branches', v => { so.spineFit = v; store.savePrefs(); })),
+          h('div', { class: 'mgroup', 'data-tip': 'With a pen: the pressure along the stroke sets the width' }, checkbox(!!so.spinePressure, 'Pressure', v => { so.spinePressure = v; store.savePrefs(); })),
           h('div', { class: 'mgroup' }, checkbox(!!so.spineOutline, 'Outline', v => { so.spineOutline = v; store.savePrefs(); })),
-          hintEl('Start on a body of the same colour to join it · Alt+click a body to add a width point')]; break;
+          hintEl('Diamonds: drag for width (Shift: one side, Ctrl: width only), right-click for more · Circles: move the spine')]; break;
       }
       case 'pencil': kids = [sizeCtl('pencilWidth', I.pencil),
         h('div', { class: 'mgroup' }, lbl('Smoothing'), slider(o.pencilSmoothing, 0, 1, 0.05, v => set('pencilSmoothing', v), 'short')),
@@ -873,6 +878,7 @@ export function buildApp(root: HTMLElement) {
   };
   stage.addEventListener('contextmenu', e => {
     e.preventDefault();
+    if (rightClaimed()) return; // a handle's own menu is open
     if (store.prefs.radialRight !== false) return; // the right button opened the project wheel
     const q = stageLocal(e.clientX, e.clientY);
     const id = hitTest(q.x, q.y, { near: true });

@@ -71,11 +71,21 @@ Your work autosaves to the browser (IndexedDB) and comes back when you reload. *
 
 **Pro tools (borrowed from Illustrator, Inkscape, Affinity, Figma, Procreate and Aseprite)**
 - **Shape Builder** (Shift+M): drag across the highlighted regions of overlapping shapes to merge them. Alt-drag carves regions away. It works on the selection, or on every shape when fewer than two are selected. The new shape keeps the full style of the shape you started on, including its outline, effects and shading.
-- **Spine Body tool** (Shift+B): draw a centreline and get a filled, tapered body around it, for limbs, necks, tails, horns, tentacles and branches. Choose the width, a shape (Limb, Tail, Horn, Neck, Tentacle, Even, Bulge) and the ends in the mode bar.
+- **Spine Body tool** (Shift+B): draw a centreline and get a filled, tapered body around it, for limbs, necks, tails, horns, tentacles and branches. Choose the width, a shape (Limb, Tail, Horn, Neck, Tentacle, Claw, Leaf, Club, Even, Bulge) and the ends in the mode bar.
   - The body stays live: reshape, puppet-warp or smooth the line and the body follows.
-  - Selected bodies show diamond width handles along the spine: drag one to change the width there, Alt+click the body to add one, Alt+click a handle to remove it.
-  - A spine started on a body of the same colour joins it as a **branch**, keeping the tool's own width and shape (a thin horn growing out of a thick head). Every branch has its own width handles; dragging one gives that branch its own shape.
-  - **Width profile editor** (Appearance → Shape modifiers → Spine Body): drag the points on a graph of the body's width, double-click to add one, Alt+click to remove one, or pick a preset. *Shape each side separately* gives the right side its own profile, for asymmetric shapes like a skull with a jaw or a curved blade. Those bodies get a second (blue) set of handles on the canvas.
+  - **Works off existing bodies.** Hover near a body of the same colour and the tool shows what a drag will do:
+    - Start at or just beyond one of its **ends** to **extend** that part. The new stretch carries on smoothly from the end's direction and width, and a tapering end (a pointed tail) keeps its taper at the new tip.
+    - Start beside or on it anywhere else to grow a **branch** out of it, rooted on its centreline so there's no seam.
+    - The drag preview shows the finished shape, labelled *Extend* or *Branch*.
+    - Mode bar: *Join* (Extend or branch / Branch only / Off), *Any colour* (join bodies of other colours too), *Fit branches* (a branch is never wider than the body where it grows), and *Pressure* (pen pressure sets the width along the stroke).
+  - The outline stays clean at any width: tight bends get a rounded outer corner, and the inner side no longer folds into blobs or loops.
+  - Selected bodies show diamond width handles along the spine:
+    - Drag one to change the width there and slide it along the spine. *Ctrl*-drag changes only the width; *Shift*-drag changes only that side (the body gets separate side profiles).
+    - Alt+click the body to add a handle, Alt+click a handle to remove it.
+    - **Right-click a handle** for more: the curve into the next point (Smooth, Straight, Round, Hollow), set an exact width, pinch to a point, even it out with its neighbours, add a point before or after, copy this side to the other or shape the sides separately, flip the profile end to end, and the part's ends and overall width.
+    - With the Spine tool, the spine's inner points show as circles: drag one to bend the spine, Alt+click to remove it.
+  - Every branch has its own width handles; dragging one gives that branch its own shape.
+  - **Width profile editor** (Appearance → Shape modifiers → Spine Body): drag the points on a graph of the body's width, double-click to add one, Alt+click to remove one, right-click one to set its curve type or pinch it, or pick a preset. *Shape each side separately* gives the right side its own profile, for asymmetric shapes like a skull with a jaw or a curved blade. Those bodies get a second (blue) set of handles on the canvas.
   - **Blend where parts meet** rounds the creases where a body's parts join, so they flow into each other instead of overlapping. The rounding is worked out only around each join and is only ever added to the outline, so thin points elsewhere (claws, horns, a pointed tail) are never rounded off or broken. Two parts meet with the smaller of their blends, and never more than the thinner part's width allows.
   - **Each part** (under the profile editor, for bodies with more than one centreline): pick a part, then set:
     - *Blend where it meets*: its own blend, or *Crisp* (0) to keep it sharp where it joins.
