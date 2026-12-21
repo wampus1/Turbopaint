@@ -4,7 +4,7 @@ import { registerTool, PEvt, Tool } from './tool';
 import { store } from '../store';
 import { I } from '../ui/icons';
 import { hitTest, requestOverlay, lastPointer } from '../canvas';
-import { brushCursor, sp, traditional } from './helpers';
+import { brushCursor, sp, traditional, label } from './helpers';
 import { paper, fromPaper, toPaper, itemSub, mul, inv, Pt, subBounds, rectsIntersect, transformSub, subToD, simplifyTo, translate as translateM, rotateM, scaleM } from '../geom';
 import type { Mat, PNode, Effect } from '../model';
 import { PathItem, Item, GroupItem, newPath, solid, NONE, uid, newGroup, SubPath, cloneItem } from '../model';
@@ -481,10 +481,16 @@ export const brushTool: Tool = {
       if (isStampTip()) s += stampPreview(mirrored(pts));
       else for (const m of mirrored(pts)) s += `<path d="${polyD(outline(nibPts(m), sz(o.brushSize), brushOpts()))}" class="ov-stroke" style="fill:${previewColor()}${softCss()}"/>`;
     }
-    return s + stabOverlay() + brushCursor(sz(store.opts.brushSize), lastPointer);
+    return s + straightHint(lastEnd) + stabOverlay() + brushCursor(sz(store.opts.brushSize), lastPointer);
   },
 };
 let lastEnd: Pt | null = null;
+/** Holding Shift before clicking: where the straight line from the last stroke's end would go. */
+function straightHint(from: Pt | null): string {
+  if (drawing || !from || !lastPointer?.shift) return '';
+  const a = sp(from);
+  return `<line x1="${a.x}" y1="${a.y}" x2="${lastPointer.sx}" y2="${lastPointer.sy}" class="ov-guide" stroke-dasharray="5 4"/><circle cx="${a.x}" cy="${a.y}" r="3" class="ov-snap"/>`;
+}
 /**
  * Editable stroke: the brush leaves an outlined centre line with a width profile (from pen pressure / mouse
  * speed and the taper) instead of a filled shape, so it can be reshaped, re-thickened (Width tool) and
@@ -595,7 +601,7 @@ export const pencilTool: Tool = {
       const w = Math.max(1, sz(store.opts.pencilWidth) * store.view.zoom);
       for (const m of mirrored(pts)) s += `<path d="M${m.map(q => { const p = sp({ x: q[0], y: q[1] }); return `${p.x.toFixed(1)} ${p.y.toFixed(1)}`; }).join('L')}" fill="none" stroke="${previewColor(true)}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" opacity="0.8"/>`;
     }
-    return s + stabOverlay() + brushCursor(sz(store.opts.pencilWidth), lastPointer);
+    return s + straightHint(pencilEnd) + stabOverlay() + brushCursor(sz(store.opts.pencilWidth), lastPointer);
   },
 };
 
@@ -1218,7 +1224,11 @@ export const knifeTool: Tool = {
   },
   overlay() {
     if (!drawing || pts.length < 1) return '';
-    return `<path d="M${pts.map(p => { const s = sp({ x: p[0], y: p[1] }); return `${s.x} ${s.y}`; }).join('L')}" class="ov-knife"/>`;
+    let s = `<path d="M${pts.map(p => { const s = sp({ x: p[0], y: p[1] }); return `${s.x} ${s.y}`; }).join('L')}" class="ov-knife"/>`;
+    // back at the start: letting go here cuts the loop out as its own piece
+    const p0 = pts[0], pn = pts[pts.length - 1];
+    if (pts.length > 8 && Math.hypot(pn[0] - p0[0], pn[1] - p0[1]) * store.view.zoom < 14) { const q = sp({ x: p0[0], y: p0[1] }); s += `<circle cx="${q.x}" cy="${q.y}" r="8" class="ov-end to"/>` + label(q.x, q.y + 20, 'cut out'); }
+    return s;
   },
 };
 let knifeShift = false;
@@ -1452,6 +1462,18 @@ void mul;
 
 // a held-still press that turned into the tool wheel: drop the stroke that had begun
 for (const t of [brushTool, pencilTool, patternBrushTool, shadeTool, sprayTool, eraserTool, knifeTool, smoothTool]) t.cancel ??= () => { drawing = false; pts = []; dots = []; clearInterval(sprayTimer); shadeTarget = null; patTarget = null; requestOverlay(); };
+/**
+ * Esc mid-stroke (or the hold-for-wheel gesture): the stroke in progress is dropped. The live preview is all
+ * that existed; the canvas reverts any live geometry edits (the Smooth tool's) afterwards.
+ */
+function cancelStroke() {
+  drawing = false; pts = []; dots = []; insideT = null; lazy = null;
+  clearInterval(sprayTimer); sprayPos = null;
+  smoothTargets = []; smoothPick = false; smoothMoved = false; smoothLast = null;
+  shadeTarget = null; patTarget = null;
+  requestOverlay();
+}
+for (const t of [brushTool, pencilTool, patternBrushTool, shadeTool, sprayTool, eraserTool, knifeTool, smoothTool]) if (!t.cancel) t.cancel = cancelStroke;
 registerTool(brushTool);
 registerTool(pencilTool);
 registerTool(patternBrushTool);

@@ -52,7 +52,7 @@ function widthHit(e: PEvt): WHit | null {
 }
 registerTool({
   id: 'width', label: 'Width', key: 'shift+w', icon: I.widthTool, cursor: 'crosshair',
-  hint: 'Drag across an outlined path to make it thicker or thinner at that spot · Shift+drag changes only that side · Alt+click a width point to remove it · Presets are under Appearance → Width profile',
+  hint: 'Drag across an outlined path to make it thicker or thinner at that spot · Shift+drag changes only that side · Alt+click a width point to remove it, double-click to reset it · Presets are under Appearance → Width profile',
   hover(e) { const h = widthHit(e); if (JSON.stringify(h) !== JSON.stringify(wHover)) { wHover = h; requestOverlay(); } },
   down(e) {
     const hit = widthHit(e); if (!hit) return;
@@ -95,6 +95,16 @@ registerTool({
     return s;
   },
   deactivate() { wHover = null; wDrag = null; },
+  cancel() { wDrag = null; },
+  // double-click a width point: back to the path's normal width there
+  dblclick(e) {
+    const hit = widthHit(e); if (!hit) return;
+    const it = store.get(hit.id) as PathItem; if (!it?.wp) return;
+    const q = it.wp.find(v => Math.abs(v.t - hit.t) < 0.035); if (!q) return;
+    q.w = 1; delete q.l; delete q.r;
+    if (it.wp.every(v => v.w === 1 && v.l === undefined && v.r === undefined)) delete it.wp;
+    store.commit('Reset width');
+  },
 });
 
 // ======================= Shape Builder =======================
@@ -202,4 +212,5 @@ registerTool({
     return s;
   },
   deactivate() { sbHover = null; sbRegions = []; sbPreview = null; },
+  cancel() { sbStart = null; sbRegions = []; sbPreview = null; requestOverlay(); },
 });

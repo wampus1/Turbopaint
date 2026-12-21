@@ -918,6 +918,17 @@ function armHold(ev: PEvt, e: PointerEvent) {
   const delay = Math.max(200, Math.min(1500, store.prefs.radialDelay || 380));
   hold = { timer: window.setTimeout(fireHold, delay), x: e.clientX, y: e.clientY, tool: store.tool, undo: store.historyLabels.undo.length, pointerId: e.pointerId };
 }
+/**
+ * Esc while the button is still down: whatever the drag was doing is called off (the tool forgets it and any
+ * live change is put back). True when there was a drag to cancel.
+ */
+export function abortPress(): boolean {
+  if (!pressed) return false;
+  const p = pressed; pressed = null; disarmHold();
+  if (!p.pan && !p.rot) { tools[p.tool]?.cancel?.(); store.revert(); }
+  cursorUpdate(); requestOverlay();
+  return true;
+}
 function disarmHold() { if (hold) { clearTimeout(hold.timer); hold = null; } }
 function fireHold() {
   const h = hold; hold = null; if (!h || !pressed) return;
@@ -1013,6 +1024,12 @@ window.addEventListener('keydown', e => {
 });
 window.addEventListener('keyup', e => {
   if (e.code === 'Space') { spaceDown = false; cursorUpdate(); requestOverlay(); }
+});
+// modifier previews (a Shift straight-line hint, an Alt eyedropper cursor) follow the keys without a mouse move
+for (const ev of ['keydown', 'keyup'] as const) window.addEventListener(ev, e => {
+  if (!lastPointer || pressed || (e.key !== 'Shift' && e.key !== 'Alt' && e.key !== 'Control')) return;
+  lastPointer.shift = e.shiftKey; lastPointer.alt = e.altKey; lastPointer.ctrl = e.ctrlKey || e.metaKey;
+  requestOverlay();
 });
 export function isTyping(e: Event) {
   const t = e.target as HTMLElement;

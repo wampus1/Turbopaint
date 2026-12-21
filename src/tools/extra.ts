@@ -3,11 +3,12 @@ import { registerTool, Tool } from './tool';
 import { store } from '../store';
 import { I } from '../ui/icons';
 import { requestOverlay, lastPointer, hitTest } from '../canvas';
-import { sp, label, fmt, angleStep } from './helpers';
+import { sp, label, fmt, angleStep, setCursor } from './helpers';
 import { Pt, inv, transformSub, itemSub, translate, mul, rotateM, scaleM } from '../geom';
 import { parseColor, rgbToHsv, hsvHex } from '../color';
 import { Item, PathItem, SubPath, Mat, Paint, cloneItem } from '../model';
 import { applyTransform, toast } from '../ops';
+import { outlinesOf } from '../hit';
 
 const near = (a: Pt, b: Pt, px = 8) => Math.hypot(a.x - b.x, a.y - b.y) * store.view.zoom < px;
 const toSelect = () => store.setTool('select');
@@ -30,6 +31,7 @@ registerTool({
   move(e) { rcDrag = rcSnap(e, e.ctrl); requestOverlay(); },
   up() { if (!rcDrag) return; store.page.rc = rcDrag; rcDrag = null; store.commit('Set rotation centre'); requestOverlay(); },
   hover() { requestOverlay(); },
+  cancel() { rcDrag = null; },
   dblclick() { delete store.page.rc; store.commit('Reset rotation centre'); requestOverlay(); },
   keydown(e) { if (e.key === 'Escape' || e.key === 'Enter') { toSelect(); return true; } return false; },
   overlay() {
@@ -67,8 +69,15 @@ function measureEnd(a: Pt, e: Pt & { shift: boolean; ctrl: boolean }): Pt {
 }
 registerTool({
   id: 'measure', label: 'Measure', key: '', icon: I.ruler, cursor: 'crosshair',
-  hint: 'Drag to measure distance and angle · The ends snap to points (Ctrl: free) · Shift snaps the angle · Esc: done',
-  down(e) { mPts = measurePoints(); const a = snapM(e); ms = { a, b: { ...a } }; measuring = true; },
+  hint: 'Drag to measure distance and angle · Drag either end of a measurement to adjust it · The ends snap to points (Ctrl: free) · Shift snaps the angle · Esc: done',
+  down(e) {
+    mPts = measurePoints();
+    // pressing on an end of the last measurement moves that end (the other end stays put)
+    if (ms && near(ms.b, e)) { measuring = true; return; }
+    if (ms && near(ms.a, e)) { ms = { a: ms.b, b: ms.a }; measuring = true; return; }
+    const a = snapM(e); ms = { a, b: { ...a } }; measuring = true;
+  },
+  hover(e) { setCursor(this as Tool, ms && (near(ms.a, e) || near(ms.b, e)) ? 'move' : 'crosshair'); },
   move(e) { if (ms && measuring) { ms.b = measureEnd(ms.a, e); requestOverlay(); } },
   up() { measuring = false; mPts = []; requestOverlay(); },
   keydown(e) { if (e.key === 'Escape') { ms = null; toSelect(); return true; } return false; },
@@ -87,7 +96,7 @@ registerTool({
 interface PuppetItem { id: string; sub: SubPath[]; P: Mat }
 let pins: { o: Pt; c: Pt }[] = [];
 let pItems: PuppetItem[] = [];
-let pDrag = -1, pMoved = false;
+let pDrag = -1, pMoved = false, pDragFrom: Pt | null = null;
 function puppetBegin() {
   pins = []; pItems = []; pDrag = -1;
   const visit = (it: Item) => {
@@ -151,14 +160,14 @@ registerTool({
       puppetBegin(); if (pItems.length) toast('Now click to place pins, then drag one'); return;
     }
     pDrag = pins.findIndex(p => near(p.c, e));
+    // every press starts from the shape as it is now (the warp so far, or after an undo): re-base it
+    for (const e2 of pItems) { const it = store.get(e2.id) as PathItem | null; if (it) e2.sub = transformSub(itemSub(it), store.worldMatrix(it.id)); }
+    for (const p of pins) p.o = { ...p.c };
     if (pDrag < 0) {
-      // a new pin rests on the current (warped) shape: re-base the warp so far, then add it
-      for (const e2 of pItems) { const it = store.get(e2.id) as PathItem | null; if (it) e2.sub = transformSub(itemSub(it), store.worldMatrix(it.id)); }
-      for (const p of pins) p.o = { ...p.c };
       pins.push({ o: { x: e.x, y: e.y }, c: { x: e.x, y: e.y } });
       requestOverlay(); return;
     }
-    pMoved = false;
+    pMoved = false; pDragFrom = { ...pins[pDrag].c };
   },
   move(e) {
     if (pDrag < 0) return;
@@ -167,6 +176,8 @@ registerTool({
   },
   up() { if (pDrag >= 0 && pMoved) store.commit('Puppet warp'); pDrag = -1; },
   dblclick(e) { const i = pins.findIndex(p => near(p.c, e)); if (i >= 0) { pins.splice(i, 1); requestOverlay(); } },
+  cancel() { if (pDrag >= 0 && pDragFrom) pins[pDrag].c = pDragFrom; pDrag = -1; pMoved = false; },
+  hover(e) { setCursor(this as Tool, pins.some(p => near(p.c, e)) ? 'move' : 'crosshair'); },
   keydown(e) { if (e.key === 'Escape' || e.key === 'Enter') { toSelect(); return true; } return false; },
   overlay() {
     return pins.map((p, i) => { const q = sp(p.c); return `<circle cx="${q.x}" cy="${q.y}" r="6" class="ov-handle" style="${i === pDrag ? 'fill:var(--accent)' : ''}"/><circle cx="${q.x}" cy="${q.y}" r="2" class="ov-segdot"/>`; }).join('');
@@ -184,8 +195,12 @@ const vary = (it: Item, deg: number) => {
 let stampSrc: Item[] = [];
 let stampB: { x: number; y: number; w: number; h: number } | null = null;
 let stampLast: Pt | null = null, stampIds: string[] = [];
+let stampGhost: Pt[][] = []; // the stamp's outline (page space, around its own centre) for the cursor preview
 function stampTake() {
   stampSrc = store.selected().map(i => JSON.parse(JSON.stringify(i)));
+  stampGhost = [];
+  let n = 0;
+  for (const id of store.selection) for (const o of outlinesOf(id)) { if ((n += o.pts.length) > 4000) break; stampGhost.push(o.pts.map(q => ({ x: q.x, y: q.y }))); }
   stampB = store.selectionBounds();
   if (!stampB) stampSrc = [];
 }
@@ -228,6 +243,12 @@ registerTool({
   overlay() {
     if (!stampB || !lastPointer) return '';
     const z = store.view.zoom, w = stampB.w * z, h = stampB.h * z;
+    if (stampGhost.length) {
+      // the stamp's own outline where it would land
+      const cx = stampB.x + stampB.w / 2, cy = stampB.y + stampB.h / 2;
+      const d = stampGhost.map(pl => 'M' + pl.map(q => `${(lastPointer!.sx + (q.x - cx) * z).toFixed(1)} ${(lastPointer!.sy + (q.y - cy) * z).toFixed(1)}`).join('L')).join('');
+      return `<path d="${d}" class="ov-hover"/>`;
+    }
     return `<rect x="${lastPointer.sx - w / 2}" y="${lastPointer.sy - h / 2}" width="${w}" height="${h}" class="ov-marquee"/>`;
   },
 } as Tool);

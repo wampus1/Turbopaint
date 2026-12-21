@@ -8,7 +8,7 @@ import * as pat from './ui/patterns';
 const art = () => import('./ui/artops');
 import * as sym from './ui/symbols';
 import * as anim from './ui/anim';
-import { fit, zoomAt, zoomTo, zoomToRect, isTyping, requestOverlay, setViewRotation, viewRotation } from './canvas';
+import { fit, zoomAt, zoomTo, zoomToRect, isTyping, requestOverlay, setViewRotation, viewRotation, abortPress } from './canvas';
 import { tools, KEvt } from './tools/tool';
 import { nudgeStep } from './tools/helpers';
 import { drawSub } from './modifiers';
@@ -443,6 +443,7 @@ window.addEventListener('keydown', e => {
   const t = tools[store.tool];
   const ke: KEvt = { key: e.key, shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey || e.metaKey, raw: e };
   if (t?.keydown?.(ke)) { e.preventDefault(); requestOverlay(); return; }
+  if (e.key === 'Escape' && abortPress()) { e.preventDefault(); return; }
   if (!keyIndex) rebuildKeyIndex();
   const id = keyIndex!.get(k);
   if (!id) return;

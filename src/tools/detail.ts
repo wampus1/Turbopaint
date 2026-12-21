@@ -313,6 +313,7 @@ registerTool({
     if (horizonDrag) { horizonDrag = null; store.commit('Eye level'); }
   },
   dblclick(e) { const i = vpAt(e.sx, e.sy); if (i >= 0) removeVanishingPoint(i); },
+  cancel() { vpDrag = null; originDrag = false; horizonDrag = null; queueMicrotask(() => store.emit('opts')); },
   keydown(e) {
     if ((e.key === 'Delete' || e.key === 'Backspace') && vpSel >= 0 && persp()?.vps[vpSel]) { removeVanishingPoint(vpSel); return true; }
     if (e.key === 'Escape' && vpSel >= 0) { vpSel = -1; requestOverlay(); store.emit('opts'); return true; }

@@ -115,10 +115,19 @@ registerTool({
   },
   deactivate() { finishText(); boxDrag = null; },
   cancel() { boxDrag = null; },
+  // existing text under the pointer is outlined: a click there edits it instead of starting new text
+  hover(e) { const id = editing ? null : hitTest(e.sx, e.sy, { deep: true, near: true }); const t = id && store.get(id)?.type === 'text' ? id : null; if (t !== textHover) { textHover = t; requestOverlay(); } },
+  leave() { textHover = null; },
   overlay() {
+    if (!boxDrag && textHover && !editing) {
+      const b = store.bounds(textHover); if (!b) return '';
+      const a = store.worldToScreen({ x: b.x, y: b.y }), c = store.worldToScreen({ x: b.x + b.w, y: b.y + b.h });
+      return `<rect x="${Math.min(a.x, c.x) - 3}" y="${Math.min(a.y, c.y) - 3}" width="${Math.abs(c.x - a.x) + 6}" height="${Math.abs(c.y - a.y) + 6}" class="ov-hover"/>`;
+    }
     if (!boxDrag) return '';
     const a = store.worldToScreen(boxDrag.a), b = store.worldToScreen(boxDrag.b);
     return `<rect x="${Math.min(a.x, b.x)}" y="${Math.min(a.y, b.y)}" width="${Math.abs(b.x - a.x)}" height="${Math.max(Math.abs(b.y - a.y), store.opts.textSize * store.view.zoom)}" class="ov-marquee"/>`;
   },
 });
+let textHover: string | null = null;
 let boxDrag: { a: { x: number; y: number }; b: { x: number; y: number } } | null = null;

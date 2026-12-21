@@ -474,6 +474,8 @@ export const directTool: Tool = {
       requestOverlay();
       return;
     }
+    // clicking a point to select it never nudges or snaps it: the drag starts after a few pixels
+    if (drag.k === 'nodes' && !drag.moved && Math.hypot(e.sx - sp(drag.start).x, e.sy - sp(drag.start).y) < 3) return;
     drag.live.reset();
     if (drag.k === 'nodes') {
       // points follow the pointer exactly: no grid / object snapping while reshaping

@@ -438,3 +438,29 @@ Perspective Guides (Shift+P) helps with 1-, 2- and 3-point perspective. It works
 - **Repeats:** the repeat preview is drawn faded *under* the tile, so it never covers what you're editing.
 - **Pattern layers:** **+** opens a chooser with your own patterns first (named after their costume), then the built-in ones, plus *Draw a new pattern* and *From selection*.
 - **Imported images:** pictures now keep their size at every zoom and their selection box matches them. Before, an image was sized as a percentage of whichever canvas chunk it was drawn in.
+
+### Tool polish
+- **Esc cancels any drag:** with the button still held, Esc calls off what the drag was doing: a brush stroke, a smoothing pass, a shape, a gradient, a moved vanishing point, and so on. Nothing is added to the history.
+- **Select**
+  - A click with a few pixels of mouse jitter no longer nudges the object.
+  - Alt+click without dragging no longer leaves a hidden copy on top. Esc during an Alt+drag takes the copy back instead of keeping it.
+  - Very small objects can be dragged by their middle. Before, the scale handles covered them completely.
+  - A press on a handle that doesn't move adds no empty Scale/Rotate step to the history.
+- **Reshape:** clicking a point to select it no longer moves it slightly or snaps it onto a neighbour. The drag starts after 3 pixels.
+- **Brush / Pencil:** hold Shift to see a dashed preview of the straight line from the last stroke's end before you click.
+- **Rectangle, Ellipse, Polygon, Star, Line**
+  - Hold Space while dragging to move the shape instead of resizing it.
+  - A plain click makes nothing at any zoom. Before, a twitch at low zoom left a tiny shape.
+- **Pen**
+  - Ctrl+Z while placing points removes the last point, like Backspace.
+  - Hovering the first point shows *close shape*.
+- **Eyedropper:** rest the pointer to see a swatch by the cursor. The top half is the colour you'd pick and the bottom half is the current Fill, with the hex value below.
+- **Knife:** coming back to the start of a stroke shows *cut out*, so you know letting go cuts out the loop.
+- **Text:** existing text is outlined on hover, so you can see that a click will edit it.
+- **Blend:** a shape that's already selected counts as the first click. Esc starts over.
+- **Width:** double-click a width point to reset it to the normal width.
+- **Measure:** drag either end of the last measurement to adjust it.
+- **Puppet Warp**
+  - Pins show a move cursor.
+  - After an undo, the next drag starts from the shape as it is now, instead of jumping back to the undone warp.
+- **Stamp:** the cursor preview is the stamp's own outline, not a box.

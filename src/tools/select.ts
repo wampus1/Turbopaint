@@ -12,7 +12,7 @@ import { editText } from './text';
 import { editSymbol } from '../ui/symbols';
 
 type Mode =
-  | { k: 'move'; start: Pt; live: TransformPreview; b0: Rect; dup: boolean }
+  | { k: 'move'; start: Pt; live: TransformPreview; b0: Rect; dup: boolean; orig: string[]; go: boolean }
   | { k: 'scale'; h: string; start: Pt; live: TransformPreview; b0: Rect }
   | { k: 'rotate'; start: Pt; live: TransformPreview; b0: Rect; c: Pt; ang: number; base: number; angles: number[] }
   | { k: 'marquee'; start: Pt; cur: Pt; add: boolean; lasso?: Pt[] }
@@ -55,8 +55,12 @@ function hitHandle(e: PEvt): { k: 'scale'; h: string } | { k: 'rotate' } | null 
   const r = rectScreen(b);
   const top = { x: r.x + r.w / 2, y: r.y - 24 };
   if (Math.hypot(e.sx - top.x, e.sy - top.y) < 9) return { k: 'rotate' };
+  // on a small selection the handles would cover the whole object: there, a press inside the box moves it
+  const small = r.w < 28 || r.h < 28;
+  const inside = e.sx > r.x + 1 && e.sx < r.x + r.w - 1 && e.sy > r.y + 1 && e.sy < r.y + r.h - 1;
   for (const h of HANDLES) {
     const p = sp(handlePos(b, h));
+    if (small && inside && hitTest(e.sx, e.sy, { near: true })) break;
     if (Math.abs(e.sx - p.x) < 7 && Math.abs(e.sy - p.y) < 7) {
       if ((h === 'n' || h === 's') && r.w < 22) continue;
       if ((h === 'e' || h === 'w') && r.h < 22) continue;
@@ -198,10 +202,11 @@ export const selectTool: Tool = {
       if (e.shift) { store.toggle(id); if (!store.selection.includes(id)) { mode = null; return; } }
       else if (!store.selection.includes(id)) store.select([id]);
       let ids = store.selection;
+      const orig = ids.slice();
       const dup = e.alt;
       const b = store.selectionBounds()!;
       if (dup) { ids = duplicateInPlace(ids); store.selection = ids; store.live(); }
-      mode = { k: 'move', start: e, live: new TransformPreview(ids), b0: b, dup };
+      mode = { k: 'move', start: e, live: new TransformPreview(ids), b0: b, dup, orig, go: false };
       return;
     }
     if (!e.shift) store.deselect();
@@ -255,6 +260,8 @@ export const selectTool: Tool = {
       return;
     }
     if (mode.k === 'move') {
+      // a few pixels of jitter while clicking doesn't move anything
+      if (!mode.go) { const s0 = sp(mode.start); if (Math.hypot(e.sx - s0.x, e.sy - s0.y) < 3) return; mode.go = true; }
       let dx = e.x - mode.start.x, dy = e.y - mode.start.y;
       if (e.shift) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }
       const b = mode.b0;
@@ -319,21 +326,18 @@ export const selectTool: Tool = {
       store.select(touching(rectCorners(r), scopeIds()), m.add);
       return;
     }
-    const moved = Math.hypot(e.sx - (sp(m.start).x), e.sy - (sp(m.start).y)) > 1;
     if (m.k === 'move') {
-      if (!moved && !m.dup) {
+      if (!m.go && m.dup) { m.live.reset(); undoDup(m); return; } // Alt+click without a drag: no hidden copy
+      if (!m.go) {
         m.live.reset();
         // plain click on an already-selected item inside a multi selection selects just it
         const id = hitTest(e.sx, e.sy, { near: true });
         if (id && !e.shift && store.selection.length > 1) store.select([id]);
         return;
       }
-      const dx = e.x - m.start.x, dy = e.y - m.start.y;
-      void dx; void dy;
       if (m.dup) store.lastDup = m.live.W;
       m.live.commit(m.dup ? 'Duplicate' : 'Move');
-    } else if (m.k === 'scale') m.live.commit('Scale');
-    else if (m.k === 'rotate') m.live.commit('Rotate');
+    } else if (m.k === 'scale' || m.k === 'rotate') { if (m.live.moved()) m.live.commit(m.k === 'scale' ? 'Scale' : 'Rotate'); else m.live.reset(); }
     store.emit('selection');
   },
   hover(e) {
@@ -359,7 +363,7 @@ export const selectTool: Tool = {
   },
   keydown(e) {
     if (e.key === 'Escape' && mode?.k === 'distort') { restoreDistort(mode); mode = null; requestOverlay(); return true; }
-    if (e.key === 'Escape' && mode && mode.k !== 'marquee' && mode.k !== 'radius' && mode.k !== 'pivot' && mode.k !== 'distort' && mode.k !== 'starIn' && mode.k !== 'textPath') { mode.live.reset(); const d = mode.k === 'move' && mode.dup; mode = null; if (d) store.commit('Duplicate'); else requestOverlay(); return true; }
+    if (e.key === 'Escape' && mode && mode.k !== 'marquee' && mode.k !== 'radius' && mode.k !== 'pivot' && mode.k !== 'distort' && mode.k !== 'starIn' && mode.k !== 'textPath') { mode.live.reset(); const m = mode; mode = null; info = ''; clearGuides(); if (m.k === 'move' && m.dup) undoDup(m); else requestOverlay(); return true; }
     if (e.key === 'Escape' && store.scope) { const g = store.scope; store.scope = null; store.select([g]); return true; }
     return false;
   },
@@ -428,6 +432,16 @@ export function selectionOverlay(rot: { b0: Rect; c: Pt; ang: number } | null = 
   return s;
 }
 void mul;
+
+/** Takes back the copies an Alt+drag made (cancelled, or a click that never became a drag). */
+function undoDup(m: Extract<Mode, { k: 'move' }>) {
+  for (const id of store.selection) {
+    const f = store.find(id); if (!f) continue;
+    f.parent.splice(f.index, 1 + clipRun(f.parent, f.index).length);
+  }
+  store.selection = m.orig.filter(id => store.get(id));
+  store.live(); store.emit('selection'); requestOverlay();
+}
 
 /** The selection's current angle, and the angles rotation snaps to (square, and other objects' angles). */
 function rotateSnaps(): { base: number; angles: number[] } {

@@ -68,10 +68,10 @@ function shapeTool(id: 'rect' | 'ellipse' | 'polygon' | 'star', lbl: string, key
   };
   const t: Tool = {
     id, label: lbl, key, icon, cursor: 'crosshair',
-    hint: id === 'polygon' ? 'Drag to draw · ↑/↓ while drawing: more/fewer sides · Shift: equal sides · Alt: from centre · Ctrl: no snapping'
+    hint: (id === 'polygon' ? 'Drag to draw · ↑/↓ while drawing: more/fewer sides · Shift: equal sides · Alt: from centre · Ctrl: no snapping'
       : id === 'star' ? 'Drag to draw · ↑/↓ while drawing: more/fewer points · ←/→: thinner/fatter star · Shift: equal sides · Alt: from centre'
       : id === 'rect' ? 'Drag to draw · ↑/↓ while drawing: rounder/sharper corners · Shift: square · Alt: from centre · Select a rectangle to drag its corner-radius dots'
-      : 'Drag to draw · Shift: circle · Alt: from centre · Ctrl: disable snapping',
+      : 'Drag to draw · Shift: circle · Alt: from centre · Ctrl: disable snapping') + ' · Hold Space while dragging to move it',
     keydown(e) {
       // adjust the shape while it is being drawn, like Illustrator's arrow keys
       if (!start || !e.key.startsWith('Arrow')) return false;
@@ -86,9 +86,16 @@ function shapeTool(id: 'rect' | 'ellipse' | 'polygon' | 'star', lbl: string, key
     },
     down(e) { start = snapPoint(e, [], e.ctrl); cur = start; alt = e.alt; shift = e.shift; flat = e.ctrl; },
     cancel() { start = cur = null; clearGuides(); },
-    move(e) { cur = snapPoint(e, [], e.ctrl); alt = e.alt; shift = e.shift; flat = e.ctrl; },
+    move(e) {
+      const nc = snapPoint(e, [], e.ctrl);
+      // hold Space while dragging to move the shape instead of resizing it
+      if (isSpaceDown() && start && cur) start = { x: start.x + nc.x - cur.x, y: start.y + nc.y - cur.y };
+      cur = nc; alt = e.alt; shift = e.shift; flat = e.ctrl;
+    },
     up() {
-      const it = build(); start = cur = null; clearGuides();
+      // a click (or a twitch) makes nothing, at any zoom
+      const tiny = !start || !cur || Math.hypot(cur.x - start.x, cur.y - start.y) * store.view.zoom < 3;
+      const it = tiny ? null : build(); start = cur = null; clearGuides();
       if (!it) return;
       // radial shapes keep live params only when drawn uniformly
       if (it.shape && (it.shape.k === 'polygon' || it.shape.k === 'star') && Math.abs(it.m[0] - it.m[3]) < 1e-6) { const s = it.m[0]; it.shape.r *= s; if (it.shape.k === 'star') it.shape.ir *= s; it.m = [1, 0, 0, 1, it.m[4], it.m[5]]; }
@@ -249,13 +256,15 @@ function connectLine(at: EndRef, to: Pt, join: EndRef | null) {
 }
 registerTool({
   id: 'line', label: 'Line', key: 'l', icon: I.line, cursor: 'crosshair',
-  hint: 'Drag to draw a line · Start or end on the end of another line to connect them into one object · Start or end on a shape to attach it (it follows the shape) · Shift snaps the angle · Alt draws from the centre · Arrowheads in the mode bar',
+  hint: 'Drag to draw a line · Start or end on the end of another line to connect them into one object · Start or end on a shape to attach it (it follows the shape) · Shift snaps the angle · Alt draws from the centre · Hold Space while dragging to move it · Arrowheads in the mode bar',
   down(e) {
     lAttach = store.opts.lineArrowEnd || store.opts.lineArrowStart ? null : nearEnd(e);
     lStart = lAttach ? lAttach.p : snapPoint(e, [], e.ctrl); lCur = lStart; lJoin = null;
     lOrigin = lStart; lConnA = lAttach ? null : attachTarget(e); lConnB = null;
   },
   move(e) {
+    // hold Space while dragging to move the whole line
+    if (isSpaceDown() && lOrigin && lCur && !lAttach) { const dx = e.x - lCur.x, dy = e.y - lCur.y; lOrigin = { x: lOrigin.x + dx, y: lOrigin.y + dy }; lStart = lOrigin; lCur = { x: e.x, y: e.y }; lConnA = null; return; }
     lJoin = store.opts.lineArrowEnd || store.opts.lineArrowStart ? null : nearEnd(e, lAttach);
     lCur = lJoin ? lJoin.p : e.shift && lStart ? snapAngle(lStart, e, angleStep()) : lStart && !e.ctrl ? perspectiveSnap(lStart, snapPoint(e, [], e.ctrl)) : snapPoint(e, [], e.ctrl);
     // Alt: the press point is the line's middle
@@ -266,7 +275,7 @@ registerTool({
   hover(e) { const h = nearEnd(e); if (JSON.stringify(h) !== JSON.stringify(lHoverEnd)) { lHoverEnd = h; requestOverlay(); } },
   cancel() { lStart = lCur = lOrigin = null; lAttach = lJoin = null; lConnA = lConnB = null; clearGuides(); },
   up() {
-    if (!lStart || !lCur || Math.hypot(lCur.x - lStart.x, lCur.y - lStart.y) < 0.5) { lStart = lCur = null; lAttach = lJoin = null; return; }
+    if (!lStart || !lCur || Math.hypot(lCur.x - lStart.x, lCur.y - lStart.y) * store.view.zoom < 3) { lStart = lCur = null; lAttach = lJoin = null; return; }
     // starting on empty space but ending on an end: extend that path backwards instead
     let at = lAttach, join = lJoin, to = lCur;
     if (!at && join) { at = join; join = null; to = lStart; }
@@ -351,7 +360,7 @@ function openEndAt(e: PEvt): { id: string; s: number; first: boolean } | null {
   return null;
 }
 let penDrag: { idx: number; start: Pt; alt: boolean; last?: Pt } | null = null;
-let penHover: Pt | null = null;
+let penHover: PEvt | null = null;
 let penPath0: { id: string | null; s?: number } | null = null;
 function penFinish(close: boolean) {
   if (!penPath) return;
@@ -390,7 +399,7 @@ registerTool({
   id: 'pen', label: 'Pen', key: 'p', icon: I.pen, cursor: 'crosshair',
   // mid-path, a held press is placing a point (and you may pause before dragging its handle): no wheel then
   holdOk() { return !penPath; },
-  hint: 'Click for corners, drag for curves (Curve mode: clicks make a smooth curve) · Hold Space while dragging to move the point · Backspace removes the last point · Start on the end of an open line to continue it · Click the first point to close · Enter/Esc finishes · Alt+drag breaks the handle · Shift snaps to 45°',
+  hint: 'Click for corners, drag for curves (Curve mode: clicks make a smooth curve) · Hold Space while dragging to move the point · Backspace or Ctrl+Z removes the last point · Start on the end of an open line to continue it · Click the first point to close · Enter/Esc finishes · Alt+drag breaks the handle · Shift snaps to 45°',
   down(e) {
     let p: Pt = snapPoint(e, [], e.ctrl);
     if (!penPath) {
@@ -442,7 +451,8 @@ registerTool({
   keydown(e) {
     if (!penPath) return false;
     if (e.key === 'Enter' || e.key === 'Escape') { penFinish(false); return true; }
-    if (e.key === 'Backspace' || e.key === 'Delete') { penPath.pts.pop(); if (!penPath.pts.length) penPath = null; requestOverlay(); return true; }
+    // Ctrl+Z while placing points takes back the last point (the path isn't in the history until it's finished)
+    if (e.key === 'Backspace' || e.key === 'Delete' || (e.ctrl && !e.shift && e.key.toLowerCase() === 'z')) { penPath.pts.pop(); if (!penPath.pts.length) penPath = null; requestOverlay(); return true; }
     return false;
   },
   deactivate() { penFinish(false); },
@@ -475,6 +485,8 @@ registerTool({
       }
       s += `<rect x="${q.x - 4}" y="${q.y - 4}" width="8" height="8" class="ov-node${i === 0 ? ' first' : ''}"/>`;
     });
+    // over the first point: a click here closes the shape
+    if (penHover && !penDrag && pts.length > 1) { const f = sp(pts[0]); if (Math.hypot(f.x - penHover.sx, f.y - penHover.sy) < 8) s += `<circle cx="${f.x}" cy="${f.y}" r="8" class="ov-end to"/>` + label(f.x, f.y + 20, 'close shape'); }
     return s;
   },
 });
@@ -795,8 +807,39 @@ export async function sampleVisible(pt: Pt): Promise<string | null> {
   // canvas pixels are premultiplied-free RGBA here; keep the alpha (e.g. a 50% shape over a transparent page)
   return toHex({ r: sr / sa, g: sg / sa, b: sb / sa, a: sa / (k * k) / 255 });
 }
+/*
+ * Hover preview: once the pointer rests for a moment, the colour under it is sampled and shown in a swatch by the
+ * cursor (top half: what you'd pick, bottom half: the current Fill), so you can aim before clicking.
+ */
+let eyeHover: { col: string | null; x: number; y: number } | null = null, eyeTimer = 0, eyeBusy = false;
+function eyeSample(e: PEvt) {
+  clearTimeout(eyeTimer);
+  eyeTimer = window.setTimeout(async () => {
+    if (eyeBusy || store.tool !== 'eyedropper' || !lastPointer) return;
+    const p = { x: lastPointer.x, y: lastPointer.y };
+    let col: string | null = null;
+    if (store.opts.eyedropVisible !== false && !lastPointer.shift) { eyeBusy = true; try { col = await sampleVisible(p); } finally { eyeBusy = false; } }
+    else {
+      const id = hitTest(lastPointer.sx, lastPointer.sy, { deep: true, includeLocked: true }); const it = id ? store.get(id) : null;
+      const pt = it && (it.type === 'path' || it.type === 'text') ? (lastPointer.shift ? it.stroke : it.fill) : null;
+      col = pt && pt.t !== 'none' ? basePaintColor(pt) : null;
+    }
+    eyeHover = { col, x: p.x, y: p.y }; requestOverlay();
+  }, 110);
+  void e;
+}
 registerTool({
   id: 'eyedropper', label: 'Eyedropper', key: 'i', icon: I.eyedropper, cursor: 'crosshair',
+  hover(e) { if (eyeHover && Math.hypot(eyeHover.x - e.x, eyeHover.y - e.y) * store.view.zoom > 2) { eyeHover = null; requestOverlay(); } eyeSample(e); },
+  leave() { clearTimeout(eyeTimer); eyeHover = null; },
+  deactivate() { clearTimeout(eyeTimer); eyeHover = null; },
+  overlay() {
+    if (!eyeHover || !lastPointer) return '';
+    const x = lastPointer.sx + 18, y = lastPointer.sy - 34, cur = store.fill.t === 'solid' ? store.fill.c : store.fill.t === 'none' ? null : basePaintColor(store.fill);
+    const half = (c: string | null, top: boolean) => `<path d="M${x} ${y + 14}${top ? `a14 14 0 0 1 28 0` : `a14 14 0 0 0 28 0`}Z" style="fill:${c ? c.slice(0, 7) : 'none'};fill-opacity:${c ? Math.max(0.15, parseInt(c.slice(7, 9) || 'ff', 16) / 255) : 0}"/>`;
+    return `<g style="pointer-events:none">${half(eyeHover.col, true)}${half(cur, false)}<circle cx="${x + 14}" cy="${y + 14}" r="14" style="fill:none;stroke:#fff;stroke-width:2"/><circle cx="${x + 14}" cy="${y + 14}" r="15.5" style="fill:none;stroke:#0006;stroke-width:1"/></g>`
+      + label(x + 14, y + 40, eyeHover.col ? eyeHover.col.slice(0, 7).toUpperCase() : 'nothing here');
+  },
   hint: 'Click to pick the colour you see (effects included; switch to the object\'s own paint in the mode bar) · Shift+click picks its outline · Alt+click applies to the selection · Ctrl+click copies its whole look (fill, outline, effects, opacity, blend) onto the selection',
   down(e) {
     const id = hitTest(e.sx, e.sy, { deep: true, includeLocked: true });
@@ -891,8 +934,10 @@ function blendPick(sx: number, sy: number): string | null {
 }
 registerTool({
   id: 'blend', label: 'Blend', key: 'w', icon: I.blend, cursor: 'crosshair',
-  hint: 'Click a shape, then hover another to preview the morph and click it to blend · With two shapes selected, Ctrl+Alt+B blends them · Change the steps later in Properties',
-  activate() { blendFirst = null; blendHover = null; },
+  hint: 'Click a shape (or start with one selected), then hover another to preview the morph and click it to blend · Esc starts over · With two shapes selected, Ctrl+Alt+B blends them · Change the steps later in Properties',
+  // a shape already selected counts as the first click
+  activate() { const s = store.selectedPaths(); blendFirst = s.length === 1 ? s[0].id : null; blendHover = null; },
+  keydown(e) { if (e.key === 'Escape' && blendFirst) { blendFirst = null; blendHover = null; requestOverlay(); return true; } return false; },
   hover(e) {
     const id = blendPick(e.sx, e.sy);
     const h = id && blendFirst && id !== blendFirst ? id : null;
