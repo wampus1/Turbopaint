@@ -89,7 +89,7 @@ export interface TextItem extends BaseItem {
   fill: Paint; stroke: Paint; sw: number;
   /** set along this path (its id), starting at this share of its length */ onPath?: string; pathStart?: number; /** text box width: lines wrap to fit (0 / unset: no wrapping) */ bw?: number;
 }
-export interface ImageItem extends BaseItem { type: 'image'; asset: string; w: number; h: number; pixelated?: boolean }
+export interface ImageItem extends BaseItem { type: 'image'; asset: string; w: number; h: number; pixelated?: boolean; /** a paint layer (Paint tool): its pixel size */ paint?: { w: number; h: number } }
 export interface GroupItem extends BaseItem { type: 'group'; children: Item[]; morph?: { a: string; b: string; steps: number; /** -1..1: steps bunch towards the first / second shape */ ease?: number; /** path the steps follow */ spine?: string } }
 /** A live instance of a symbol page: shows that page's artwork, so editing the page updates every instance. */
 export interface SymbolItem extends BaseItem { type: 'symbol'; page: string }

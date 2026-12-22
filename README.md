@@ -9,6 +9,7 @@ npm install
 npm run dev        # http://localhost:5173
 npm run build      # production build in dist/
 npm run typecheck
+npm test           # build, then run the regression tests in a headless browser
 ```
 
 ### Windows app (.exe)
@@ -464,3 +465,59 @@ Perspective Guides (Shift+P) helps with 1-, 2- and 3-point perspective. It works
   - Pins show a move cursor.
   - After an undo, the next drag starts from the shape as it is now, instead of jumping back to the undone warp.
 - **Stamp:** the cursor preview is the stamp's own outline, not a box.
+
+### PDF and Illustrator files
+- **Export PDF** (Export dialog → PDF, or File → Export PDF) writes every costume as a page, sized from the costume's print resolution.
+  - Shapes, outlines, gradients and dashes stay vector, so the PDF stays sharp and editable in other apps.
+  - Only what PDF can't describe becomes a picture, and only around that object: blurs and other effects, masks, blend modes and text.
+  - Choose *Flatten* in the dialog to make each page one picture instead.
+- **Import PDF / .ai** (File → Open or Import) turns each PDF page into a costume of editable shapes, keeping fills, outlines, line ends, dashes, transparency and gradients. A fill and outline written separately are joined back into one shape.
+  - Text and embedded pictures can't become shapes. When a page has any, the whole page is also added underneath as a hidden picture (Layers), so nothing is lost and it can be shown or traced.
+  - Illustrator files must be saved with *Create PDF Compatible File* turned on (the default).
+
+### Leaner toolbox
+- Related tools now share a slot, so the default toolbox has 14 buttons instead of 29 and every button keeps a comfortable size on small screens:
+  - Reshape / Smooth / Width
+  - Brush / Pattern Brush / Wet Brush / Paint
+  - Pencil / Spine
+  - Eraser / Knife
+  - Fill / Gradient
+  - Line / Pen
+  - Rectangle / Ellipse / Polygon / Star
+  - Shade / Colour Spot / Lasso Fill / Spray
+  - Shape Builder / Blend
+- A small corner mark shows a slot holds more tools. Hold the slot, right-click it, or click it again while it's active to choose another. The slot then shows the tool you picked.
+- Shortcut keys still reach every tool directly.
+- Right-click the toolbox → *Group related tools* turns this off. A customized toolbox (Customize toolbox…) always shows every tool you chose.
+
+### Pen tilt
+- With a pen that reports tilt (most Wacom, XP-Pen, Huion and Surface pens), the calligraphy nib turns with the pen, like a real broad-edged pen.
+- Shaped tips follow the pen's lean when *Follow stroke* is off.
+- Laying the pen over widens round brush strokes, like shading with the side of a pencil.
+- Turn it off under the brush's pressure options: *Pen tilt turns the nib and widens strokes*.
+
+### Paint (pixels)
+- **Paint tool** (Shift+J, in the Brush slot) is a pixel brush for soft, painterly work: build-up, blending, smudging. Modes:
+  - **Paint:** a soft round brush. Pen pressure sets the size and how much paint goes down. Overlaps within one stroke build up to the chosen Opacity.
+  - **Erase:** removes paint softly.
+  - **Smudge:** drags the paint along.
+  - **Blur:** softens what's under the brush.
+- Controls: *Hardness* (soft ↔ crisp edge), *Opacity* and Size ([ and ]). Alt+click picks the colour you see.
+- Strokes go into a **paint layer**, a picture object that can be moved, scaled, clipped, given effects, blended and exported like anything else.
+  - Strokes go to the selected picture (so imported photos can be painted on too), else the paint layer under the pointer.
+  - *New layer* starts a fresh one. Without any, the first stroke makes a page-sized paint layer at twice the page resolution.
+- Every stroke is one undo step.
+
+### Regression tests
+- `npm test` builds the app and runs `tests/cases.mjs` in a headless browser. The tests check what tools and commands actually do to the document:
+  - Flyouts and shortcut keys
+  - Shape tools, undo and redo
+  - Brush strokes and Esc cancelling a drag
+  - Select clicks and drags
+  - Pen tilt
+  - Paint, erase and undo, checked pixel by pixel
+  - PDF export and import round trip
+  - Save and reopen
+- `node tests/run.mjs paint` runs only the tests whose names match.
+- The tests need Playwright: `npm i --no-save playwright && npx playwright install chromium`. An installed Chrome or Edge works too.
+- GitHub runs them on every push (`.github/workflows/test.yml`).

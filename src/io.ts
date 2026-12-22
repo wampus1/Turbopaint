@@ -96,24 +96,25 @@ export async function openProject() {
   const w = window as any;
   if (w.showOpenFilePicker) {
     let hnd: any;
-    try { [hnd] = await w.showOpenFilePicker({ types: [{ description: 'TurboPaint drawing or image', accept: { 'application/json': ['.tpaint', '.json'], 'image/*': ['.svg', '.png', '.jpg', '.jpeg', '.webp', '.gif'] } }] }); } catch { return; }
+    try { [hnd] = await w.showOpenFilePicker({ types: [{ description: 'TurboPaint drawing or image', accept: { 'application/json': ['.tpaint', '.json'], 'image/*': ['.svg', '.png', '.jpg', '.jpeg', '.webp', '.gif'], 'application/pdf': ['.pdf', '.ai'] } }] }); } catch { return; }
     const f: File = await hnd.getFile();
     if (/\.(tpaint|json)$/i.test(f.name)) { try { loadProjectText(await f.text(), f.name); handles.set(f.name, hnd); } catch { toast('Could not open that file'); } }
     else await importFile(f);
     return;
   }
-  const [f] = await pickFile('.tpaint,.json,.svg,image/*');
+  const [f] = await pickFile('.tpaint,.json,.svg,.pdf,.ai,image/*');
   if (!f) return;
-  if (f.name.endsWith('.svg') || f.type === 'image/svg+xml' || f.type.startsWith('image/')) { await importFile(f); return; }
+  if (f.name.endsWith('.svg') || f.type === 'image/svg+xml' || f.type.startsWith('image/') || /\.(pdf|ai)$/i.test(f.name)) { await importFile(f); return; }
   try { loadProjectText(await readText(f), f.name); } catch { toast('Could not open that file'); }
 }
 
 // ---------- export ----------
-export type ExportFormat = 'png' | 'jpeg' | 'webp' | 'svg';
+export type ExportFormat = 'png' | 'jpeg' | 'webp' | 'svg' | 'pdf';
 export interface ExportOpts {
   format: ExportFormat; longEdge?: number; scale?: number; transparent: boolean; selectionOnly: boolean; pages: 'current' | 'all'; quality: number; padding: number;
   /** print export: size from the page's print setup at this DPI (overrides longEdge / scale) */ dpi?: number;
   /** print export: leave out the bleed (the final trimmed size) */ trim?: boolean;
+  /** PDF: one picture per page instead of vector shapes */ pdfFlat?: boolean;
 }
 export function exportBox(pageIdx: number, selectionOnly: boolean, padding = 0, trim = false) {
   const page = store.doc.pages[pageIdx];
@@ -146,6 +147,16 @@ export async function renderExport(pageIdx: number, o: ExportOpts, onProgress?: 
   return { blob, name: `${base}${tag}.${o.format === 'jpeg' ? 'jpg' : o.format}` };
 }
 export async function doExport(o: ExportOpts) {
+  if (o.format === 'pdf') {
+    // one PDF with a page per costume; vector shapes, effects as print-resolution pictures
+    try {
+      const { exportPDF } = await import('./pdf');
+      const r = await exportPDF({ pages: o.pages, dpi: o.dpi || 300, transparent: o.transparent, flatten: o.pdfFlat }, m => toast(m));
+      download(r.name, r.blob);
+      toast(`Exported PDF · ${r.report.pages} page${r.report.pages === 1 ? '' : 's'}${r.report.raster ? ` · ${r.report.raster} effect area${r.report.raster === 1 ? '' : 's'} as pictures` : ' · all vector'}`);
+    } catch (err) { console.error(err); toast('PDF export failed'); }
+    return;
+  }
   const idxs = o.pages === 'all' ? store.doc.pages.map((_, i) => i) : [store.pageIdx];
   const big = (i: number) => { const pg = store.doc.pages[i]; const b = exportBox(i, o.selectionOnly && !o.dpi, o.padding, !!o.trim); const s = exportSize(b, o, pg); return s.w * s.h > 16e6; };
   for (const i of idxs) {
@@ -166,6 +177,17 @@ export async function copyAsPNG() {
 export async function importFile(f: File, at?: { x: number; y: number }) {
   if (f.name.endsWith('.tpaint')) {
     try { store.loadDoc(JSON.parse(await readText(f))); } catch { toast('Invalid project'); }
+    return;
+  }
+  if (f.type === 'application/pdf' || /\.(pdf|ai)$/i.test(f.name)) {
+    // PDF and PDF-compatible Illustrator files: their drawing becomes editable shapes
+    try {
+      toast('Reading PDF…');
+      const { importPDF } = await import('./pdfimport');
+      const r = await importPDF(await f.arrayBuffer(), f.name.replace(/\.(pdf|ai)$/i, ''));
+      const left = r.skippedText + r.skippedImages;
+      toast(`Imported ${r.shapes} shape${r.shapes === 1 ? '' : 's'} from ${r.pages} page${r.pages === 1 ? '' : 's'}` + (left ? ` · text and pictures are in a hidden picture layer underneath (Layers)` : ''));
+    } catch (err) { console.error(err); toast(/\.ai$/i.test(f.name) ? 'Could not read that .ai file (save it from Illustrator with "Create PDF Compatible File" on)' : 'Could not read that PDF'); }
     return;
   }
   if (f.type === 'image/svg+xml' || f.name.endsWith('.svg')) { importSVG(await readText(f), f.name.replace(/\.svg$/i, '')); return; }

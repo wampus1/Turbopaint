@@ -82,13 +82,14 @@ add('file.new', 'New drawing…', 'File', ['mod+alt+n'], () => dlg.sizeDialog('n
 add('file.open', 'Open…', 'File', ['mod+o'], () => io.openProject());
 add('file.save', 'Save project', 'File', ['mod+s'], () => io.saveProject());
 add('file.saveAs', 'Save as…', 'File', ['mod+shift+s'], () => io.saveProject(true));
-add('file.import', 'Import image / SVG…', 'File', ['mod+i'], async () => { const fs = await io.pickFile('image/*,.svg', true); for (const f of fs) await io.importFile(f); });
+add('file.import', 'Import image / SVG / PDF…', 'File', ['mod+i'], async () => { const fs = await io.pickFile('image/*,.svg,.pdf,.ai', true); for (const f of fs) await io.importFile(f); });
 add('file.addFont', 'Add font file…', 'File', [], () => import('./ui/fonts').then(m => m.addFonts()));
 add('file.export', 'Export…', 'File', ['mod+e'], () => dlg.exportDialog());
 add('file.export1k', 'Quick export PNG 1K', 'File', [], () => dlg.quickExport(1024));
 add('file.export2k', 'Quick export PNG 2K', 'File', ['mod+shift+e'], () => dlg.quickExport(2048));
 add('file.export3k', 'Quick export PNG 3K', 'File', [], () => dlg.quickExport(3072));
 add('file.export4k', 'Quick export PNG 4K', 'File', [], () => dlg.quickExport(4096));
+add('file.exportPdf', 'Export PDF (all pages)', 'File', [], () => io.doExport({ format: 'pdf', transparent: false, selectionOnly: false, pages: 'all', quality: 1, padding: 0 }));
 add('file.exportSvg', 'Export SVG', 'File', [], () => io.doExport({ format: 'svg', transparent: true, selectionOnly: false, pages: 'current', quality: 1, padding: 0 }));
 add('file.copyPng', 'Copy as PNG', 'File', ['mod+shift+c'], () => io.copyAsPNG());
 add('page.size', 'Page size…', 'File', [], () => dlg.sizeDialog('page'));

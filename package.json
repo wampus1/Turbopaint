@@ -11,14 +11,18 @@
     "typecheck": "tsc --noEmit",
     "electron:dev": "vite build && electron .",
     "dist:win": "vite build && electron-builder --win --x64 --publish never",
-    "dist:linux": "vite build && electron-builder --linux --publish never"
+    "dist:linux": "vite build && electron-builder --linux --publish never",
+    "test": "vite build && node tests/run.mjs"
   },
   "devDependencies": {
     "electron": "^38.8.6",
     "electron-builder": "^26.18.0",
+    "jspdf": "^4.2.1",
     "paper": "^0.12.18",
     "paperjs-offset": "^1.0.8",
+    "pdfjs-dist": "^4.10.38",
     "perfect-freehand": "^1.2.2",
+    "svg2pdf.js": "^2.10.0",
     "typescript": "^5.9.3",
     "vite": "^7.1.12"
   },

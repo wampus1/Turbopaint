@@ -9,6 +9,7 @@ import './tools/text';
 import './tools/advanced';
 import './tools/detail';
 import './tools/extra';
+import './tools/paint';
 import { mountSpineHandles } from './tools/spine';
 import './tools/blot';
 import './twins';
@@ -86,3 +87,8 @@ store.on(w => {
   const has = (items: modelApi.Item[]): boolean => items.some(it => it.fx.some(e => e.id === id) || (it.type === 'group' && has(it.children)));
   if (!store.doc.pages.some(p => p.layers.some(l => l.fx.some(e => e.id === id) || has(l.items)))) { viewState.solo = ''; store.live(); store.emit('prefs'); }
 });
+// hooks for the regression tests (tests/run.mjs): the PDF code loads only when used
+(window as any).tpPdf = {
+  export: (o: any) => import('./pdf').then(m => m.exportPDF(o, () => {})),
+  import: (buf: ArrayBuffer, name: string) => import('./pdfimport').then(m => m.importPDF(buf, name)),
+};

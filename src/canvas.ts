@@ -575,6 +575,8 @@ function renderGrid() {
  */
 let committed: { x: number; y: number; zoom: number } | null = null;
 let mx = 0, my = 0;
+/** Where the drawing's origin sits in the canvas element stack (the view plus the layers' off-screen margin), and that stack. */
+export const artOrigin = () => ({ x: store.view.x + mx, y: store.view.y + my, host: artStack, before: artTop });
 /** While zooming in unoptimized mode every frame is repainted anyway: layers skip the off-screen margin. */
 let tight = false;
 /*
@@ -840,7 +842,15 @@ function mkEvt(e: PointerEvent | MouseEvent): PEvt {
   const pe = e as PointerEvent;
   let pressure = pe.pressure ?? 0.5;
   if (pe.pointerType !== 'pen') pressure = 0.5;
-  return { x: w.x, y: w.y, sx, sy, shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey || e.metaKey, pressure, button: e.button, pointerType: pe.pointerType || 'mouse', e };
+  // pen tilt: the lean's direction (turned with the view) and amount; tilt-less pens report 0/0
+  let tiltDir: number | undefined, tilt: number | undefined;
+  if (pe.pointerType === 'pen' && (pe.tiltX || pe.tiltY)) {
+    const tx = Math.tan(((pe.tiltX || 0) * Math.PI) / 180), ty = Math.tan(((pe.tiltY || 0) * Math.PI) / 180);
+    const v = stageVec(tx, ty);
+    tiltDir = Math.atan2(v.y, v.x);
+    tilt = Math.min(1, Math.atan(Math.hypot(tx, ty)) / (Math.PI / 2));
+  }
+  return { x: w.x, y: w.y, sx, sy, shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey || e.metaKey, pressure, button: e.button, pointerType: pe.pointerType || 'mouse', e, tiltDir, tilt };
 }
 export function cursorUpdate() {
   const t = tools[activeToolId()];

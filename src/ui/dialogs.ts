@@ -40,7 +40,11 @@ export function exportDialog(forPrint = false) {
   const update = async () => {
     const box = exportBox(store.pageIdx, o.selectionOnly && !o.dpi, o.padding, !!(o.dpi && o.trim));
     printRows.forEach(r => (r.style.display = o.dpi ? '' : 'none'));
+    pdfRow.style.display = o.format === 'pdf' ? '' : 'none';
+    sizeRows.forEach(r => (r.style.display = o.format === 'pdf' || o.format === 'svg' ? 'none' : ''));
+    scaleRow.style.display = o.format !== 'pdf' && o.format !== 'svg' && sizeMode === 'scale' ? '' : 'none';
     if (o.format === 'svg') info.textContent = `Vector SVG · ${Math.round(box.w)} × ${Math.round(box.h)} units`;
+    else if (o.format === 'pdf') info.textContent = o.pdfFlat ? `PDF · each page as one ${o.dpi || 300} DPI picture` : `Vector PDF · shapes stay editable · effects, masks and text become ${o.dpi || 300} DPI pictures · one PDF page per costume`;
     else {
       const s = exportSize(box, o);
       const inch = o.dpi ? ` · ${+(s.w / o.dpi).toFixed(2)} × ${+(s.h / o.dpi).toFixed(2)} in at ${o.dpi} DPI${s.w * s.h > 16e6 ? ' · rendered in tiles' : ''}` : '';
@@ -51,6 +55,9 @@ export function exportDialog(forPrint = false) {
       preview.innerHTML = ''; const img = h('img', { src: URL.createObjectURL(r.blob) }); preview.appendChild(img);
     } catch { preview.textContent = 'Preview unavailable'; }
   };
+  let sizeRow!: HTMLElement, areaRow!: HTMLElement, padRow!: HTMLElement, qualRow!: HTMLElement;
+  const sizeRows: HTMLElement[] = [];
+  const pdfRow = row('PDF', segmented(o.pdfFlat ? 'flat' : 'vec', [{ v: 'vec', l: 'Editable vector', tip: 'Shapes stay vector paths; effects become pictures in place' }, { v: 'flat', l: 'Flatten', tip: 'Each page as one picture: exactly as on screen, but not editable' }], v => { o.pdfFlat = v === 'flat'; update(); }));
   const scaleRow = row('Scale', numInput(o.scale || 1, v => { o.scale = v; update(); }, { min: 0.1, max: 32, step: 0.5, unit: '×', width: '4.5rem' }));
   const printRows = pp ? [
     row('Print DPI', segmented(String(o.dpi || pp.dpi), [{ v: '150', l: '150' }, { v: '300', l: '300' }, { v: '600', l: '600' }], v => { o.dpi = +v; update(); })),
@@ -67,15 +74,17 @@ export function exportDialog(forPrint = false) {
   const body = h('div', { class: 'export' },
     preview,
     h('div', { class: 'export-form' },
-      row('Format', segmented(o.format, [{ v: 'png', l: 'PNG' }, { v: 'jpeg', l: 'JPG' }, { v: 'webp', l: 'WebP' }, { v: 'svg', l: 'SVG' }], (v: ExportFormat) => { o.format = v; update(); })),
-      row('Size', segmented(sizeMode, [{ v: '1024', l: '1K' }, { v: '2048', l: '2K' }, { v: '3072', l: '3K' }, { v: '4096', l: '4K' }, { v: 'scale', l: 'Custom' }, ...(pp ? [{ v: 'print', l: 'Print', tip: 'The page\'s print size at its DPI' }] : [])], setSize)),
+      row('Format', segmented(o.format, [{ v: 'png', l: 'PNG' }, { v: 'jpeg', l: 'JPG' }, { v: 'webp', l: 'WebP' }, { v: 'svg', l: 'SVG' }, { v: 'pdf', l: 'PDF' }], (v: ExportFormat) => { o.format = v; if (v === 'pdf') { o.pages = o.pages; o.selectionOnly = false; } update(); })),
+      pdfRow,
+      sizeRow = row('Size', segmented(sizeMode, [{ v: '1024', l: '1K' }, { v: '2048', l: '2K' }, { v: '3072', l: '3K' }, { v: '4096', l: '4K' }, { v: 'scale', l: 'Custom' }, ...(pp ? [{ v: 'print', l: 'Print', tip: 'The page\'s print size at its DPI' }] : [])], setSize)),
       scaleRow, ...printRows,
-      row('Area', segmented(o.selectionOnly ? 'sel' : 'page', [{ v: 'page', l: 'Whole page' }, { v: 'sel', l: 'Selection' }], v => { o.selectionOnly = v === 'sel'; update(); })),
-      row('Padding', numInput(o.padding, v => { o.padding = v; update(); }, { min: 0, max: 500, unit: 'px', width: '4.5rem' })),
+      areaRow = row('Area', segmented(o.selectionOnly ? 'sel' : 'page', [{ v: 'page', l: 'Whole page' }, { v: 'sel', l: 'Selection' }], v => { o.selectionOnly = v === 'sel'; update(); })),
+      padRow = row('Padding', numInput(o.padding, v => { o.padding = v; update(); }, { min: 0, max: 500, unit: 'px', width: '4.5rem' })),
       row('Pages', segmented(o.pages, [{ v: 'current', l: 'Current' }, { v: 'all', l: `All (${store.doc.pages.length})` }], v => { o.pages = v; })),
       row('Background', checkbox(o.transparent, 'Transparent', v => { o.transparent = v; update(); })),
-      row('Quality', slider(o.quality, 0.5, 1, 0.01, v => { o.quality = v; })),
+      qualRow = row('Quality', slider(o.quality, 0.5, 1, 0.01, v => { o.quality = v; })),
       info));
+  sizeRows.push(sizeRow, areaRow, padRow, qualRow);
   setSize(sizeMode);
   if (sizeMode !== 'scale') scaleRow.style.display = 'none';
   modal(forPrint ? 'Export for print' : 'Export', body, [{ label: 'Cancel' }, { label: 'Export', primary: true, run: async () => { if (!o.dpi) o.trim = false; lastExport = { ...o }; await doExport(o); } }], { wide: true });

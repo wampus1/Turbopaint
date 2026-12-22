@@ -4,6 +4,8 @@ export interface PEvt extends Pt {
   sx: number; sy: number;
   shift: boolean; alt: boolean; ctrl: boolean;
   pressure: number; button: number; pointerType: string;
+  /** Pen tilt, when the pen reports it: the direction the pen leans (radians, on the canvas) and how far (0 upright … 1 flat). */
+  tiltDir?: number; tilt?: number;
   e: PointerEvent | MouseEvent;
 }
 

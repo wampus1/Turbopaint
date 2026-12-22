@@ -40,8 +40,24 @@ import { setSegments, alignPoints, distributePoints, setNodeType, deleteSelected
 
 // Tool palette order mirrors the Scratch / TurboWarp paint editor, followed by the extra tools.
 // Even-sized groups so the two-column grid never leaves a lone tool in a row.
-const TOOL_ORDER = ['select', 'direct', 'brush', 'pencil', 'eraser', 'fill', 'text', 'line', 'pen', 'eyedropper', 'rect', 'ellipse', 'polygon', 'star', 'shapeBuilder', 'width', 'spine', 'blot', 'shade', 'lassoFill', 'colorSpot', 'spray', 'patternBrush', 'gradient', 'blend', 'smooth', 'knife', 'perspective', 'zoom'];
+const TOOL_ORDER = ['select', 'direct', 'brush', 'pencil', 'eraser', 'fill', 'text', 'line', 'pen', 'eyedropper', 'rect', 'ellipse', 'polygon', 'star', 'shapeBuilder', 'width', 'spine', 'blot', 'shade', 'lassoFill', 'colorSpot', 'spray', 'paint', 'patternBrush', 'gradient', 'blend', 'smooth', 'knife', 'perspective', 'zoom'];
 const TOOL_SEP_BEFORE = new Set(['rect', 'shade']);
+/**
+ * The default toolbox groups related tools into flyout slots (Scratch's order first): 14 buttons instead of 29,
+ * so every button keeps a comfortable size. The slot shows the group's last used tool; hold it, right-click it
+ * or click it again while it's active to pick another. Shortcut keys reach every tool directly.
+ */
+const FLY_GROUPS: string[][] = [
+  ['select'], ['direct', 'smooth', 'width'],
+  ['brush', 'patternBrush', 'blot', 'paint'], ['pencil', 'spine'],
+  ['eraser', 'knife'], ['fill', 'gradient'],
+  ['text'], ['line', 'pen'],
+  ['rect', 'ellipse', 'polygon', 'star'], ['eyedropper'],
+  ['shade', 'colorSpot', 'lassoFill', 'spray'], ['shapeBuilder', 'blend'],
+  ['perspective'], ['zoom'],
+];
+const FLY_SEP_BEFORE = new Set([10]);
+const useFlyouts = () => !(store.prefs as any).toolbox && (store.prefs as any).flyouts !== false;
 /** The toolbox as the user arranged it (Preferences → Customize toolbox), else the built-in order. */
 function toolboxOrder(): string[] {
   const tb = (store.prefs as any).toolbox as { order: string[]; hidden: string[] } | undefined;
@@ -91,6 +107,7 @@ const PRESET_KEYS: Record<string, string[]> = {
   eraser: ['eraserSize', 'eraserMode', 'eraserWhat', 'stabilizers'],
   shade: ['shadeSize', 'shadeMode', 'shadeAmount', 'shadeAcross', 'shadeUnified'],
   spray: ['spraySize'],
+  paint: ['pxSize', 'pxHard', 'pxOpacity', 'pxMode'],
   rect: ['rectRadius'], ellipse: [], polygon: ['polySides', 'polyKind'], star: ['starPoints', 'starInner'],
   line: ['lineArrowStart', 'lineArrowEnd', 'lineDash'], pen: ['penCurve', 'lineDash'],
   text: ['textFont', 'textSize'],
@@ -106,7 +123,7 @@ export function buildApp(root: HTMLElement) {
   // ---------------- menu bar ----------------
   const menus: Record<string, () => MenuItem[]> = {
     File: () => [c('file.new'), c('file.open'), c('file.save'), c('file.saveAs'), sep(), c('file.import'), c('file.addFont'), sep(), c('file.export'),
-      { label: 'Quick export PNG', sub: [c('file.export1k'), c('file.export2k'), c('file.export3k'), c('file.export4k')] }, c('file.exportSvg'), c('file.exportPrint'), c('file.copyPng'), sep(), { label: 'Scratch / TurboWarp', sub: [c('file.exportSprite3'), c('file.exportSprite3Png'), c('file.importSprite3'), sep(), c('file.spriteSheet'), c('page.importSheet'), sep(), c('page.tween'), c('page.fromSelection'), c('page.rotationCentre')] }, sep(), c('page.size'), { label: 'Print', sub: [c('page.print'), c('file.exportPrint'), { ...c('view.printGuides'), checked: store.prefs.printGuides !== false }] }, c('doc.resolution'), c('page.new'), c('page.duplicate'), c('page.delete')],
+      { label: 'Quick export PNG', sub: [c('file.export1k'), c('file.export2k'), c('file.export3k'), c('file.export4k')] }, c('file.exportSvg'), c('file.exportPdf'), c('file.exportPrint'), c('file.copyPng'), sep(), { label: 'Scratch / TurboWarp', sub: [c('file.exportSprite3'), c('file.exportSprite3Png'), c('file.importSprite3'), sep(), c('file.spriteSheet'), c('page.importSheet'), sep(), c('page.tween'), c('page.fromSelection'), c('page.rotationCentre')] }, sep(), c('page.size'), { label: 'Print', sub: [c('page.print'), c('file.exportPrint'), { ...c('view.printGuides'), checked: store.prefs.printGuides !== false }] }, c('doc.resolution'), c('page.new'), c('page.duplicate'), c('page.delete')],
     Edit: () => [c('edit.undo'), c('edit.redo'), sep(), c('edit.cut'), c('edit.copy'), c('edit.paste'), c('edit.pasteInPlace'), c('edit.duplicate'), c('edit.delete'), sep(), c('edit.selectAll'), c('edit.deselect'), c('edit.invert'), { label: 'Select same', sub: [c('edit.sameFill', 'Fill'), c('edit.sameStroke', 'Outline'), c('edit.sameColour', 'Colour (fill or outline)'), c('edit.sameLook', 'Whole appearance'), c('edit.sameEffects', 'Effects'), c('edit.sameKind', 'Kind of object'), c('edit.sameOpacity', 'Opacity & blend'), c('edit.sameSize', 'Size'), c('edit.sameName', 'Name')] }, sep(),
       { label: 'Actions', sub: [{ label: isRecording() ? '■ Stop recording' : '● Record action', run: () => run('action.record') }, c('action.manage'), ...(actionsList().length ? [sep()] : []), ...actionsList().map(a => c('action.' + a.id, a.name))] }, sep(), c('fx.copy'), c('fx.paste'), sep(), c('app.prefs'), c('app.wheels')],
     Object: () => [c('obj.group'), c('obj.ungroup'), sep(), { label: 'Arrange', sub: [c('obj.front'), c('obj.forward'), c('obj.backward'), c('obj.back')] },
@@ -214,7 +231,7 @@ export function buildApp(root: HTMLElement) {
   // fill / outline swatches (global paint + selection)
   // with a painting tool active, the toolbar colours are the tool's colours: the selected shape (kept
   // selected for "inside shape" painting) isn't recoloured
-  const PAINT_TOOLS = new Set(['brush', 'pencil', 'spray', 'shade', 'patternBrush', 'colorSpot', 'lassoFill', 'fill']);
+  const PAINT_TOOLS = new Set(['brush', 'pencil', 'spray', 'paint', 'shade', 'patternBrush', 'colorSpot', 'lassoFill', 'fill']);
   const editsSelection = () => store.selection.length > 0 && !PAINT_TOOLS.has(store.tool);
   const fillBtn = paintButton(() => store.fill, (p, final) => { store.fill = p; if (editsSelection()) { store.selected().forEach(applyFill(p)); final ? store.commit('Fill') : store.liveSel(); } }, 'Fill');
   const strokeBtn = paintButton(() => store.stroke, (p, final) => { store.stroke = p; if (editsSelection()) { store.selected().forEach(applyStroke(p)); final ? store.commit('Outline') : store.liveSel(); } }, 'Outline');
@@ -259,8 +276,41 @@ export function buildApp(root: HTMLElement) {
   const toolbox = h('div', { class: 'toolbox', role: 'toolbar', 'aria-label': 'Tools' });
   const toolBtns = new Map<string, HTMLElement>();
   // the toolbox can be rearranged, trimmed and extended (Preferences → Customize toolbox, or right-click it)
+  const flyLast = (): Record<string, string> => ((store.prefs as any).flyLast ||= {});
+  const openFlyout = (slot: HTMLElement, group: string[]) => {
+    const list = h('div', { class: 'fly-list', role: 'menu' }, ...group.map(id => {
+      const t = tools[id]; const k = shortcutFor('tool.' + id);
+      return h('button', { class: 'fly-item' + (id === store.tool ? ' on' : ''), role: 'menuitem', onclick: () => { closePopover(); store.setTool(id); } },
+        h('span', { class: 'fly-ic', html: t.icon }), h('span', { class: 'fly-lbl' }, t.label), k ? h('span', { class: 'fly-key' }, k) : null);
+    }));
+    popover(slot, list, { side: 'right', cls: 'fly-pop' });
+  };
   const renderToolbox = () => {
     toolbox.innerHTML = ''; toolBtns.clear();
+    toolbox.classList.toggle('flyouts', useFlyouts());
+    if (useFlyouts()) {
+      FLY_GROUPS.forEach((group, gi) => {
+        const g = group.filter(id => tools[id]); if (!g.length) return;
+        const shown = g.includes(store.tool) ? store.tool : g.includes(flyLast()[g[0]]) ? flyLast()[g[0]] : g[0];
+        const t = tools[shown];
+        const more = g.length > 1 ? ' · hold for ' + g.filter(x => x !== shown).map(x => tools[x].label).join(', ') : '';
+        const b = h('button', { class: 'tool' + (g.length > 1 ? ' grouped' : ''), 'data-tip': t.label + more, 'data-key': shortcutFor('tool.' + shown), 'data-tip-side': 'right', html: t.icon, 'aria-label': t.label, 'aria-haspopup': g.length > 1 ? 'menu' : undefined });
+        let holdT = 0, held = false;
+        if (g.length > 1) {
+          b.addEventListener('pointerdown', e => { if (e.button !== 0) return; held = false; holdT = window.setTimeout(() => { held = true; openFlyout(b, g); }, 320); });
+          b.addEventListener('pointerup', () => clearTimeout(holdT));
+          b.addEventListener('pointerleave', () => clearTimeout(holdT));
+          b.addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); openFlyout(b, g); });
+        }
+        b.addEventListener('click', () => { if (held) return; if (g.length > 1 && g.includes(store.tool)) openFlyout(b, g); else store.setTool(shown); });
+        if (FLY_SEP_BEFORE.has(gi)) toolbox.append(h('div', { class: 'tool-sep' }));
+        b.classList.toggle('on', g.includes(store.tool));
+        g.forEach(id => toolBtns.set(id, b));
+        toolbox.append(b);
+      });
+      requestAnimationFrame(() => fitToolbox());
+      return;
+    }
     for (const id of toolboxOrder()) {
       const t = tools[id]; if (!t) continue;
       const b = h('button', { class: 'tool', 'data-tip': t.label, 'data-key': shortcutFor('tool.' + id), 'data-tip-side': 'right', html: t.icon, 'aria-label': t.label, onclick: () => store.setTool(id) });
@@ -283,7 +333,9 @@ export function buildApp(root: HTMLElement) {
   new ResizeObserver(() => fitToolbox()).observe(toolbox);
   renderToolbox();
   (window as any).tpToolboxDialog = () => toolboxDialog(renderToolbox);
-  toolbox.addEventListener('contextmenu', e => { e.preventDefault(); menu({ x: e.clientX, y: e.clientY }, [{ label: 'Customize toolbox…', run: () => toolboxDialog(renderToolbox) }, { label: 'Reset toolbox', run: () => { delete (store.prefs as any).toolbox; store.savePrefs(); renderToolbox(); } }]); });
+  toolbox.addEventListener('contextmenu', e => { e.preventDefault(); menu({ x: e.clientX, y: e.clientY }, [
+    { label: 'Group related tools (flyouts)', checked: useFlyouts(), disabled: !!(store.prefs as any).toolbox, run: () => { (store.prefs as any).flyouts = !useFlyouts(); store.savePrefs(); renderToolbox(); } },
+    { label: 'Customize toolbox…', run: () => toolboxDialog(renderToolbox) }, { label: 'Reset toolbox', run: () => { delete (store.prefs as any).toolbox; store.savePrefs(); renderToolbox(); } }]); });
   store.on(w => { if (w === 'prefs') { renderToolbox(); document.body.classList.toggle('recording', isRecording()); } });
 
   // ---------------- canvas area ----------------
@@ -707,6 +759,7 @@ export function buildApp(root: HTMLElement) {
           h('div', { class: 'row' }, lbl('Full size at'), slider(((o as any).pressureMax ?? 1) * 100, 30, 100, 1, v => { (o as any).pressureMax = v / 100; store.savePrefs(); }), h('span', { class: 'mlabel' }, '% pressure'))] : []),
         checkbox(o.sizeOnScreen, 'Keep brush size constant on screen (zoom in for finer strokes)', v => set('sizeOnScreen', v)),
         checkbox(o.brushSimulate, 'Simulate pen pressure from mouse speed', v => set('brushSimulate', v)),
+        checkbox((o as any).penTilt !== false, 'Pen tilt turns the nib and widens strokes', v => set('penTilt' as any, v)),
       ];
     });
     const insideToggle = () => h('div', { class: 'mgroup', 'data-tip': 'Paint inside: strokes stay inside the object you start on (they are clipped to it, and stay separate and editable)', 'data-key': shortcutFor('paint.inside') }, checkbox(!!(o as any).paintInside, 'Inside', v => { (o as any).paintInside = v; store.savePrefs(); }));
@@ -808,6 +861,19 @@ export function buildApp(root: HTMLElement) {
             checkbox(o.shadeUnified, 'Unified tone: same shadow colour on every shape (multiply)', v => { set('shadeUnified', v); renderModeBar(); })), { cls: 'menu-pop' }));
           return btn;
         })(), o.shadeAcross ? h('span', { class: 'mtag' }, 'Across') : null, o.shadeUnified ? h('span', { class: 'mtag' }, 'Unified') : null, o.shadeStyle !== 'solid' ? h('span', { class: 'mtag' }, o.shadeStyle) : null)]; break;
+      case 'paint': {
+        const ox = o as any, setx = (k: string, v: any) => { ox[k] = v; store.savePrefs(); requestOverlay(); };
+        const n = numInput(ox.pxSize ?? 24, v => { setx('pxSize', v); (sl as any).set?.(v); }, { min: 1, max: 400, width: '3.2rem', precision: 1 });
+        const sl = slider(ox.pxSize ?? 24, 1, 200, 1, v => { setx('pxSize', v); (n as any).set(v); }, 'short');
+        kids = [
+          h('div', { class: 'mgroup', 'data-tip': 'Size  ·  [ and ] to change' }, h('span', { class: 'micon', html: I.paintPx }), n, sl),
+          h('div', { class: 'mgroup' }, segmented(ox.pxMode || 'paint', [{ v: 'paint', l: 'Paint' }, { v: 'erase', l: 'Erase' }, { v: 'smudge', l: 'Smudge' }, { v: 'blur', l: 'Blur' }], v => { setx('pxMode', v); })),
+          h('div', { class: 'mgroup', 'data-tip': 'Soft ↔ hard edge' }, lbl('Hardness'), slider((ox.pxHard ?? 0.4) * 100, 0, 100, 1, v => setx('pxHard', v / 100), 'short')),
+          h('div', { class: 'mgroup', 'data-tip': 'How strong one stroke is (pen pressure adds up within it)' }, lbl('Opacity'), slider((ox.pxOpacity ?? 0.9) * 100, 1, 100, 1, v => setx('pxOpacity', v / 100), 'short')),
+          h('div', { class: 'mgroup' }, h('button', { class: 'mini-btn', 'data-tip': 'Start a fresh paint layer on top (the next stroke makes it)', onclick: () => { store.select([]); toast('The next stroke starts a new paint layer'); (window as any).tpPaintNew = true; } }, 'New layer')),
+        ];
+        break;
+      }
       case 'spray': kids = [sizeCtl('spraySize', I.spray),
         h('div', { class: 'mgroup' }, lbl('Density'), numInput(o.sprayDensity, v => set('sprayDensity', v), { min: 1, max: 60, width: '2.8rem', precision: 0 })),
         h('div', { class: 'mgroup' }, lbl('Dot'), numInput(o.sprayDot, v => set('sprayDot', v), { min: 0.3, max: 40, step: 0.5, width: '2.8rem' })),
@@ -961,7 +1027,14 @@ export function buildApp(root: HTMLElement) {
   };
   const hintEl = (s: string) => h('span', { class: 'mhint', 'data-tip': s }, s);
   const syncTool = () => {
-    toolBtns.forEach((b, id) => b.classList.toggle('on', id === store.tool));
+    if (useFlyouts()) {
+      // the slot of the active tool's group shows that tool from now on
+      const g = FLY_GROUPS.find(x => x.includes(store.tool));
+      if (g && g.length > 1 && flyLast()[g[0]] !== store.tool) { flyLast()[g[0]] = store.tool; store.savePrefs(); }
+      const b = toolBtns.get(store.tool);
+      if (b && g && b.getAttribute('aria-label') !== tools[store.tool].label) renderToolbox();
+      toolbox.querySelectorAll('.tool').forEach(x => x.classList.toggle('on', x === toolBtns.get(store.tool)));
+    } else toolBtns.forEach((b, id) => b.classList.toggle('on', id === store.tool));
     hint.textContent = tools[store.tool]?.hint || '';
     renderModeBar();
     cursorUpdate();

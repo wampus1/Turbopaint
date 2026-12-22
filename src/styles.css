@@ -891,3 +891,15 @@ body.recording .stage::after { content: '● REC'; position: absolute; top: 8px;
 
 .pat-chooser { display: flex; flex-direction: column; gap: 0.4rem; padding: 0.5rem; width: 15rem; }
 .pat-chooser .pc-head { font-size: 0.7rem; font-weight: bold; color: var(--text-dim); }
+/* toolbox flyouts: a small corner mark on slots that hold more than one tool */
+.tool.grouped { position: relative; }
+.tool.grouped::after { content: ''; position: absolute; right: 3px; bottom: 3px; border: 3px solid transparent; border-right-color: currentColor; border-bottom-color: currentColor; opacity: 0.55; }
+.fly-pop { padding: 0.25rem; }
+.fly-list { display: flex; flex-direction: column; min-width: 11rem; }
+.fly-item { display: flex; align-items: center; gap: 0.6rem; padding: 0.3rem 0.5rem; border: none; background: none; color: var(--text-primary); border-radius: 0.3rem; cursor: pointer; text-align: left; font: inherit; --ic-accent: var(--accent); }
+.fly-item:hover { background: var(--ui-hover); }
+.fly-item.on { background: var(--accent); color: #fff; --ic-accent: #fff; }
+.fly-ic { display: flex; width: 20px; height: 20px; }
+.fly-ic .ic { width: 20px; height: 20px; }
+.fly-lbl { flex: 1; }
+.fly-key { opacity: 0.6; font-size: 0.75rem; }

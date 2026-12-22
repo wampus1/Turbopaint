@@ -15,7 +15,18 @@ import { currentPattern } from '../ui/patterns';
 import { PaperOffset } from 'paperjs-offset';
 import { insideTargetAt, placeInside, InsideTarget } from './inside';
 
-type SP = [number, number, number];
+/** A stroke point: x, y, pressure, and (from a tilting pen) the direction it leans. */
+type SP = [number, number, number] | [number, number, number, number];
+/** Pen tilt on: the nib and shaped tips turn with the pen, and leaning the pen over widens round strokes. */
+const tiltOn = () => (store.opts as any).penTilt !== false;
+/** A brush point from a pointer event (pressure through the response curve, tilt when the pen reports it). */
+function bpt(x: number, y: number, e: PEvt): SP {
+  let p = pr(e.pressure);
+  if (e.tilt === undefined || !tiltOn()) return [x, y, p];
+  // a pen laid over draws with its side: up to ~80% of the way to full width
+  if (store.opts.brushNib !== 'flat' && store.opts.brushTip !== 'calligraphy') p = p + (1 - p) * Math.max(0, e.tilt - 0.25) * 1.1;
+  return [x, y, Math.min(1, p), e.tiltDir!];
+}
 /** Paint inside: the object the current stroke started on (its strokes clip to it). */
 let insideT: InsideTarget | null = null;
 let pts: SP[] = [];
@@ -167,12 +178,14 @@ function polyD(poly: Pt[]) {
 function nibPts(points: SP[]): SP[] {
   const o = store.opts;
   if ((o.brushNib !== 'flat' && o.brushTip !== 'calligraphy') || points.length < 2) return points;
-  const a = (o.nibAngle * Math.PI) / 180;
+  const a0 = (o.nibAngle * Math.PI) / 180, tilted = tiltOn();
   const out: SP[] = [];
   let prev = 0.5;
   for (let i = 0; i < points.length; i++) {
     const p = points[Math.max(0, i - 1)], q = points[Math.min(points.length - 1, i + 1)];
     const dir = Math.atan2(q[1] - p[1], q[0] - p[0]);
+    // a tilting pen holds the nib's edge across the way it leans
+    const pt = points[i] as number[], a = tilted && pt[3] !== undefined ? pt[3] + Math.PI / 2 : a0;
     const w = o.nibThin + (1 - o.nibThin) * Math.abs(Math.sin(dir - a));
     prev = prev + (w - prev) * 0.5; // smooth abrupt changes
     out.push([points[i][0], points[i][1], prev]);
@@ -217,22 +230,23 @@ function placeStamps(points: SP[]): Stamp[] {
   const step = Math.max(0.3, size * o.tipSpacing);
   const out: Stamp[] = [];
   const rnd = (k: number) => (Math.random() * 2 - 1) * k;
-  const add = (x: number, y: number, p: number, dir: number) => {
+  const add = (x: number, y: number, p: number, dir: number, lean?: number) => {
     const pf = o.brushPressure && (penInput || o.brushSimulate) ? 0.35 + p * 1.3 : 1;
     const s = size * pf * (1 - Math.random() * o.tipSizeJitter);
-    const a = (o.tipFollow ? dir : 0) + (rnd(o.tipAngleJitter) * Math.PI) / 180;
+    const a = (o.tipFollow ? dir : lean !== undefined && tiltOn() ? lean : 0) + (rnd(o.tipAngleJitter) * Math.PI) / 180;
     const sc = rnd(o.tipScatter) * size;
     out.push({ x: x - Math.sin(dir) * sc, y: y + Math.cos(dir) * sc, s, a });
   };
-  if (points.length === 1) { add(points[0][0], points[0][1], points[0][2], 0); return out; }
+  if (points.length === 1) { add(points[0][0], points[0][1], points[0][2], 0, points[0][3]); return out; }
   let carry = 0;
-  add(points[0][0], points[0][1], points[0][2], Math.atan2(points[1][1] - points[0][1], points[1][0] - points[0][0]));
+  add(points[0][0], points[0][1], points[0][2], Math.atan2(points[1][1] - points[0][1], points[1][0] - points[0][0]), points[0][3]);
   for (let i = 1; i < points.length; i++) {
     const [x0, y0, p0] = points[i - 1], [x1, y1, p1] = points[i];
     const L = Math.hypot(x1 - x0, y1 - y0); if (!L) continue;
     const dir = Math.atan2(y1 - y0, x1 - x0);
     let t = step - carry;
-    while (t <= L) { const k = t / L; add(x0 + (x1 - x0) * k, y0 + (y1 - y0) * k, p0 + (p1 - p0) * k, dir); t += step; }
+    const lean = points[i][3];
+    while (t <= L) { const k = t / L; add(x0 + (x1 - x0) * k, y0 + (y1 - y0) * k, p0 + (p1 - p0) * k, dir, lean); t += step; }
     carry = L - (t - step);
     if (out.length > 2000) break;
   }
@@ -346,10 +360,10 @@ export const brushTool: Tool = {
     drawing = true;
     insideT = insideTargetAt(e.sx, e.sy);
     stabStart(e);
-    if (e.shift && lastEnd) pts = [[lastEnd.x, lastEnd.y, 0.5], [e.x, e.y, pr(e.pressure)]];
-    else pts = [[e.x, e.y, pr(e.pressure)]];
+    if (e.shift && lastEnd) pts = [[lastEnd.x, lastEnd.y, 0.5], bpt(e.x, e.y, e)];
+    else pts = [bpt(e.x, e.y, e)];
   },
-  move(e) { if (!drawing) return; const q = stab(e); if (q) pts.push([q.x, q.y, pr(e.pressure)]); },
+  move(e) { if (!drawing) return; const q = stab(e); if (q) pts.push(bpt(q.x, q.y, e)); },
   up() {
     drawing = false;
     const o = store.opts;
@@ -555,7 +569,7 @@ export const pencilTool: Tool = {
     drawing = true; stabStart(e); insideT = insideTargetAt(e.sx, e.sy);
     pts = e.shift && pencilEnd ? [[pencilEnd.x, pencilEnd.y, 0.5], [e.x, e.y, pr(e.pressure)]] : [[e.x, e.y, pr(e.pressure)]];
   },
-  move(e) { if (!drawing) return; const q = stab(e); if (q) pts.push([q.x, q.y, pr(e.pressure)]); },
+  move(e) { if (!drawing) return; const q = stab(e); if (q) pts.push(bpt(q.x, q.y, e)); },
   up() {
     drawing = false;
     const o = store.opts;
@@ -947,7 +961,7 @@ export const shadeTool: Tool = {
     shadeTarget = { id: base?.id || null, light, color: base ? shadeColor(base, light) : (light ? '#fff2c8' : '#3b2d6b') };
     drawing = true; stabStart(e); pts = [[e.x, e.y, pr(e.pressure)]];
   },
-  move(e) { if (!drawing) return; const q = stab(e); if (q) pts.push([q.x, q.y, pr(e.pressure)]); },
+  move(e) { if (!drawing) return; const q = stab(e); if (q) pts.push(bpt(q.x, q.y, e)); },
   up() {
     drawing = false;
     const t = shadeTarget; shadeTarget = null;
@@ -998,7 +1012,7 @@ export const patternBrushTool: Tool = {
     patTarget = { id: base?.id || null };
     drawing = true; stabStart(e); pts = [[e.x, e.y, pr(e.pressure)]];
   },
-  move(e) { if (!drawing) return; const q = stab(e); if (q) pts.push([q.x, q.y, pr(e.pressure)]); },
+  move(e) { if (!drawing) return; const q = stab(e); if (q) pts.push(bpt(q.x, q.y, e)); },
   up() {
     drawing = false;
     const t = patTarget; patTarget = null;
