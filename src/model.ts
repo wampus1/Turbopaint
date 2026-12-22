@@ -82,12 +82,18 @@ export interface PathItem extends BaseItem {
   /** connector ends: attached to a shape at a point in that shape's own coordinates; they follow it */
   conn?: { a?: { id: string; x: number; y: number; wx?: number; wy?: number }; b?: { id: string; x: number; y: number; wx?: number; wy?: number } };
 }
+/** A styled stretch of a text (characters s … e-1): what it sets overrides the text's own style there. */
+export interface TextRun { s: number; e: number; /** weight */ w?: number; i?: boolean; /** underline */ u?: boolean; /** strikethrough */ x?: boolean; /** colour (#rrggbbaa) */ c?: string; /** size (px) */ z?: number; /** font */ f?: string; /** baseline: superscript / subscript */ v?: 'sup' | 'sub' }
 export interface TextItem extends BaseItem {
   type: 'text';
   text: string; font: string; size: number; weight: number; italic: boolean;
   align: 'start' | 'middle' | 'end'; ls: number; lh: number;
   fill: Paint; stroke: Paint; sw: number;
   /** set along this path (its id), starting at this share of its length */ onPath?: string; pathStart?: number; /** text box width: lines wrap to fit (0 / unset: no wrapping) */ bw?: number;
+  /** styled stretches (bold words, coloured letters…), sorted, not overlapping */ runs?: TextRun[];
+  /** fully justified (box text: every line but a paragraph's last fills the box width) */ justify?: boolean;
+  /** shown in capitals / small letters / title case (the text itself is kept as typed) */ tcase?: 'upper' | 'lower' | 'title';
+  /** bent along a built-in curve (arc, wave or circle) by bend, −100 … 100 */ warp?: { k: 'arc' | 'wave' | 'circle'; bend: number };
 }
 export interface ImageItem extends BaseItem { type: 'image'; asset: string; w: number; h: number; pixelated?: boolean; /** a paint layer (Paint tool): its pixel size */ paint?: { w: number; h: number } }
 export interface GroupItem extends BaseItem { type: 'group'; children: Item[]; morph?: { a: string; b: string; steps: number; /** -1..1: steps bunch towards the first / second shape */ ease?: number; /** path the steps follow */ spine?: string } }

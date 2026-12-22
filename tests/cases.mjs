@@ -144,4 +144,67 @@ export const cases = [
       h.eq((await h.items()).map(i => [i.m, i.shape]), before.map(i => [i.m, i.shape]), 'same geometry');
     },
   },
+  {
+    name: 'rich text: Ctrl+B and a colour on a selected word, kept through re-editing',
+    async run(page, h) {
+      await h.tool('text');
+      const at = await h.screen(80, 100);
+      await page.mouse.click((await page.locator('.stage').boundingBox()).x + at[0], (await page.locator('.stage').boundingBox()).y + at[1]);
+      await page.waitForTimeout(250);
+      await page.keyboard.type('Hello brave world');
+      await page.evaluate(() => { const ed = document.getElementById('text-editor'); const r = document.createRange(); r.setStart(ed.firstChild, 6); r.setEnd(ed.firstChild, 11); getSelection().removeAllRanges(); getSelection().addRange(r); });
+      await page.keyboard.press('Control+b');
+      h.eq(await page.locator('.text-bar.on').count(), 1, 'formatting bar shown');
+      await page.evaluate(() => { tpStore.recentColors.unshift('#e02020ff'); });
+      // the bar's swatches are drawn when editing starts: use the colour command path directly
+      await page.evaluate(() => document.execCommand('foreColor', false, 'rgb(224,32,32)'));
+      await page.keyboard.press('Escape'); await page.waitForTimeout(200);
+      let it = (await h.items())[0];
+      h.eq(it.text, 'Hello brave world', 'text');
+      h.eq(it.runs?.length, 1, 'one styled stretch: ' + JSON.stringify(it.runs));
+      h.eq([it.runs[0].s, it.runs[0].e, it.runs[0].w, it.runs[0].c], [6, 11, 700, '#e02020ff'], 'bold red "brave"');
+      const n0 = await page.evaluate(() => tpStore.historyLabels.undo.length);
+      await page.evaluate(id => tpEditText(id), it.id); await page.waitForTimeout(200);
+      await page.keyboard.press('Escape'); await page.waitForTimeout(200);
+      it = (await h.items())[0];
+      h.eq(it.runs, [{ s: 6, e: 11, w: 700, c: '#e02020ff' }], 'unchanged after re-editing');
+      h.eq(await page.evaluate(() => tpStore.historyLabels.undo.length), n0, 'no history step for an edit that changed nothing');
+      const svg = await page.evaluate(() => tpPageSVG({ bg: false }));
+      h.ok(/<tspan font-weight="700" fill="#e02020">brave<\/tspan>/.test(svg), 'styled tspan in the drawing');
+    },
+  },
+  {
+    name: 'find & replace keeps styles; warp and justify render',
+    async run(page, h) {
+      await page.evaluate(() => {
+        const t = tpModel.newText('E = mc2', { t: 'solid', c: '#000000ff' }, 24); t.runs = [{ s: 0, e: 1, w: 800 }, { s: 6, e: 7, v: 'sup' }]; tpStore.layer.items.push(t);
+        const w = tpModel.newText('ARCH', { t: 'solid', c: '#000000ff' }, 24); w.warp = { k: 'arc', bend: 50 }; tpStore.layer.items.push(w);
+        const j = tpModel.newText('one two three four five six seven', { t: 'solid', c: '#000000ff' }, 14); j.bw = 90; j.justify = true; tpStore.layer.items.push(j);
+        tpStore.commit('x');
+      });
+      await h.run('edit.findReplace'); await page.waitForTimeout(150);
+      await page.locator('.modal input').first().fill('mc'); await page.locator('.modal input').nth(1).fill('MC');
+      await page.locator('.modal button', { hasText: 'Replace all' }).click(); await page.keyboard.press('Escape');
+      const t = (await h.items())[0];
+      h.eq(t.text, 'E = MC2', 'replaced');
+      h.eq(t.runs, [{ s: 0, e: 1, w: 800 }, { s: 6, e: 7, v: 'sup' }], 'styles stay on their letters');
+      const svg = await page.evaluate(() => tpPageSVG({ bg: false }));
+      h.ok(/<textPath href="#tpw-/.test(svg), 'warped text set along its curve');
+      h.ok(/word-spacing="/.test(svg), 'justified lines spread their words');
+      h.ok(/baseline-shift="super"/.test(svg), 'superscript');
+    },
+  },
+  {
+    name: 'outline effect uses the fast blur-based growth',
+    async run(page, h) {
+      await page.evaluate(() => {
+        const pts = [[0, 0], [100, 0], [100, 60], [0, 60]].map(([x, y]) => ({ x, y, ix: 0, iy: 0, ox: 0, oy: 0, k: 'corner' }));
+        const it = tpModel.newPath([{ closed: true, pts }], { t: 'solid', c: '#40a060ff' }, { t: 'none' }, 0);
+        it.fx = [tpModel.newEffect('outline')]; tpStore.layer.items.push(it); tpStore.commit('x');
+      });
+      const svg = await page.evaluate(() => tpPageSVG({ bg: false }));
+      h.ok(!/feMorphology/.test(svg), 'no feMorphology (its cost grows with zoom)');
+      h.ok(/feGaussianBlur/.test(svg), 'grown with blurs');
+    },
+  },
 ];

@@ -144,6 +144,8 @@ let ctxKey = '';
 const live = new Map<Element, number>(); // units shown live while tiles over them are redrawn
 let lastDirty = 0;
 let pageId = '';
+/** a full-detail tile has been drawn (and measured) on this page since tiles came on */
+let fullDetailSeen = false;
 let ewma = { 1: 2, 2: 6 } as Record<1 | 2, number>; // measured ms to draw a tile of each stage (per 128² css px)
 
 export function initTiles(h: Host) { host = h; }
@@ -214,6 +216,7 @@ function placeBackdrop() {
 export function enterTiles() {
   if (active || !host) return;
   active = true;
+  fullDetailSeen = false;
   revealAll();
   const v = store.view, { mx, my } = host.margins(), st = host.size();
   backdrop = true; backdropRect = null;
@@ -294,8 +297,11 @@ function endBackdrop() {
 function newLevel() {
   // smaller tiles when full-detail tiles are slow (each piece stays well inside a frame), bigger when cheap
   const per = (T: number) => ewma[2] * (T * T) / (128 * 128);
-  if (per(tileT) > 4 && tileT > 64) tileT /= 2;
-  else if (per(tileT * 2) < 2 && tileT < 256) tileT *= 2;
+  // Only once full-detail tiles have actually been measured: the starting guess used to shrink every page's
+  // tiles to 64 px, and each tile has a fixed cost (its own SVG, plus the effect margins it computes around
+  // itself), so small tiles took twice as long to fill the screen with no smoother frames.
+  if (fullDetailSeen && per(tileT) > 8 && tileT > 64) tileT /= 2;
+  else if ((!fullDetailSeen || per(tileT * 2) < 3) && tileT < 256) tileT *= 2;
   const v = store.view, { mx, my } = host!.margins(), d = dpr();
   // been at this zoom before? its tiles are still there
   const ci = cached.findIndex(c => Math.abs(c.z / v.zoom - 1) < 1e-6);
@@ -692,7 +698,7 @@ function step() {
     // a decoded image waiting: draw it if this frame can afford it
     if (t.img && t.loading === 2) {
       const est = ewma[t.imgStage] * scale;
-      if (CPU_RASTER ? spent + est > credit : gpuDrawn >= (busy ? 1 : Math.max(1, Math.round(4 * gain)))) break;
+      if (CPU_RASTER ? spent + est > credit : gpuDrawn >= (busy ? 1 : Math.max(2, Math.round(8 * gain)))) break;
       if (t.dirty && t.imgStage < 2) { t.img = null; t.loading = 0; continue; }
       const t0 = performance.now();
       const size = t.imgStage === 1 ? quickPx(t.px, L.z) : t.px;
@@ -712,6 +718,7 @@ function step() {
       }
       const ms = performance.now() - t0;
       ewma[t.imgStage] = ewma[t.imgStage] * 0.8 + (ms / scale) * 0.2;
+      if (t.imgStage === 2) fullDetailSeen = true;
       spent += ms;
       t.stage = t.imgStage; t.loading = 0; t.img = null;
       if (t.dirty && t.stage === 2) finishDirty(t);
@@ -719,8 +726,9 @@ function step() {
     }
     if (t.loading) continue;
     // decoding happens between frames: more of them in flight while frames stay smooth, one when they don't
-    const maxInflight = !busy ? 4 : gain >= 1 ? Math.min(6, 1 + Math.floor(smoothRun / 6)) : 1;
-    if (inflight >= maxInflight || startedThisFrame >= (maxInflight > 2 ? 2 : 1)) continue;
+    // idle (nothing on screen is moving, so nothing can stutter): many decodes at once, they run off the main thread
+    const maxInflight = !busy ? 10 : gain >= 1 ? Math.min(6, 1 + Math.floor(smoothRun / 6)) : 1;
+    if (inflight >= maxInflight || startedThisFrame >= (!busy ? 6 : maxInflight > 2 ? 2 : 1)) continue;
     startedThisFrame++;
     // start building the next image for this tile: plain first, unless full detail fits right away
     const fullFits = ewma[2] * scale <= Math.max(credit - spent, budget) * 0.8;
@@ -729,7 +737,9 @@ function step() {
     // a sharp backdrop (the live drawing at about this zoom) isn't replaced by a rougher quick pass
     const crisp = backdrop && Math.abs(Math.log(L.z / backdropZ)) < Math.log(1.5);
     const underPreview = !!(L.preview && L.previewRect && hits(tileBox(L, t.i, t.j), L.previewRect));
-    const want: 1 | 2 = t.dirty || (t.covered && crisp) || (t.covered && sharpUnder === L && levels.length > 1) || underPreview || (t.stage >= 1 && t.ver === ver) || (CPU_RASTER && fullFits) ? 2 : 1;
+    // idle, with full detail measured cheap: no quick pass first (it would be replaced a moment later anyway)
+    const idleFull = !busy && fullDetailSeen && ewma[2] * scale < 8;
+    const want: 1 | 2 = idleFull || t.dirty || (t.covered && crisp) || (t.covered && sharpUnder === L && levels.length > 1) || underPreview || (t.stage >= 1 && t.ver === ver) || (CPU_RASTER && fullFits) ? 2 : 1;
     const t0 = performance.now();
     load(L, t, want);
     spent += performance.now() - t0;

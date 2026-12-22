@@ -903,3 +903,13 @@ body.recording .stage::after { content: '● REC'; position: absolute; top: 8px;
 .fly-ic .ic { width: 20px; height: 20px; }
 .fly-lbl { flex: 1; }
 .fly-key { opacity: 0.6; font-size: 0.75rem; }
+/* the on-canvas text editor (rich text) and its formatting bar */
+.text-editor { overflow-wrap: break-word; }
+.text-editor sup, .text-editor sub { font-size: 0.68em; line-height: 0; }
+.text-bar { position: absolute; z-index: 6; display: none; align-items: center; gap: 2px; padding: 3px; border-radius: 0.5rem; background: var(--popover-background); border: 1px solid var(--ui-border); box-shadow: var(--shadow); }
+.text-bar.on { display: flex; }
+.tb-btn { min-width: 26px; height: 26px; padding: 0 5px; border: none; border-radius: 0.3rem; background: none; color: var(--text-primary); font: inherit; font-size: 0.85rem; cursor: pointer; }
+.tb-btn:hover { background: var(--ui-hover); }
+.tb-btn.on { background: var(--accent); color: #fff; }
+.tb-swatches { display: flex; gap: 3px; padding: 0 4px; border-left: 1px solid var(--ui-border); border-right: 1px solid var(--ui-border); margin: 0 2px; }
+.tb-sw { width: 18px; height: 18px; border-radius: 50%; border: 1px solid #0006; cursor: pointer; padding: 0; }

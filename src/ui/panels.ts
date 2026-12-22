@@ -1,3 +1,4 @@
+import { retext } from '../textlayout';
 import { h, numInput, select, slider, checkbox, iconBtn, popover, menu, segmented, closePopover, inlineRename } from './dom';
 import { itemSig } from '../fastjson';
 import { store } from '../store';
@@ -258,13 +259,19 @@ function textSection(t: TextItem) {
     styles.length ? h('button', { class: 'mini-btn', 'data-tip': 'Delete a text style', html: I.trash, onclick: (e: MouseEvent) => menu(e.currentTarget as HTMLElement, styles.map(st => ({ label: st.name, run: () => { doc.textStyles = styles.filter(x => x !== st); commit('Delete text style'); renderProps(); } }))) }) : null);
   return section('Text', [
     styleRow,
-    h('textarea', { class: 'text-area', rows: 2, onkeydown: (e: KeyboardEvent) => e.stopPropagation(), oninput: (e: Event) => set(x => (x.text = (e.target as HTMLTextAreaElement).value), false, 'Text'), onchange: () => commit('Edit text') }, t.text),
+    h('textarea', { class: 'text-area', rows: 2, onkeydown: (e: KeyboardEvent) => e.stopPropagation(), oninput: (e: Event) => set(x => retext(x, (e.target as HTMLTextAreaElement).value), false, 'Text'), onchange: () => commit('Edit text') }, t.text),
     h('div', { class: 'row' }, fontSelect(t.font, v => { set(x => (x.font = v), true, 'Font'); store.opts.textFont = v; }),
       numInput(t.size, (v, f) => set(x => (x.size = v), f, 'Font size'), { min: 1, max: 1000, unit: 'px', width: '3.5rem' })),
     h('div', { class: 'row' },
       select(String(t.weight), [300, 400, 500, 600, 700, 800, 900].map(w => ({ v: String(w), l: ({ 300: 'Light', 400: 'Regular', 500: 'Medium', 600: 'Semibold', 700: 'Bold', 800: 'Extra bold', 900: 'Black' } as any)[w] })), v => set(x => (x.weight = +v), true, 'Font weight')),
       h('button', { class: 'mini-btn' + (t.italic ? ' on' : ''), style: { fontStyle: 'italic' }, onclick: () => set(x => (x.italic = !x.italic), true, 'Italic') }, 'I'),
-      segmented(t.align, [{ v: 'start', l: '⯇' , tip: 'Align left' }, { v: 'middle', l: '≡', tip: 'Centre' }, { v: 'end', l: '⯈', tip: 'Align right' }], v => set(x => (x.align = v), true, 'Text align'))),
+      segmented(t.justify ? 'justify' : t.align, [{ v: 'start', l: '⯇', tip: 'Align left' }, { v: 'middle', l: '≡', tip: 'Centre' }, { v: 'end', l: '⯈', tip: 'Align right' }, { v: 'justify', l: '☰', tip: 'Justify (text boxes: lines fill the box width)' }],
+        v => { set(x => { if (v === 'justify') { x.justify = true; x.align = 'start'; if (!x.bw) ops.toast('Justify works on text boxes: give it a Box width (or drag with the Text tool)'); } else { delete x.justify; x.align = v as TextItem['align']; } }, true, 'Text align'); renderProps(); })),
+    h('div', { class: 'row' },
+      select(t.tcase || '', [{ v: '', l: 'Case as typed' }, { v: 'upper', l: 'UPPERCASE' }, { v: 'lower', l: 'lowercase' }, { v: 'title', l: 'Title Case' }], v => set(x => { if (v) x.tcase = v as TextItem['tcase']; else delete x.tcase; }, true, 'Letter case')),
+      select(t.warp?.k || '', [{ v: '', l: 'No warp' }, { v: 'arc', l: 'Arc' }, { v: 'wave', l: 'Wave' }, { v: 'circle', l: 'Circle' }], v => { set(x => { if (v) x.warp = { k: v as 'arc', bend: x.warp?.bend || 50 }; else delete x.warp; }, true, 'Warp text'); renderProps(); })),
+    t.warp ? h('div', { class: 'row', 'data-tip': 'How far the text bends (negative: the other way)' }, h('span', { class: 'mlabel' }, 'Bend'),
+      slider(t.warp.bend, -100, 100, 1, (v, f) => set(x => { if (x.warp) x.warp.bend = v; }, !!f, 'Warp bend'))) : null,
     h('div', { class: 'grid2' },
       numInput(t.ls, (v, f) => set(x => (x.ls = v), f, 'Letter spacing'), { label: 'Spacing', step: 0.5, unit: 'px' }),
       numInput(t.lh, (v, f) => set(x => (x.lh = v), f, 'Line height'), { label: 'Line', step: 0.05, min: 0.5, max: 4, precision: 2 })),

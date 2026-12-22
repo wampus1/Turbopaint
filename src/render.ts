@@ -19,6 +19,7 @@ const viewSig = () => (viewState.sil ? 'S' : '') + (viewState.solo ? 'X' + viewS
 
 export interface RenderOpts { /** ids that may have changed in a hinted live update; other cached objects are reused without checking */ check?: Set<string> | null; /** canvas only: reuse each object's markup while its data and this context key are unchanged */ cache?: string; /** previews (thumbnails, navigator): skip filter effects, which are invisible at that size and costly */ lite?: boolean; exportMode?: boolean; outline?: boolean; only?: Set<string> | null; hidden?: Set<string>; noSync?: boolean; /** thumbnails: drop path points closer than this (world units) */ decimate?: number; /** tiles: the rectangle (in an item's own coordinates) its geometry can be clipped to, or null */ clipTo?: (it: Item) => { x: number; y: number; w: number; h: number; tol?: number } | null; /** tiles: draw only the objects (with their shading runs) this returns true for */ cull?: (it: Item) => boolean; /** thumbnails/navigator: draw heavy patterns from their bitmaps even in export markup */ preview?: boolean; /** tiles: markup to draw instead of an object (a ready bitmap of a costly effect), or null to draw it */ substitute?: (it: Item) => string | null; /** tiles: objects drawn without their effects for now (their bitmap is being made) */ noFx?: Set<string> }
 
+import { shownText, layoutLines, segments, segSize, measure, warpPath, type Line } from './textlayout';
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 interface CacheEntry { key: string; ctx: string; s: string; defs: string[] }
@@ -313,6 +314,23 @@ class Ctx {
     }
     return a;
   }
+  /** Characters [s, e) of a text, each styled stretch in its own tspan. */
+  runMarkup(it: TextItem, text: string, s: number, e: number): string {
+    if (!it.runs?.length) return esc(text.slice(s, e));
+    return segments(it, s, e).map(g => {
+      const t = esc(text.slice(g.s, g.e)), r = g.r; if (!r) return t;
+      let a = '';
+      if (r.w !== undefined) a += ` font-weight="${r.w}"`;
+      if (r.i !== undefined) a += ` font-style="${r.i ? 'italic' : 'normal'}"`;
+      if (r.f) a += ` font-family="${esc(fontCss(r.f))}"`;
+      if (r.z !== undefined || r.v) a += ` font-size="${+segSize(it, r).toFixed(3)}"`;
+      if (r.v) a += ` baseline-shift="${r.v === 'sup' ? 'super' : 'sub'}"`;
+      const dec = [r.u && 'underline', r.x && 'line-through'].filter(Boolean).join(' ');
+      if (dec) a += ` text-decoration="${dec}"`;
+      if (r.c && !this.o.outline) { a += ` fill="${r.c.slice(0, 7)}"`; const al = parseInt(r.c.slice(7, 9) || 'ff', 16) / 255; if (al < 1) a += ` fill-opacity="${al.toFixed(3)}"`; }
+      return `<tspan${a}>${t}</tspan>`;
+    }).join('');
+  }
   fillAttrs(it: { fill: Paint; id: string }) {
     if (this.o.outline) return '';
     const f = this.paint(it.fill, 'gf-' + it.id);
@@ -397,21 +415,36 @@ class Ctx {
         return `<path${idA}${tr} d="${d}"${this.fillAttrs(it)}${it.rule === 'evenodd' ? ' fill-rule="evenodd"' : ''}${this.strokeAttrs(it, it)}${this.common(it)}/>`;
       }
       case 'text': {
-        // text along a path: the path's outline (in the text's own coordinates) carries one line of text
+        const text = shownText(it), ff = esc(fontCss(it.font));
+        const head = (anchor: string) => `<text${idA}${tr} xml:space="preserve" font-family="${ff}" font-size="${it.size}" font-weight="${it.weight}"${it.italic ? ' font-style="italic"' : ''}${it.ls ? ` letter-spacing="${it.ls}"` : ''}${anchor}${this.fillAttrs(it)}${this.strokeAttrs(it, { join: 'round' })} paint-order="stroke"${this.common(it)}>`;
+        // text along a path: the path's outline (in the text's own coordinates) carries one line of text;
+        // a warped text (arc, wave, circle) is set the same way along a curve of its own
         const along = it.onPath ? pathFor(this.doc, it.id, it.onPath) : null;
-        if (along) {
-          const pid = 'tpp-' + it.id;
-          this.defs.push(`<path id="${pid}" d="${along}"/>`);
-          const off = it.align === 'middle' ? 50 : it.align === 'end' ? 100 : (it.pathStart || 0) * 100;
-          const anchor = it.align === 'start' ? '' : ` text-anchor="${it.align}"`;
-          const ff = esc(fontCss(it.font));
-          return `<text${idA}${tr} xml:space="preserve" font-family="${ff}" font-size="${it.size}" font-weight="${it.weight}"${it.italic ? ' font-style="italic"' : ''}${it.ls ? ` letter-spacing="${it.ls}"` : ''}${anchor}${this.fillAttrs(it)}${this.strokeAttrs(it, { join: 'round' })} paint-order="stroke"${this.common(it)}><textPath href="#${pid}" startOffset="${off}%">${esc(it.text.replace(/\n/g, ' '))}</textPath></text>`;
+        const flat = text.replace(/\n/g, ' ');
+        const warped = !along && it.warp?.bend ? warpPath(it, measure(it, flat, 0, flat.length)) : null;
+        if (along || warped) {
+          const pid = (along ? 'tpp-' : 'tpw-') + it.id;
+          this.defs.push(`<path id="${pid}" d="${along || warped}"/>`);
+          const off = warped || it.align === 'middle' ? 50 : it.align === 'end' ? 100 : (it.pathStart || 0) * 100;
+          const anchor = warped ? ' text-anchor="middle"' : it.align === 'start' ? '' : ` text-anchor="${it.align}"`;
+          return head(anchor) + `<textPath href="#${pid}" startOffset="${off}%">${this.runMarkup(it, flat, 0, flat.length)}</textPath></text>`;
         }
-        const lines = wrapText(it);
-        const anchor = it.align === 'start' ? '' : ` text-anchor="${it.align}"`;
-        const tsp = lines.map((l, i) => `<tspan x="0" dy="${i === 0 ? it.size * 0.85 : it.size * it.lh}">${esc(l) || ' '}</tspan>`).join('');
-        const ff = esc(fontCss(it.font));
-        return `<text${idA}${tr} xml:space="preserve" font-family="${ff}" font-size="${it.size}" font-weight="${it.weight}"${it.italic ? ' font-style="italic"' : ''}${it.ls ? ` letter-spacing="${it.ls}"` : ''}${anchor}${this.fillAttrs(it)}${this.strokeAttrs(it, { join: 'round' })} paint-order="stroke"${this.common(it)}>${tsp}</text>`;
+        const lines = layoutLines(it);
+        const just = !!(it.justify && it.bw && it.bw > 0);
+        const anchor = just || it.align === 'start' ? '' : ` text-anchor="${it.align}"`;
+        // each line moves down by its own largest letters
+        const big = (l: Line) => { let m = 0; for (const g of segments(it, l.s, Math.max(l.e, l.s + 1))) m = Math.max(m, g.r?.v ? 0 : (g.r?.z ?? it.size)); return m || it.size; };
+        let tsp = '';
+        lines.forEach((l, i) => {
+          const dy = i === 0 ? big(l) * 0.85 : Math.max(big(l), big(lines[i - 1]) * 0.5) * it.lh;
+          let ws = '';
+          if (just && !l.last) {
+            const gaps = (text.slice(l.s, l.e).match(/ /g) || []).length;
+            if (gaps) ws = ` word-spacing="${((it.bw! - measure(it, text, l.s, l.e)) / gaps).toFixed(2)}"`;
+          }
+          tsp += `<tspan x="0" dy="${+dy.toFixed(3)}"${ws}>${l.e > l.s ? this.runMarkup(it, text, l.s, l.e) : ' '}</tspan>`;
+        });
+        return head(anchor) + tsp + '</text>';
       }
       case 'image': {
         const pix = it.pixelated ? ';image-rendering:pixelated' : '';
@@ -799,46 +832,14 @@ export function syncDocPatterns(doc: Doc) {
 }
 
 // ---------- wrapping text boxes ----------
-let measureCtx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null = null;
-const wrapCache = new Map<string, string[]>();
-/** The text's lines, wrapped to its box width when it has one (words move to the next line; long words break). */
+/** The text's lines (as shown: letter case applied), wrapped to its box width when it has one. */
 export function wrapText(it: TextItem): string[] {
-  const raw = it.text.split('\n');
-  if (!it.bw || it.bw <= 0) return raw;
-  const key = [it.font, it.size, it.weight, it.italic ? 1 : 0, it.ls, it.bw, it.text].join('|');
-  const hit = wrapCache.get(key); if (hit) return hit;
-  if (!measureCtx) {
-    const c: any = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(1, 1) : typeof document !== 'undefined' ? document.createElement('canvas') : null;
-    measureCtx = c ? c.getContext('2d') : null;
-  }
-  const ctx = measureCtx; if (!ctx) return raw;
-  ctx.font = `${it.italic ? 'italic ' : ''}${it.weight} ${it.size}px ${fontCss(it.font)}`;
-  const width = (s: string) => ctx.measureText(s).width + (it.ls || 0) * s.length;
-  const out: string[] = [];
-  for (const para of raw) {
-    const words = para.split(/(\s+)/);
-    let line = '';
-    for (const w of words) {
-      if (!w) continue;
-      const tryLine = line + w;
-      if (width(tryLine.trimEnd()) <= it.bw || !line.trim()) {
-        // a single word wider than the box is broken into pieces that fit
-        if (!line.trim() && width(w) > it.bw && /\S/.test(w)) {
-          let piece = '';
-          for (const ch of w) { if (width(piece + ch) > it.bw && piece) { out.push(piece); piece = ''; } piece += ch; }
-          line = piece; continue;
-        }
-        line = tryLine;
-      } else { out.push(line.trimEnd()); line = /\s/.test(w) ? '' : w; }
-    }
-    out.push(line.trimEnd());
-  }
-  if (wrapCache.size > 500) wrapCache.clear();
-  wrapCache.set(key, out);
-  return out;
+  const t = shownText(it);
+  return layoutLines(it).map(l => t.slice(l.s, l.e));
 }
 
 (window as any).tpPageToSVG = () => { const st = (window as any).tpStore; return pageToSVG(st.doc, st.page, { bg: true }).length; };
+(window as any).tpPageSVG = (o: any) => { const st = (window as any).tpStore; return pageToSVG(st.doc, st.page, o); };
 
 /**
  * An image asset for `<use href="#asset-…" width height>`: a 1×1 symbol stretched to the use's box. (An <image>

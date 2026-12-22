@@ -115,7 +115,7 @@ stage.innerHTML = `
 </svg>
 </div>
 <svg class="overlay" id="overlay"></svg>
-<textarea class="text-editor" id="text-editor" spellcheck="false"></textarea>`;
+<div class="text-editor" id="text-editor" contenteditable="true" spellcheck="true" role="textbox" aria-multiline="true"></div>`;
 while (stage.firstChild) inner.appendChild(stage.firstChild);
 stage.appendChild(inner);
 
@@ -130,7 +130,7 @@ artTop.parentElement!.insertBefore(tileRoot, artTop);
 const artDefs = $<SVGDefsElement>('#art-defs');
 const assetDefs = $<SVGDefsElement>('#asset-defs');
 const overlay = $<SVGSVGElement>('#overlay');
-export const textEditor = $<HTMLTextAreaElement>('#text-editor');
+export const textEditor = $<HTMLDivElement>('#text-editor');
 
 let hidden: Set<string> | undefined;
 /** Temporarily hide items from the canvas render (e.g. while editing text). */
@@ -859,7 +859,7 @@ export function cursorUpdate() {
 
 stage.addEventListener('pointerdown', pinStageRect((e: PointerEvent) => {
   endIsolation(); // isolated (mirrored) objects can't be clicked
-  if (e.target === textEditor) return;
+  if (textEditor.contains(e.target as Node)) return;
   if (textEditing()) { textEditor.blur(); }
   (document.activeElement as HTMLElement | null)?.blur?.();
   stage.setPointerCapture(e.pointerId);

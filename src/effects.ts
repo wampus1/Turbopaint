@@ -175,6 +175,22 @@ export function fxReadReach(act: Effect[]): number {
   }
   return Math.max(m + 2, fxMargin(act));
 }
+/**
+ * The shape grown outward by r (for outlines and glow spread). feMorphology does this with a square brush and
+ * costs time in proportion to the radius in screen pixels, so outlines got slower the further you zoomed in
+ * (one of the slowest effects at 300%). Instead: a blur, then a steep cut of the alpha just past the edge,
+ * done twice at half the distance each (so thin lines grow as much as wide shapes). Blurs cost the same at any
+ * radius, so this is about 8x faster zoomed in, and corners come out round, like a sticker outline.
+ */
+function growAlpha(src: string, r: number, out: string): string {
+  if (r <= 0) return `<feOffset in="${src}" result="${out}"/>`;
+  // a straight edge blurred by sd has alpha 2.3% (Φ(-2)) at 2·sd outside it: cut there
+  const sd = r / 4, cut = 0.0228, slope = 48, ic = (0.5 - slope * cut).toFixed(3);
+  return `<feGaussianBlur in="${src}" stdDeviation="${sd}" result="${out}b1"/><feComponentTransfer in="${out}b1" result="${out}g1"><feFuncA type="linear" slope="${slope}" intercept="${ic}"/></feComponentTransfer>`
+    + `<feGaussianBlur in="${out}g1" stdDeviation="${sd}" result="${out}b2"/><feComponentTransfer in="${out}b2" result="${out}g2"><feFuncA type="linear" slope="${slope}" intercept="${ic}"/></feComponentTransfer>`
+    // the original's own edge stays exactly as it was (no rounding inside the shape)
+    + `<feMerge result="${out}"><feMergeNode in="${out}g2"/><feMergeNode in="${src}"/></feMerge>`;
+}
 /** Filter primitives for one effect: reads `cur`, writes its result to `r` (null: unknown effect). */
 export function effectBody(e: Effect, cur: string, r: string, origin = { x: 0, y: 0 }, box?: { x: number; y: number; w: number; h: number } | null): string | null {
   const p = e.p, t = (k: string) => `${r}${k}`;
@@ -215,11 +231,11 @@ export function effectBody(e: Effect, cur: string, r: string, origin = { x: 0, y
         + `<feMerge result="${r}"><feMergeNode in="${cur}"/><feMergeNode in="${t('c')}"/></feMerge>`; break;
     }
     case 'outerGlow':
-      s += `<feMorphology in="${cur}" operator="dilate" radius="${n(p.spread)}" result="${t('d')}"/>` + flood(p.color as string, n(p.opacity), t('f'))
+      s += growAlpha(cur, n(p.spread), t('d')) + flood(p.color as string, n(p.opacity), t('f'))
         + `<feComposite in="${t('f')}" in2="${t('d')}" operator="in" result="${t('c')}"/><feGaussianBlur in="${t('c')}" stdDeviation="${n(p.blur)}" result="${t('b')}"/>`
         + `<feMerge result="${r}"><feMergeNode in="${t('b')}"/><feMergeNode in="${cur}"/></feMerge>`; break;
     case 'outline':
-      s += `<feMorphology in="${cur}" operator="dilate" radius="${n(p.width)}" result="${t('d')}"/>` + flood(p.color as string, n(p.opacity), t('f'))
+      s += growAlpha(cur, n(p.width), t('d')) + flood(p.color as string, n(p.opacity), t('f'))
         + `<feComposite in="${t('f')}" in2="${t('d')}" operator="in" result="${t('c')}"/>`
         + `<feMerge result="${r}"><feMergeNode in="${t('c')}"/><feMergeNode in="${cur}"/></feMerge>`; break;
     case 'bevel': {

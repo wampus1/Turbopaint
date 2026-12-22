@@ -4,6 +4,9 @@ import { doExport, exportBox, exportSize, ExportOpts, ExportFormat, newDocument,
 import { autoShade, autoShadeDefaults, AutoShadeOpts, stepRepeat, RepeatOpts, offsetPath, roughen, wiggle, castShadow, simplify, transformEach, distribute, repeatAlongPath, membrane, bodyScales, tweenToNextCostume, importSpriteSheet } from '../ops';
 import { I } from './icons';
 import { projectRes, setProjectResolution } from '../resolution';
+import { toast } from '../ops';
+import type { TextItem, Item } from '../model';
+import { retext } from '../textlayout';
 
 export function modal(title: string, body: HTMLElement, buttons: { label: string; primary?: boolean; run?: () => void | boolean | Promise<void | boolean> }[] = [], o: { wide?: boolean; onClose?: () => void } = {}) {
   const close = () => { wrap.remove(); document.removeEventListener('keydown', onKey, true); o.onClose?.(); };
@@ -354,4 +357,53 @@ export function confirmAsync(title: string, text: string, ok: string): Promise<b
       { label: 'Cancel', run: () => { answered = true; res(false); } },
       { label: ok, primary: true, run: () => { answered = true; res(true); } }], { onClose: () => { if (!answered) res(false); } });
   });
+}
+
+// ---------- find & replace (text on every costume) ----------
+export function findReplaceDialog() {
+  const texts = () => {
+    const out: { it: TextItem; page: number }[] = [];
+    const walk = (list: Item[], page: number) => list.forEach(x => { if (x.type === 'text') out.push({ it: x, page }); if (x.type === 'group') walk(x.children, page); });
+    store.doc.pages.forEach((pg, i) => pg.layers.forEach(l => walk(l.items, i)));
+    return out;
+  };
+  const find = h('input', { class: 'text-in', placeholder: 'Find' }) as HTMLInputElement;
+  const repl = h('input', { class: 'text-in', placeholder: 'Replace with' }) as HTMLInputElement;
+  let matchCase = false, whole = false;
+  const info = h('div', { class: 'hint' });
+  const rx = () => {
+    const q = find.value; if (!q) return null;
+    const src = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(whole ? `\\b${src}\\b` : src, matchCase ? 'g' : 'gi');
+  };
+  const count = () => {
+    const r = rx(); if (!r) { info.textContent = 'Searches the text of every costume.'; return 0; }
+    let n = 0, objs = 0; for (const { it } of texts()) { const m = it.text.match(r)?.length || 0; n += m; if (m) objs++; }
+    info.textContent = n ? `${n} match${n === 1 ? '' : 'es'} in ${objs} text${objs === 1 ? '' : 's'}` : 'No matches';
+    return n;
+  };
+  for (const i of [find, repl]) { i.addEventListener('keydown', e => e.stopPropagation()); i.addEventListener('input', count); }
+  const next = () => {
+    // selects (and goes to) the next text containing a match
+    const r = rx(); if (!r) return;
+    const all = texts().filter(({ it }) => r.test(it.text) && ((r.lastIndex = 0), true));
+    if (!all.length) return;
+    const curIdx = all.findIndex(({ it }) => store.selection.includes(it.id));
+    const t = all[(curIdx + 1) % all.length];
+    if (t.page !== store.pageIdx) store.setPage(t.page);
+    store.select([t.it.id]);
+  };
+  const replaceIn = (it: TextItem, r: RegExp) => { const nt = it.text.replace(r, () => repl.value); if (nt !== it.text) { retext(it, nt); return true; } return false; };
+  const body = h('div', { class: 'prefs' },
+    row('Find', find), row('Replace', repl),
+    h('div', { class: 'row' }, checkbox(false, 'Match case', v => { matchCase = v; count(); }), checkbox(false, 'Whole words', v => { whole = v; count(); })),
+    info);
+  modal('Find & replace', body, [
+    { label: 'Find next', run: () => { next(); return false; } },
+    { label: 'Replace in selection', run: () => { const r = rx(); if (!r) return false; let n = 0; store.selected().forEach(x => { if (x.type === 'text' && replaceIn(x, r)) n++; }); if (n) { store.commit('Replace'); toast(`Replaced in ${n} text${n === 1 ? '' : 's'}`); } count(); return false; } },
+    { label: 'Replace all', primary: true, run: () => { const r = rx(); if (!r) return false; const n = count(); let k = 0; for (const { it } of texts()) if (replaceIn(it, r)) k++; if (k) { store.commit('Replace all'); store.emit('pages'); } toast(n ? `Replaced ${n} match${n === 1 ? '' : 'es'} in ${k} text${k === 1 ? '' : 's'}` : 'No matches'); count(); return false; } },
+  ]);
+  const sel = store.selected()[0];
+  setTimeout(() => { find.focus(); }, 20);
+  void sel; count();
 }

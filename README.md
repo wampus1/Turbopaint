@@ -508,6 +508,29 @@ Perspective Guides (Shift+P) helps with 1-, 2- and 3-point perspective. It works
   - *New layer* starts a fresh one. Without any, the first stroke makes a page-sized paint layer at twice the page resolution.
 - Every stroke is one undo step.
 
+### Text
+- **Styled words inside one text.** Select letters while editing to make them bold, italic, underlined, struck through, superscript or subscript, a different colour, or bigger and smaller. Each word keeps its own style.
+  - A small formatting bar appears over the text while you edit, with B, I, U, S, x², x₂, A− / A+, colour swatches and Clear.
+  - Shortcuts:
+    - Ctrl+B, Ctrl+I, Ctrl+U: bold, italic, underline
+    - Ctrl+Shift+X: strikethrough
+    - Ctrl+Shift++ / Ctrl+=: superscript / subscript
+    - Ctrl+> / Ctrl+<: bigger / smaller
+  - Lines with bigger letters get more room. Spell check underlines typos while you edit.
+  - Pasted text comes in plain.
+  - Editing the text in the Properties panel keeps each style on its letters.
+- **Justify** (the fourth alignment button): in a text box, each line except a paragraph's last spreads its words to fill the box width.
+- **Letter case:** UPPERCASE, lowercase or Title Case for display. The text keeps what you typed, so you can switch back.
+- **Warp:** set a text along an **Arc**, a **Wave** or a **Circle**, with a Bend slider (negative bends the other way). It stays editable text, unlike converting it to shapes.
+- **Find & replace** (Edit menu, Ctrl+F) searches the text on every costume. Options: match case, whole words. Find next goes to each match, then replace in the selection or everywhere. Styles stay on their letters.
+
+### Faster effects
+- **Outline and Outer Glow** grow the shape with blurs instead of a morphology filter, whose cost rose with the zoom. They draw about 3× faster at 300% zoom, and outline corners are now round, like a sticker outline. Existing outlines look slightly different at sharp corners.
+- **Filling the screen with effects** (opening a drawing, panning to a new area, zooming) is about 3× faster: 0.6 s instead of 1.8 s for 60 objects with shadows, glows, bevels and textures, with the same smooth frames.
+  - Tiles used to start at the smallest size before anything was measured. Each tile has a fixed cost, so small tiles meant more total work for no smoother frames.
+  - Tiles now start larger and shrink only on measured cost.
+  - While you're not touching anything, more tiles are prepared at once, and the quick low-detail pass is skipped when full detail is cheap.
+
 ### Regression tests
 - `npm test` builds the app and runs `tests/cases.mjs` in a headless browser. The tests check what tools and commands actually do to the document:
   - Flyouts and shortcut keys
@@ -516,6 +539,8 @@ Perspective Guides (Shift+P) helps with 1-, 2- and 3-point perspective. It works
   - Select clicks and drags
   - Pen tilt
   - Paint, erase and undo, checked pixel by pixel
+  - Styled text, re-editing, find & replace, warp and justify
+  - The fast outline effect
   - PDF export and import round trip
   - Save and reopen
 - `node tests/run.mjs paint` runs only the tests whose names match.

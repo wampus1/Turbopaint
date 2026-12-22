@@ -162,6 +162,7 @@ add('path.simplify', 'Simplify…', 'Path', ['alt+shift+s'], () => dlg.simplifyD
 add('path.smooth', 'Smooth', 'Path', ['alt+shift+m'], () => ops.smooth(), hasPaths);
 add('obj.trace', 'Image trace (bitmap to vector)…', 'Object', ['mod+alt+t'], () => { void art().then(m => m.traceDialog()); }, () => store.selected().some(i => i.type === 'image'));
 add('color.recolor', 'Recolor artwork…', 'Colour', ['mod+shift+r'], () => { void art().then(m => m.recolorDialog()); });
+add('edit.findReplace', 'Find & replace text…', 'Edit', ['mod+f'], () => dlg.findReplaceDialog());
 add('text.onPath', 'Text on path (select a text and a path)', 'Object', [], () => ops.textOnPath(), () => store.selected().some(i => i.type === 'text') && store.selected().some(i => i.type === 'path'));
 add('text.release', 'Release text from path', 'Object', [], () => ops.releaseTextPath(), () => store.selected().some(i => i.type === 'text' && !!(i as any).onPath));
 add('text.title', 'Title style (outline + shadow)', 'Object', [], () => ops.titleStyle(), () => store.selected().some(i => i.type === 'text'));
